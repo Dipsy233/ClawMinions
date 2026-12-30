@@ -217,22 +217,22 @@ body.resizing * {
 
 @keyframes livePulse {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--g) 58%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--g-fill) 58%, transparent);
   }
   70% {
-    box-shadow: 0 0 0 5px color-mix(in srgb, var(--g) 0%, transparent);
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--g-fill) 0%, transparent);
   }
   100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--g) 0%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--g-fill) 0%, transparent);
   }
 }
 
 @keyframes askBeacon {
   0%, 100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--y) 36%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--o-fill) 36%, transparent);
   }
   50% {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--y) 0%, transparent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--o-fill) 0%, transparent);
   }
 }
 
@@ -383,6 +383,17 @@ body.resizing * {
   -webkit-text-fill-color: transparent;
   color: transparent;
   animation: thoughtShimmer 2.1s linear infinite;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-appearance="light"] .trace-card.is-think.is-running .trace-kind {
+    background-image: linear-gradient(
+      105deg,
+      var(--accent) 15%,
+      color-mix(in srgb, var(--fg) 78%, var(--accent)) 48%,
+      var(--accent) 82%
+    );
+  }
 }
 
 .trace-card.is-done .trace-head > .ico:first-child {

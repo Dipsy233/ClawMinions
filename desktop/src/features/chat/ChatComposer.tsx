@@ -706,7 +706,6 @@ export function ChatComposer({
       {replyTo && (
         <div
           className="composer-reply-bar"
-          style={replyTo.senderColor ? ({ '--reply-bar-color': replyTo.senderColor, borderLeftColor: replyTo.senderColor } as React.CSSProperties) : undefined}
         >
           <div className="reply-bar-main">
             {replyIdentityRecipient ? (
@@ -717,7 +716,7 @@ export function ChatComposer({
                 title={`回复 @${replyTo.senderName}`}
               />
             ) : (
-              <span className="reply-bar-author" style={replyTo.senderColor ? { color: replyTo.senderColor } : undefined}>
+              <span className="reply-bar-author">
                 回复 @{replyTo.senderName}
               </span>
             )}
@@ -787,7 +786,7 @@ export function ChatComposer({
         <div
           className="composer-vision-hint"
           role="note"
-          style={{ fontSize: 11.5, color: 'var(--o)', display: 'flex', alignItems: 'center', gap: 6 }}
+          style={{ fontSize: 11.5, color: 'var(--fg)', display: 'flex', alignItems: 'center', gap: 6 }}
         >
           <Icon name="info" className="ico-xs" />
           <span>提示：当前目标绑定的模型（{effectiveModelName}）可能为纯文本模型，若不支持多模态图片可切换视觉模型。</span>

@@ -214,14 +214,14 @@ const CollapsibleTraceImpl = function CollapsibleTrace({
             <button
               type="button"
               className="trace-agent"
-              style={{ color: agentColor }}
+              style={{ color: 'var(--fg)' }}
               onClick={onJumpAgent}
               title={`查看 ${agentName} 详情`}
             >
               {agentName}
             </button>
           ) : (
-            <span className="trace-agent" style={{ color: agentColor }}>{agentName}</span>
+            <span className="trace-agent" style={{ color: 'var(--fg)' }}>{agentName}</span>
           ))}
           <button type="button" className="trace-head" disabled={!!modelPhase} onClick={toggleOpen} aria-expanded={modelPhase ? undefined : isOpen}>
             {status === 'running' ? (

@@ -44,9 +44,10 @@
 .directory-summary, .directory-footer { font-size: var(--text-xs); color: var(--mute); }
 .directory-summary { flex-wrap: wrap; row-gap: 2px; padding-block: 12px; border-bottom: 1px solid var(--line); }
 .directory-summary strong { color: var(--fg); }
-.directory-summary[role="status"] { color: var(--o); }
+.directory-summary[role="status"] { color: var(--fg); }
+.directory-summary[role="status"]::before { content: '⚠︎ '; background: var(--o-fill); color: var(--o-fill-ink); }
 .directory-failure-count, .directory-failures button {
-  background: color-mix(in srgb, var(--r) 12%, transparent);
+  background: color-mix(in srgb, var(--r-fill) 12%, transparent);
   color: var(--r);
 }
 .directory-failure-count { min-width: 18px; padding-inline: 5px; font: 650 11px/18px var(--sans); border-radius: var(--r-s); }
@@ -64,10 +65,10 @@
 }
 .directory-failures strong { margin-right: 4px; color: var(--r); }
 .directory-failures button { display: flex; align-items: center; gap: 4px; padding: 5px 10px; max-width: 100%; border-radius: var(--r-m); }
-.directory-failures button:hover { background: color-mix(in srgb, var(--r) 22%, transparent); }
+.directory-failures button:hover { background: color-mix(in srgb, var(--r-fill) 22%, transparent); }
 .directory-footer { border-top: 1px solid var(--line); padding-block: 14px; justify-content: center; }
-.directory-footer button { width: 100%; height: 38px; border-radius: var(--r-m); background: var(--accent); color: var(--accent-ink); font-size: var(--text-base); }
-.directory-footer button:hover { background: var(--accent-hover); }
+.directory-footer button { width: 100%; height: 38px; border-radius: var(--r-m); background: var(--accent-fill); color: var(--accent-fill-ink); font-size: var(--text-base); }
+.directory-footer button:hover { background: var(--accent-fill-hover); }
 
 /* A sibling row reserves exactly the width of its subtrees. Each edge has two stems
    meeting a horizontal bar that ends at the first and last child centers. */
@@ -154,7 +155,7 @@
 .directory-brief { margin-top: 12px; white-space: pre-wrap; }
 .directory-profile section { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
 .directory-profile h3 { margin: 0 0 12px; display: flex; align-items: center; gap: 7px; color: var(--fg); font-size: var(--text-base); }
-.directory-profile h3 > .ico { width: 16px; color: var(--accent); }
+.directory-profile h3 > .ico { width: 16px; color: var(--fg); }
 .member-prompt { color: var(--mute); }
 .member-prompt h3 small { font-weight: 400; color: var(--o); }
 .member-prompt .trace-foot-btn { margin-left: auto; color: var(--mute); font: 400 var(--text-xs) var(--sans); }
@@ -174,5 +175,5 @@
 .directory-profile dd { margin: 0; }
 .directory-grants { display: flex; flex-wrap: wrap; gap: 6px; }
 .directory-grants > span { border: 1px solid var(--line2); border-radius: var(--r-s); padding: 3px 7px; background: var(--bar); font: var(--text-xs)/1.6 var(--mono); }
-.directory-grants small { margin-left: 6px; font-family: var(--sans); color: var(--accent); }
+.directory-grants small { margin-left: 6px; font-family: var(--sans); color: var(--mute); }
 .directory-profile .profile-files { align-items: start; flex-direction: column; }

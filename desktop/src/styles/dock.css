@@ -21,8 +21,14 @@
   margin-bottom: 4px;
   display: grid;
   place-items: center;
-  color: var(--accent);
+  color: var(--accent-fill);
   flex: none;
+}
+
+:root[data-appearance="light"] .dock-logo {
+  color: var(--accent-fill-ink);
+  background: var(--accent-fill);
+  border-radius: var(--r-s);
 }
 
 .dock-logo .brand-ship-mask {
@@ -209,7 +215,7 @@
   width: 8px;
   height: 8px;
   border-radius: 4px;
-  background: var(--y);
+  background: var(--o-fill);
   box-shadow: 0 0 0 2px var(--bg);
 }
 

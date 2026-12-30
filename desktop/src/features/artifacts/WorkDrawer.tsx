@@ -518,12 +518,12 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 padding: '9px 11px',
                 borderRadius: 'var(--r-l)',
                 border: hasCycle
-                  ? '1px solid var(--r)'
+                  ? '1px solid var(--r-fill)'
                   : m.status === 'running'
-                    ? '1px solid color-mix(in srgb, var(--g) 45%, var(--line2))'
+                    ? '1px solid color-mix(in srgb, var(--g-fill) 45%, var(--line2))'
                     : '1px solid var(--line2)',
                 background: hasCycle
-                  ? 'color-mix(in srgb, var(--r) 8%, var(--elev))'
+                  ? 'color-mix(in srgb, var(--r-fill) 8%, var(--elev))'
                   : 'var(--elev)',
                 opacity: m.status === 'retired' ? 0.68 : 1,
                 display: 'flex',
@@ -560,14 +560,14 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 {onSelectMemberRoom ? (
                   <button
                     type="button"
-                    style={{ fontWeight: 650, fontSize: 12.5, color: vis.color }}
+                    style={{ fontWeight: 650, fontSize: 12.5, color: 'var(--fg)' }}
                     onClick={() => onSelectMemberRoom(m.id)}
                     data-tip={`点击直达 ${actorLabel(view, m.id)} 对话`}
                   >
                     {actorLabel(view, m.id)}
                   </button>
                 ) : (
-                  <strong style={{ fontSize: 12.5, color: vis.color }}>{actorLabel(view, m.id)}</strong>
+                  <strong style={{ fontSize: 12.5, color: 'var(--fg)' }}>{actorLabel(view, m.id)}</strong>
                 )}
                 {isRoot && m.name && m.name !== actorLabel(view, m.id) && (
                   <span className="d mono" style={{ fontSize: 11 }}>({m.name})</span>
@@ -627,11 +627,11 @@ export function WorkDrawer(props: WorkDrawerProps) {
                     borderRadius: 'var(--r-s)',
                     fontSize: 11.5,
                     background: hasCycle
-                      ? 'color-mix(in srgb, var(--r) 16%, var(--paper))'
-                      : 'color-mix(in srgb, var(--p) 12%, var(--paper))',
+                      ? 'color-mix(in srgb, var(--r-fill) 16%, var(--paper))'
+                      : 'color-mix(in srgb, var(--p-fill) 12%, var(--paper))',
                     border: hasCycle
-                      ? '1px solid var(--r)'
-                      : '1px solid color-mix(in srgb, var(--p) 35%, var(--line2))',
+                      ? '1px solid var(--r-fill)'
+                      : '1px solid color-mix(in srgb, var(--p-fill) 35%, var(--line2))',
                     color: hasCycle ? 'var(--r)' : 'var(--fg)',
                   }}
                 >
@@ -646,8 +646,8 @@ export function WorkDrawer(props: WorkDrawerProps) {
                     <strong
                       className="topo-cycle-alert"
                       style={{
-                        color: '#fff',
-                        background: 'var(--r)',
+                        color: 'var(--r-fill-ink)',
+                        background: 'var(--r-fill)',
                         padding: '1px 6px',
                         borderRadius: 'var(--r-s)',
                         fontSize: 11,
@@ -672,11 +672,11 @@ export function WorkDrawer(props: WorkDrawerProps) {
                         style={{
                           color: isExclude ? 'var(--o)' : 'var(--g)',
                           borderColor: isExclude
-                            ? 'color-mix(in srgb, var(--o) 42%, var(--line2))'
-                            : 'color-mix(in srgb, var(--g) 42%, var(--line2))',
+                            ? 'color-mix(in srgb, var(--o-fill) 42%, var(--line2))'
+                            : 'color-mix(in srgb, var(--g-fill) 42%, var(--line2))',
                           background: isExclude
-                            ? 'color-mix(in srgb, var(--o) 10%, transparent)'
-                            : 'color-mix(in srgb, var(--g) 10%, transparent)',
+                            ? 'color-mix(in srgb, var(--o-fill) 10%, transparent)'
+                            : 'color-mix(in srgb, var(--g-fill) 10%, transparent)',
                         }}
                       >
                         {isExclude ? `! ${p}` : `✎ ${p}`}
@@ -696,7 +696,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 {m.denials > 0 && (
                   <span
                     className="tagv mono r"
-                    style={{ borderColor: 'var(--r)' }}
+                    style={{ borderColor: 'var(--r-fill)' }}
                     data-tip="越界写入或未授权工具调用被 CapabilityRegistry / 写边界拦截次数"
                   >
                     拦截 ×{m.denials}
@@ -705,7 +705,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 {m.conflicts > 0 && (
                   <span
                     className="tagv mono o"
-                    style={{ borderColor: 'var(--o)' }}
+                    style={{ borderColor: 'var(--o-fill)' }}
                     data-tip="WorkspaceTracker CAS 并发写冲突重试次数"
                   >
                     CAS 冲突 ×{m.conflicts}
@@ -833,9 +833,8 @@ export function WorkDrawer(props: WorkDrawerProps) {
               liveTraceNodes.map((n) => {
                 const member = n.actorId ? view.members[n.actorId] : undefined;
                 const vis = member ? resolveMemberVisual(view, member, member.id === rId) : null;
-                const tone = n.isUser ? 'var(--y)' : vis?.color ?? 'var(--mute)';
                 return (
-                  <div className="trace" key={n.key} style={{ '--tone': tone } as React.CSSProperties}>
+                  <div className={`trace ${n.isUser ? 'is-user' : vis?.cls ?? ''}`} key={n.key}>
                     <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                       <b>{n.isUser ? uiTerm('you') : actorLabel(view, n.actorId)}</b>
                       <span className="mu">{n.title}</span>

@@ -64,10 +64,15 @@
   gap: 8px;
   padding: 7px 18px;
   font-size: 12px;
-  color: var(--o);
-  background: color-mix(in srgb, var(--o) 9%, var(--paper));
-  border-bottom: 1px solid color-mix(in srgb, var(--o) 28%, var(--line));
+  color: var(--fg);
+  background: color-mix(in srgb, var(--o-fill) 9%, var(--paper));
+  border-bottom: 1px solid color-mix(in srgb, var(--o-fill) 28%, var(--line));
   flex-shrink: 0;
+}
+
+.ext-warnings-bar > .ico-xs {
+  background: var(--o-fill);
+  color: var(--o-fill-ink);
 }
 
 .ext-body {
@@ -139,6 +144,7 @@
   padding: 2px;
   border-radius: var(--r-s);
   color: var(--dim);
+  box-shadow: inset 0 0 0 1px var(--line2);
 }
 
 .ext-clear-btn:hover {
@@ -256,11 +262,11 @@
 }
 
 .ext-status-dot.is-active {
-  background: var(--g);
+  background: var(--g-fill);
 }
 
 .ext-status-dot.is-error {
-  background: var(--r);
+  background: var(--r-fill);
 }
 
 .ext-plugin-desc,
@@ -273,7 +279,7 @@
   line-height: 1.5;
   margin-left: 14px;
 }
-.ext-plugin-err { color: var(--r); }
+.ext-plugin-err { color: var(--fg); }
 
 /* Switch control shared across extension views */
 .ext-switch {
@@ -299,11 +305,12 @@
 }
 
 .ext-switch:checked {
-  background: var(--accent);
+  background: var(--accent-fill);
 }
 
 .ext-switch:checked::before {
   transform: translateX(15px);
+  background: var(--accent-fill-ink);
 }
 
 .ext-switch:disabled {
@@ -489,22 +496,22 @@
 
 .ext-pill.is-success {
   color: var(--g);
-  border-color: color-mix(in srgb, var(--g) 38%, var(--line));
+  border-color: color-mix(in srgb, var(--g-fill) 38%, var(--line));
 }
 
 .ext-pill.is-warning {
   color: var(--o);
-  border-color: color-mix(in srgb, var(--o) 38%, var(--line));
+  border-color: color-mix(in srgb, var(--o-fill) 38%, var(--line));
 }
 
 .ext-pill.is-error {
   color: var(--r);
-  border-color: color-mix(in srgb, var(--r) 38%, var(--line));
+  border-color: color-mix(in srgb, var(--r-fill) 38%, var(--line));
 }
 
 .ext-pill.is-hook {
   color: var(--b2);
-  border-color: color-mix(in srgb, var(--b2) 32%, var(--line));
+  border-color: color-mix(in srgb, var(--b2-fill) 32%, var(--line));
 }
 
 /* Flat clean detail blocks (no nested boxed cards) */
@@ -567,15 +574,15 @@
 }
 
 .ext-diag-row.is-error {
-  border-color: color-mix(in srgb, var(--r) 42%, var(--line));
-  background: color-mix(in srgb, var(--r) 7%, var(--paper));
-  color: var(--r);
+  border-color: color-mix(in srgb, var(--r-fill) 42%, var(--line));
+  background: color-mix(in srgb, var(--r-fill) 7%, var(--paper));
+  color: var(--fg);
 }
 
 .ext-diag-row.is-warn {
-  border-color: color-mix(in srgb, var(--o) 42%, var(--line));
-  background: color-mix(in srgb, var(--o) 7%, var(--paper));
-  color: var(--o);
+  border-color: color-mix(in srgb, var(--o-fill) 42%, var(--line));
+  background: color-mix(in srgb, var(--o-fill) 7%, var(--paper));
+  color: var(--fg);
 }
 
 .ext-diag-badge {
@@ -584,6 +591,16 @@
   padding: 1px 6px;
   border-radius: var(--r-s);
   background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.ext-diag-row.is-error .ext-diag-badge {
+  background: color-mix(in srgb, var(--r-fill) 14%, transparent);
+  color: var(--r);
+}
+
+.ext-diag-row.is-warn .ext-diag-badge {
+  background: color-mix(in srgb, var(--o-fill) 14%, transparent);
+  color: var(--o);
 }
 
 .ext-diag-msg {
@@ -618,15 +635,15 @@
 }
 
 .ext-slot-card.is-success {
-  border-top: 2px solid var(--g);
+  border-top: 2px solid var(--g-fill);
 }
 
 .ext-slot-card.is-warning {
-  border-top: 2px solid var(--o);
+  border-top: 2px solid var(--o-fill);
 }
 
 .ext-slot-card.is-error {
-  border-top: 2px solid var(--r);
+  border-top: 2px solid var(--r-fill);
 }
 
 .ext-slot-card-head {
@@ -738,17 +755,17 @@
 }
 
 .ext-badge-pill.is-success {
-  border-color: color-mix(in srgb, var(--g) 40%, var(--line));
+  border-color: color-mix(in srgb, var(--g-fill) 40%, var(--line));
   color: var(--g);
 }
 
 .ext-badge-pill.is-warning {
-  border-color: color-mix(in srgb, var(--o) 40%, var(--line));
+  border-color: color-mix(in srgb, var(--o-fill) 40%, var(--line));
   color: var(--o);
 }
 
 .ext-badge-pill.is-error {
-  border-color: color-mix(in srgb, var(--r) 40%, var(--line));
+  border-color: color-mix(in srgb, var(--r-fill) 40%, var(--line));
   color: var(--r);
 }
 
@@ -777,6 +794,15 @@
 .ext-dirty-pill {
   font-size: 12px;
   color: var(--o);
+}
+
+.ext-dirty-pill::before,
+.ext-diag-row.is-warn .ext-diag-badge::before,
+.ext-slot-card.is-warning .ext-slot-card-head > strong::before,
+.ext-badge-pill.is-warning::before {
+  content: '⚠︎ ';
+  color: var(--o-fill-ink);
+  background: var(--o-fill);
 }
 
 .ext-cfg-group {
@@ -908,11 +934,11 @@
 
 .ext-danger-btn {
   color: var(--r);
-  border-color: color-mix(in srgb, var(--r) 38%, var(--line));
+  border-color: color-mix(in srgb, var(--r-fill) 38%, var(--line));
 }
 
 .ext-danger-btn:hover {
-  background: color-mix(in srgb, var(--r) 14%, transparent);
+  background: color-mix(in srgb, var(--r-fill) 14%, transparent);
 }
 
 /* ------------------------------------------------ Commands & Technical Metadata */
@@ -973,8 +999,8 @@
 }
 
 .ext-cmd-output.is-error {
-  border-color: color-mix(in srgb, var(--r) 45%, var(--line));
-  color: var(--r);
+  border-color: color-mix(in srgb, var(--r-fill) 45%, var(--line));
+  color: var(--fg);
 }
 
 .ext-tech-summary {
@@ -1106,7 +1132,7 @@
   overflow-wrap: anywhere;
 }
 
-.ext-simple-row.is-error .ext-simple-sub { color: var(--r); }
+.ext-simple-row.is-error .ext-simple-sub { color: var(--fg); }
 
 .ext-simple-title {
   display: flex;

@@ -87,12 +87,12 @@
   height: 42px;
   fill: none;
   stroke-width: 2;
-  stroke: var(--g);
+  stroke: var(--g-fill);
   pointer-events: none;
 }
 .crew-room .ctx-ring-track { stroke: var(--line2); }
-.crew-room .ctx-ring.is-warn { stroke: var(--o); }
-.crew-room .ctx-ring.is-high { stroke: var(--r); }
+.crew-room .ctx-ring.is-warn { stroke: var(--o-fill); }
+.crew-room .ctx-ring.is-high { stroke: var(--r-fill); }
 
 .crew-room .unread {
   position: absolute;
@@ -106,7 +106,7 @@
   padding: 0 3px;
   border-radius: 2em;
   background: var(--unread);
-  color: white;
+  color: var(--r-fill-ink);
   font: 700 10px/1 var(--sans);
   font-variant-numeric: tabular-nums;
 }
@@ -117,7 +117,7 @@
   width: 10px;
   height: 10px;
   border-radius: 5px;
-  background: var(--o);
+  background: var(--o-fill);
   border: 1px solid var(--bar);
 }
 
@@ -131,6 +131,11 @@
   border: 2px solid currentColor;
   border-radius: 4.5px;
   background: currentColor;
+  --g: var(--g-fill);
+  --r: var(--r-fill);
+  --p: var(--p-fill);
+  --o: var(--o-fill);
+  --b2: var(--b2-fill);
 }
 .member-dot:is(.tone-running, .tone-retry) {
   background: var(--dot-base, transparent);
@@ -151,7 +156,9 @@
 @keyframes member-orbit { to { transform: rotate(1turn); } }
 :is(.member-dot, .crew-tip strong, .sidebar-preview strong):is(.tone-running, .tone-done) { color: var(--g); }
 :is(.member-dot, .crew-tip strong, .sidebar-preview strong).tone-failed { color: var(--r); }
-:is(.member-dot, .crew-tip strong, .sidebar-preview strong):is(.tone-waiting, .tone-peer-wait, .tone-asking) { color: var(--p); }
+:is(.member-dot, .crew-tip strong, .sidebar-preview strong):is(.tone-waiting, .tone-peer-wait) { color: var(--p); }
+:is(.member-dot, .crew-tip strong, .sidebar-preview strong).tone-asking { color: var(--o); }
+:is(.crew-tip strong, .sidebar-preview strong).tone-asking::before { content: '⚠︎ '; background: var(--o-fill); color: var(--o-fill-ink); }
 :is(.member-dot, .crew-tip strong, .sidebar-preview strong).tone-queued { color: var(--b2); }
 :is(.member-dot, .crew-tip strong, .sidebar-preview strong).tone-retry, .crew-tip .draft-tag { color: var(--o); }
 :is(.member-dot, .crew-tip strong, .sidebar-preview strong):is(.tone-idle, .tone-retired) { color: var(--dim); }

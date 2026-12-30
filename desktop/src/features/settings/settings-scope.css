@@ -95,7 +95,7 @@ button.scope-field { padding: 2px 4px; text-decoration: underline; text-underlin
 .budget-advanced summary { padding: 16px 0; cursor: pointer; font-size: var(--text-base); font-weight: 600; }
 .budget-advanced .fsec-head { margin-top: 8px; }
 .settings-card .fsec-head strong { font-size: var(--text-base); font-weight: 600; }
-.settings-card .fsec-head .play-btn { min-height: 0; font-size: 12px; color: var(--mute); border-color: transparent; }
+.settings-card .fsec-head .play-btn { min-height: 0; font-size: 12px; color: var(--mute); border-color: var(--line2); }
 .settings-card .finput-suffix { position: relative; }
 .settings-card .finput-suffix span { position: absolute; right: 10px; font-size: 12px; pointer-events: none; color: var(--mute); }
 .settings-card .finput-suffix:has(span) input { padding-right: 32px; }
@@ -133,7 +133,7 @@ button.scope-field { padding: 2px 4px; text-decoration: underline; text-underlin
 .pref-window i { position: absolute; border-radius: var(--r-s); background: #86899742; }
 .pref-window i:first-child { left: 5%; width: 18%; top: 18%; height: 12%; }
 .pref-window i:nth-child(2) { left: 35%; width: 42%; top: 29%; height: 16%; }
-.pref-window i:last-child { right: 8%; width: 30%; bottom: 22%; height: 16%; background: var(--accent); }
+.pref-window i:last-child { right: 8%; width: 30%; bottom: 22%; height: 16%; background: var(--accent-fill); }
 .pref-colors { display: flex; gap: 6px; }
 .pref-colors button { display: grid; place-items: center; border-radius: 17px; width: 34px; height: 34px; }
 .pref-colors span { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 12px; color: #1a1611; }

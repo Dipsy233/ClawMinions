@@ -140,11 +140,11 @@ interface ActorNameProps {
 
 function ActorName({ name, color, onClick }: ActorNameProps) {
   return onClick ? (
-    <button type="button" className="chat-msg-name" style={{ color }} onClick={onClick} title={`进入 ${name} 私聊`}>
+    <button type="button" className="chat-msg-name" style={{ '--sender-color': color } as React.CSSProperties} onClick={onClick} title={`进入 ${name} 私聊`}>
       {name}
     </button>
   ) : (
-    <span className="chat-msg-name" style={{ color }}>{name}</span>
+    <span className="chat-msg-name" style={{ '--sender-color': color } as React.CSSProperties}>{name}</span>
   );
 }
 

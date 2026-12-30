@@ -8,7 +8,10 @@
 .workbench main.workspace-grid { flex: 1; }
 .connection-bar { display: flex; align-items: center; gap: var(--space-md); padding: 8px 16px; background: var(--bar); border-bottom: 1px solid var(--line); font-size: 12px; }
 .connection-bar > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.connection-bar.failed { background: color-mix(in srgb, var(--r) 9%, var(--bar)); color: var(--r); }
+.connection-bar:not(.failed) { color: var(--fg); }
+.connection-bar:not(.failed):not(:has(> svg))::before { content: '\26A0\FE0E'; background: var(--o-fill); color: var(--o-fill-ink); border-radius: var(--r-s); }
+.connection-bar:not(.failed) > svg { background: var(--o-fill); color: var(--o-fill-ink); }
+.connection-bar.failed { background: color-mix(in srgb, var(--r-fill) 9%, var(--bar)); color: var(--r); }
 .connection-bar button { padding: 3px 9px; border: 1px solid currentColor; border-radius: var(--r-m); white-space: nowrap; }
 .command-trigger { display: flex; align-items: center; gap: 6px; color: var(--dim); padding: 4px 7px; border: 1px solid var(--line); border-radius: var(--r-m); }
 kbd { font: 10px var(--mono); color: var(--dim); }
@@ -204,6 +207,7 @@ kbd { font: 10px var(--mono); color: var(--dim); }
   color-scheme: light;
   --bg: #f0f1f4; --bar: #f7f8fa; --paper: #ffffff; --elev: #ffffff; --sel: #e9ecf2;
   --line: #dce0e7; --line2: #bec5d0; --fg: #20232b; --mute: #525b69; --dim: #687183; --ghost: #929aa8;
+  /* Text/selection darken for contrast; filled actions retain the vivid palette from app.css. */
   --accent: #8b6500; --accent-hover: #705000; --accent-ink: #ffffff;
   --g: #167543; --r: #c42e46; --o: #9b530e; --b2: #2369a7; --c: #087d83; --p: #7550ad; --y: #8b6500; --y2: #765500;
 }
@@ -218,9 +222,9 @@ kbd { font: 10px var(--mono); color: var(--dim); }
 .pane-grip { touch-action: none; user-select: none; }
 .pane-grip:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 body.resizing, body.resizing * { cursor: col-resize !important; user-select: none !important; }
-.onboarding-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 8px 16px; border-bottom: 1px solid var(--accent-line); background: var(--accent-soft); font-size: 12px; }
+.onboarding-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 8px 16px; border-bottom: 1px solid color-mix(in srgb, var(--o-fill) 48%, var(--line)); background: color-mix(in srgb, var(--o-fill) 10%, var(--paper)); font-size: 12px; }
 .onboarding-bar > span { flex: 1 1 180px; }
-.onboarding-bar button { border-radius: var(--r-m); padding: 3px 7px; color: var(--accent); }
+.onboarding-bar button { border-radius: var(--r-m); padding: 3px 7px; color: var(--fg); border-color: var(--line2); }
 .onboarding-bar button:hover { background: var(--sel); }
 .chat-search-bar select { min-width: 0; max-width: 130px; padding: 4px 6px; border: 1px solid var(--line2); border-radius: var(--r-m); background: var(--paper); color: var(--fg); font: inherit; font-size: 12px; }
 .chat-search-bar input { min-width: 60px; }
@@ -263,8 +267,8 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .code-toolbar input[type="number"] { width: 72px; min-width: 0; padding: 2px 5px; border: 1px solid var(--line2); border-radius: var(--r-m); background: var(--paper); color: var(--fg); font: inherit; }
 .diff-context { display: block; margin: 6px 12px; white-space: normal; }
 @keyframes attentionPulse {
-  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--y) 55%, transparent); }
-  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--y) 18%, transparent); }
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--o-fill) 55%, transparent); }
+  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--o-fill) 18%, transparent); }
   100% { box-shadow: 0 0 0 0 transparent; }
 }
 .feed-entry.is-attention-pulse {
@@ -452,17 +456,17 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 }
 
 .topo-node.is-running {
-  border-color: color-mix(in srgb, var(--g) 48%, var(--line2));
-  background: color-mix(in srgb, var(--g) 4%, var(--elev));
+  border-color: color-mix(in srgb, var(--g-fill) 48%, var(--line2));
+  background: color-mix(in srgb, var(--g-fill) 4%, var(--elev));
 }
 
 .topo-node.is-waiting {
-  border-color: color-mix(in srgb, var(--p) 44%, var(--line2));
+  border-color: color-mix(in srgb, var(--p-fill) 44%, var(--line2));
 }
 
 .topo-node.is-cycle {
-  border-color: var(--r);
-  background: color-mix(in srgb, var(--r) 8%, var(--elev));
+  border-color: var(--r-fill);
+  background: color-mix(in srgb, var(--r-fill) 8%, var(--elev));
 }
 
 .topo-node.is-retired {
@@ -482,8 +486,8 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
   max-width: 100%;
   padding: 2px 8px;
   border-radius: var(--r-s);
-  background: color-mix(in srgb, var(--p) 12%, var(--bar));
-  border: 1px solid color-mix(in srgb, var(--p) 32%, var(--line));
+  background: color-mix(in srgb, var(--p-fill) 12%, var(--bar));
+  border: 1px solid color-mix(in srgb, var(--p-fill) 32%, var(--line));
   color: var(--p);
   font-size: 11.5px;
 }
@@ -494,8 +498,8 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
   gap: 6px;
   padding: 4px 9px;
   border-radius: var(--r-s);
-  background: color-mix(in srgb, var(--r) 14%, var(--bar));
-  border: 1px solid color-mix(in srgb, var(--r) 44%, var(--line));
+  background: color-mix(in srgb, var(--r-fill) 14%, var(--bar));
+  border: 1px solid color-mix(in srgb, var(--r-fill) 44%, var(--line));
   color: var(--r);
   font-size: 11.5px;
   font-weight: 600;
