@@ -1,4 +1,4 @@
-// Run with: node --test desktop/bridge/directed-messaging.test.mjs
+// Run with: node --test desktop/tests/integration/directed-messaging.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -7,19 +7,19 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build } from '../tests/helpers/bundle.mjs';
+import { build } from '../helpers/bundle.mjs';
 
-const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const scratch = await mkdtemp(join(tmpdir(), 'claw-desktop-routing-'));
 test.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {}));
 const entry = join(scratch, 'frontend.mjs');
 await build({
   stdin: {
-    contents: `export { transport } from './src/lib/transport';
-      export { parseLeadingMention } from './src/lib/chatModel';
-      export { ChatPane } from './src/components/ChatPane';
-      export { createDraftSessions } from './src/components/chat/roomDrafts';
-      export { ensureMember, initialView } from '../src/shared/view/index';
+    contents: `export { transport } from './src/bridge/transport';
+      export { parseLeadingMention } from '@claw-web/lib/chatModel';
+      export { ChatPane } from './src/features/chat/ChatPane';
+      export { createDraftSessions } from './src/features/chat/roomDrafts';
+      export { ensureMember, initialView } from '../src/presentation/view/index';
       export { createElement } from 'react';
       export { renderToStaticMarkup } from 'react-dom/server';`,
     resolveDir: desktopDir, loader: 'tsx',
@@ -81,11 +81,11 @@ test('member rooms remain writable after completion or stop; retired members sta
 
 test('NDJSON bridge acknowledges follow-ups before completion, forwards targets, and reports turn failures', { timeout: 10000 }, async (t) => {
   const sdk = join(scratch, 'sdk.mjs');
-  await writeFile(sdk, `export async function main(argv, options) {
+  await writeFile(sdk, `export async function openBackend(options) {
     const emit = data => process.stdout.write(JSON.stringify(data) + String.fromCharCode(10));
     let rejectTurn;
-    await options.tui({
-      workspace: argv[1], models: [],
+    return { bridge: {
+      workspace: options.workspace, models: [],
       onEvent: () => () => {}, onState: () => () => {},
       submitContinuation: async (content, options) => {
         if (options.targetIds?.includes('missing')) throw new Error('Unknown member');
@@ -96,7 +96,7 @@ test('NDJSON bridge acknowledges follow-ups before completion, forwards targets,
         emit({type:'captured',method:'sendFromUser',content,targetId,runId,attachments});
         rejectTurn(new Error('Turn failed after submission'));
       },
-    });
+    }, close: async () => {} };
   }`);
   const child = spawn(process.execPath, [join(desktopDir, 'bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAWMINIONS_DIR: join(scratch, 'global') } });
   const lines = createInterface({ input: child.stdout });

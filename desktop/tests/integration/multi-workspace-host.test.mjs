@@ -39,8 +39,8 @@ function loadFixture(ws) {
   return JSON.parse(readFileSync(file, 'utf8'));
 }
 
-export async function main(argv, options) {
-  const ws = argv[1];
+export async function openBackend(options) {
+  const ws = options.workspace;
   const fixture = loadFixture(ws);
   let onEvent = null;
   let onRunEvent = null;
@@ -223,7 +223,7 @@ export async function main(argv, options) {
     },
   };
 
-  await options.tui(bridge);
+  return { bridge, close: async () => {} };
 }
 `,
   );

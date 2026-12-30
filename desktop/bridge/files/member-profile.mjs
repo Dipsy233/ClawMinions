@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { RUN_ID_RE } from './workspace-host.mjs';
+import { RUN_ID_RE } from '../workspaces/workspace-host.mjs';
 import { readRunEventsFile, safeResolveRunDir } from './workspace-files.mjs';
 
 /** Local only: look beyond the bounded replay window, without collecting the entire log. */

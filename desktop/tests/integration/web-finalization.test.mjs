@@ -5,17 +5,17 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { build } from '../tests/helpers/bundle.mjs';
-import { createDesktopMediaServer } from './desktop-media.mjs';
-import { createQuestionClaims } from './question-claims.mjs';
-import { getFileDiff } from './workspace-files.mjs';
-import { mergeLanSavedProfileWithExisting } from './lan-rpc.mjs';
+import { build } from '../helpers/bundle.mjs';
+import { createDesktopMediaServer } from '../../bridge/media/desktop-media.mjs';
+import { createQuestionClaims } from '../../bridge/rpc/question-claims.mjs';
+import { getFileDiff } from '../../bridge/files/workspace-files.mjs';
+import { mergeLanSavedProfileWithExisting } from '../../bridge/lan/lan-rpc.mjs';
 
 const compiled = await build({
   stdin: { contents: `export { collectTouchedFiles, memberActivity, setActiveWordConfigOverride } from '@claw-web/lib/format';
     export { canAnswerInRoom, getAskerMemberRoomId, questionKey } from '@claw-web/lib/chatModel';
-    export { MarkdownText as DesktopMarkdown } from './src/components/MarkdownText';
-    export { MarkdownText as MobileMarkdown } from '../mobile/src/components/MarkdownText';
+    export { MarkdownText as DesktopMarkdown } from '@claw-web/components/MarkdownText';
+    export { MarkdownText as MobileMarkdown } from '@claw-web/components/MarkdownText';
     export { createElement } from 'react'; export { renderToStaticMarkup } from 'react-dom/server';
     export { initialView, reduce, hydrateFromState } from '@claw-view';`, resolveDir: resolve('desktop'), loader: 'tsx' },
   absWorkingDir: resolve('desktop'), bundle: true, write: false, platform: 'node', format: 'cjs', logLevel: 'silent',

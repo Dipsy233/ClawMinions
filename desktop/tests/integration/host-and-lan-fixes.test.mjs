@@ -5,8 +5,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { createWorkspaceHost, sessionKeyFor, workspaceKeyFor } from './workspace-host.mjs';
-import { createLanServer } from './lan/index.mjs';
+import { createWorkspaceHost, sessionKeyFor, workspaceKeyFor } from '../../bridge/workspaces/workspace-host.mjs';
+import { createLanServer } from '../../bridge/lan/index.mjs';
 
 test('WorkspaceHost drains tail response before exit, isolates crashed worker, and bounds hung shutdown', async (t) => {
   const scratch = await mkdtemp(join(tmpdir(), 'claw-host-lifecycle-'));
@@ -316,9 +316,9 @@ test('Server propagates SDK APP_VERSION to Desktop ready, checkForUpdates fallba
   await writeFile(
     sdkPath,
     `export const APP_VERSION = '9.8.7-test';
-export async function main(argv, options) {
+export async function openBackend(options) {
   const bridge = {
-    workspace: argv[1],
+    workspace: options.workspace,
     runDir: '',
     models: {},
     listModelProfiles: () => [],
@@ -332,7 +332,7 @@ export async function main(argv, options) {
     onActiveRunsChange: () => () => {},
     onResourcesChange: () => () => {},
   };
-  await options.tui(bridge);
+  return { bridge, close: async () => {} };
 }
 `,
     'utf8',

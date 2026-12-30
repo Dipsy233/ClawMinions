@@ -14,28 +14,28 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createDesktopMediaServer } from './desktop-media.mjs';
+import { createDesktopMediaServer } from './media/desktop-media.mjs';
 import { homedir } from 'node:os';
 import { createLanServer } from './lan/index.mjs';
 import {
   safeResolveRunDir,
   listGitChangedFiles,
-} from './workspace-files.mjs';
+} from './files/workspace-files.mjs';
 import {
   ArtifactRegistry,
   computeEventsLastSeq,
   projectLanSessionSnapshot,
   slimStateForUi,
   createLanProjector,
-} from './lan-projector.mjs';
-import { createBridgeRpcHandler } from './rpc-handlers.mjs';
-import { createLanRpcDispatcher } from './lan-rpc.mjs';
+} from './lan/lan-projector.mjs';
+import { createBridgeRpcHandler } from './rpc/rpc-handlers.mjs';
+import { createLanRpcDispatcher } from './lan/lan-rpc.mjs';
 import {
   createWorkspaceHost,
   parseSessionKey,
   RUN_ID_RE,
   WORKSPACE_KEY_RE,
-} from './workspace-host.mjs';
+} from './workspaces/workspace-host.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -89,7 +89,7 @@ function parseBridgeArgs(argv) {
 async function loadSdk(cliEntry) {
   if (cliEntry) {
     if (!existsSync(cliEntry)) {
-      throw new Error(`ClawMinions CLI entry not found: ${cliEntry}`);
+      throw new Error(`ClawMinions SDK entry not found: ${cliEntry}`);
     }
     return await import(pathToFileURL(cliEntry).href);
   }
@@ -99,7 +99,6 @@ async function loadSdk(cliEntry) {
     resolve(__dirname, '../clawminions-sdk.mjs'),
     resolve(__dirname, '../src-tauri/resources/clawminions-sdk.mjs'),
     resolve(__dirname, '../../dist/index.js'),
-    resolve(__dirname, '../../dist/cli/index.js'),
   ].filter(Boolean);
 
   for (const candidate of candidates) {
@@ -115,12 +114,15 @@ async function loadSdk(cliEntry) {
 async function boot() {
   const { workspace, cliEntry } = parseBridgeArgs(process.argv.slice(2));
   const claw = await loadSdk(cliEntry);
+  if (typeof claw.openBackend !== 'function') {
+    throw new Error('ClawMinions SDK must export openBackend; CLI-only entries are not supported.');
+  }
 
   const workspaceHost = createWorkspaceHost({
     workspace,
     cliEntry,
     claw,
-    workerScript: resolve(__dirname, 'workspace-worker.mjs'),
+    workerScript: resolve(__dirname, 'workspaces/workspace-worker.mjs'),
   });
   const initialReadyPayload = await workspaceHost.start();
 

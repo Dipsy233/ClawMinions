@@ -4,8 +4,8 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { createWorkspaceHost } from './workspace-host.mjs';
-import { createBridgeRpcHandler } from './rpc-handlers.mjs';
+import { createWorkspaceHost } from '../../bridge/workspaces/workspace-host.mjs';
+import { createBridgeRpcHandler } from '../../bridge/rpc/rpc-handlers.mjs';
 
 test('settings RPCs across warm workspaces isolate layers, reveal shadowed profiles and inherit subsequent global changes', { timeout: 30000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'claw-settings-'));

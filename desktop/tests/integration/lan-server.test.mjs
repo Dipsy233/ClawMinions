@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { mkdtemp, readFile, writeFile, mkdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createLanServer, validateArtifactPath } from './lan/index.mjs';
+import { createLanServer, validateArtifactPath } from '../../bridge/lan/index.mjs';
 
 async function fixture(t, options = {}) {
   let runId = 'run-a', calls = 0;

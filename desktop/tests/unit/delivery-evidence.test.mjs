@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-import { build } from '../tests/helpers/bundle.mjs';
+import { build } from '../helpers/bundle.mjs';
 
 const bundle = await build({
-  stdin: { contents: `export { computeLiveRoomFocusAndAttention } from './src/components/chat/liveRoomFocus';
+  stdin: { contents: `export { computeLiveRoomFocusAndAttention } from './src/features/chat/liveRoomFocus';
     export { initialView, hydrateFromState } from '@claw-view';`, resolveDir: resolve('desktop'), loader: 'ts' },
   absWorkingDir: resolve('desktop'), bundle: true, write: false, platform: 'node', format: 'cjs', logLevel: 'silent',
 });

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { listRecentRuns } from '../../src/index.ts';
-import { createWorkspaceHost } from './workspace-host.mjs';
-import { createBridgeRpcHandler } from './rpc-handlers.mjs';
+import { listRecentRuns } from '../../../src/index.ts';
+import { createWorkspaceHost } from '../../bridge/workspaces/workspace-host.mjs';
+import { createBridgeRpcHandler } from '../../bridge/rpc/rpc-handlers.mjs';
 
 test('desktop history expands warm and cold projects independently without changing the recent-runs feed', async t => {
   const root = await mkdtemp(join(tmpdir(), 'claw-history-'));
@@ -53,7 +53,7 @@ test('desktop history expands warm and cold projects independently without chang
 });
 
 test('desktop workspace identity honors host keys, Windows aliases and POSIX case', async () => {
-  const { sameWorkspace, workspacePathKey } = await import('../src/lib/workspaceIdentity.ts');
+  const { sameWorkspace, workspacePathKey } = await import('../../src/features/sessions/workspaceIdentity.ts');
   const a = { workspace: '/project/Dev', workspaceKey: 'one' };
   assert.equal(sameWorkspace(a, { ...a, workspaceKey: 'two' }), false);
   assert.equal(sameWorkspace(a, { ...a, workspace: '/alias' }), true);

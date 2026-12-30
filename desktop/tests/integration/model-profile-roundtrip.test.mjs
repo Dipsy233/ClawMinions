@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { EXAMPLE_MODEL_PROFILE_TEXT, parseModelProfileObject } from '../../src/config/index.ts';
-import { parseJsonc } from '../../src/shared/jsonc.ts';
-import * as protocols from '../../src/shared/model-protocol.ts';
-import * as desktop from '../../src/presentation/web/lib/modelDraft.ts';
-import * as mobile from '../../src/presentation/web/lib/mobileModelDraft.ts';
-import { createLanProjector } from './lan-projector.mjs';
-import { mergeLanSavedProfileWithExisting } from './lan-rpc.mjs';
-import { fetchRemoteModels } from './remote-models.mjs';
+import { EXAMPLE_MODEL_PROFILE_TEXT, parseModelProfileObject } from '../../../src/config/index.ts';
+import { parseJsonc } from '../../../src/shared/jsonc.ts';
+import * as protocols from '../../../src/shared/model-protocol.ts';
+import * as desktop from '../../../src/presentation/web/lib/modelDraft.ts';
+import * as mobile from '../../../src/presentation/web/lib/mobileModelDraft.ts';
+import { createLanProjector } from '../../bridge/lan/lan-projector.mjs';
+import { mergeLanSavedProfileWithExisting } from '../../bridge/lan/lan-rpc.mjs';
+import { fetchRemoteModels } from '../../bridge/rpc/remote-models.mjs';
 
 const projector = createLanProjector({ bridge: {}, claw: {}, getSessionId: () => '' });
 const forms = raw => [

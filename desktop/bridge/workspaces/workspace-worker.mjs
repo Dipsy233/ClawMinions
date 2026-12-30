@@ -1,9 +1,9 @@
 /**
  * Pure single-workspace NDJSON Worker for ClawMinions Desktop Host.
  *
- * Mounts a CliTuiHost onto ClawMinions' production CLI (`main`) for one workspace
- * and forwards ALL live frames over stdout without LAN hosting or cross-workspace logic.
- * The long-lived Host (`server.mjs` + `workspace-host.mjs`) owns multi-workspace routing,
+ * Opens the shared backend directly for one workspace and forwards ALL live frames
+ * over stdout without terminal presentation, LAN hosting, or cross-workspace logic.
+ * The long-lived Host (`../server.mjs` + `workspace-host.mjs`) owns multi-workspace routing,
  * Desktop subscription filtering, and the persistent LAN HTTP/SSE gateway.
  */
 import { createInterface } from 'node:readline';
@@ -15,14 +15,14 @@ import {
   safeResolveRunDir,
   listGitChangedFiles,
   readRunEventsFile,
-} from './workspace-files.mjs';
+} from '../files/workspace-files.mjs';
 import {
   ArtifactRegistry,
   computeEventsLastSeq,
   slimStateForUi,
-} from './lan-projector.mjs';
-import { createBridgeRpcHandler } from './rpc-handlers.mjs';
-import { readEventsFromDisk } from './event-reader.mjs';
+} from '../lan/lan-projector.mjs';
+import { createBridgeRpcHandler } from '../rpc/rpc-handlers.mjs';
+import { readEventsFromDisk } from '../files/event-reader.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -71,17 +71,16 @@ function parseWorkerArgs(argv) {
 async function loadSdk(cliEntry) {
   if (cliEntry) {
     if (!existsSync(cliEntry)) {
-      throw new Error(`ClawMinions CLI entry not found: ${cliEntry}`);
+      throw new Error(`ClawMinions SDK entry not found: ${cliEntry}`);
     }
     return await import(pathToFileURL(cliEntry).href);
   }
   const candidates = [
     process.env.CLAW_CLI_ENTRY,
     process.env.CLAWMINIONS_SDK_PATH,
-    resolve(__dirname, '../clawminions-sdk.mjs'),
-    resolve(__dirname, '../src-tauri/resources/clawminions-sdk.mjs'),
-    resolve(__dirname, '../../dist/index.js'),
-    resolve(__dirname, '../../dist/cli/index.js'),
+    resolve(__dirname, '../../clawminions-sdk.mjs'),
+    resolve(__dirname, '../../src-tauri/resources/clawminions-sdk.mjs'),
+    resolve(__dirname, '../../../dist/index.js'),
   ].filter(Boolean);
 
   for (const candidate of candidates) {
@@ -102,8 +101,11 @@ async function replayRunEvents(runDir, runId) {
 async function boot() {
   const { workspace, cliEntry } = parseWorkerArgs(process.argv.slice(2));
   const claw = await loadSdk(cliEntry);
+  if (typeof claw.openBackend !== 'function') {
+    throw new Error('ClawMinions SDK must export openBackend; CLI-only entries are not supported.');
+  }
 
-  const workerTuiHost = async (bridge) => {
+  const runWorkspaceWorker = async (bridge) => {
     const sessionId = () => basename(bridge.runDir || '') || '';
     const listRunningIds = () => {
       if (typeof bridge.listActiveRunIds === 'function') return bridge.listActiveRunIds();
@@ -361,11 +363,18 @@ async function boot() {
     });
   };
 
-  await claw.main(['--workspace', workspace], {
-    tui: workerTuiHost,
-    isTTY: true,
+  const backend = await claw.openBackend({
+    workspace,
+    deferPreflight: true,
     deferMcp: true,
+    bufferInitialEvents: true,
   });
+  try {
+    await runWorkspaceWorker(backend.bridge);
+    await backend.close('Interrupted by user');
+  } finally {
+    await backend.close('CLI shutdown');
+  }
 }
 
 boot().catch((err) => {

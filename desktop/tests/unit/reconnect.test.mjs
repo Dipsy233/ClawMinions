@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from '../tests/helpers/bundle.mjs';
-const result = await build({ entryPoints: ['desktop/src/lib/bridgeSession.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
+import { build } from '../helpers/bundle.mjs';
+const result = await build({ entryPoints: ['desktop/src/bridge/bridgeSession.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
 const {
   BridgeSession,
   isBridgeReady,
@@ -12,19 +12,19 @@ const {
 } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64'));
 
 const chatModelResult = await build({
-  entryPoints: ['desktop/src/lib/chatModel.ts'],
+  entryPoints: ['src/presentation/web/lib/chatModel.ts'],
   bundle: true,
   write: false,
   format: 'esm',
   platform: 'node',
-  alias: { '@claw-view': './src/shared/view/index.ts' },
+  alias: { '@claw-view': './src/presentation/view/index.ts' },
 });
 const { resolveDefaultDmTarget, resolveLastDmSenderId } = await import(
   'data:text/javascript;base64,' + Buffer.from(chatModelResult.outputFiles[0].text).toString('base64')
 );
 
 const prefResult = await build({
-  entryPoints: ['desktop/src/lib/preferences.ts'],
+  entryPoints: ['src/presentation/web/lib/preferences.ts'],
   bundle: true,
   write: false,
   format: 'esm',
@@ -258,7 +258,7 @@ test('project preferences ignore removed fields and typography does not write ob
   assert.deepEqual(dataset, {});
 });
 
-const scrollBuild = await build({ entryPoints: ['desktop/src/lib/scrollFollow.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
+const scrollBuild = await build({ entryPoints: ['src/presentation/web/lib/scrollFollow.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
 const { ScrollFollowState } = await import('data:text/javascript;base64,' + Buffer.from(scrollBuild.outputFiles[0].text).toString('base64'));
 
 test('ScrollFollowState detaches immediately on upward wheel/drag and never traps user during streaming updates', () => {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from '../tests/helpers/bundle.mjs';
+import { build } from '../helpers/bundle.mjs';
 import { createRequire } from 'node:module';
 
 // Bundle the real rail with the same view alias and JSX runtime as Vite.
@@ -8,9 +8,9 @@ const compiled = await build({
   stdin: {
     contents: `import React from 'react';
       import { renderToStaticMarkup } from 'react-dom/server';
-      import { LeftRail } from './src/components/LeftRail';
+      import { LeftRail } from './src/features/chat/LeftRail';
       export { initialView, reduce } from '@claw-view';
-      import { createDraftSessions } from './src/components/chat/roomDrafts';
+      import { createDraftSessions } from './src/features/chat/roomDrafts';
       export { createDraftSessions };
       export function render(view, profiles, roomDrafts = createDraftSessions()('workspace', view.runId)) {
         return renderToStaticMarkup(React.createElement(LeftRail, {
@@ -18,10 +18,10 @@ const compiled = await build({
           nowMs: 1000, onSelectRoom() {},
         }));
       }`,
-    resolveDir: new URL('..', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'),
+    resolveDir: new URL('../..', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'),
     sourcefile: 'context-display-entry.ts', loader: 'ts',
   },
-  alias: { '@claw-view': new URL('../../src/presentation/view/index.ts', import.meta.url).pathname.replace(/^\/(\w:)/, '$1') },
+  alias: { '@claw-view': new URL('../../../src/presentation/view/index.ts', import.meta.url).pathname.replace(/^\/(\w:)/, '$1') },
   bundle: true, platform: 'node', format: 'cjs', jsx: 'automatic', write: false,
 });
 const bundle = { exports: {} };

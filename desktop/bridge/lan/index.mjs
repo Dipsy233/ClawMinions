@@ -9,7 +9,7 @@ import {
   MAX_ATTACHMENT_IMAGE_BYTES,
   readWorkspaceAttachmentBytes,
   stageWorkspaceAttachmentBytes,
-} from '../attachments.mjs';
+} from '../media/attachments.mjs';
 
 const READ = new Set([
   'ping',

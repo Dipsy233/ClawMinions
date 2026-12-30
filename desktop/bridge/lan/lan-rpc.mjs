@@ -9,7 +9,7 @@ import {
   getFileDiff,
   readWorkspaceFile,
   listGitChangedFiles,
-} from './workspace-files.mjs';
+} from '../files/workspace-files.mjs';
 
 const LAN_ALLOWED_METHODS = new Set([
   'listRecentRuns',

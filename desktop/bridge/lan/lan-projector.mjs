@@ -1,8 +1,8 @@
 /**
  * LAN security projection, secret redaction, UI state slimming, and per-run artifact registry.
  */
-import { sanitizeSessionSnapshot, validateArtifactPath } from './lan/index.mjs';
-import { parseAttachmentUri } from './attachments.mjs';
+import { sanitizeSessionSnapshot, validateArtifactPath } from './index.mjs';
+import { parseAttachmentUri } from '../media/attachments.mjs';
 
 export function computeEventsLastSeq(events) {
   if (!Array.isArray(events) || events.length === 0) return 0;

@@ -30,7 +30,7 @@ if (!esbuildPath) {
 
 await mkdir(resDir, { recursive: true });
 
-// 1. Bundle ClawMinions SDK/CLI into a single zero-dependency ESM module (cached)
+// 1. Bundle the public ClawMinions SDK into a single zero-dependency ESM module (cached)
 const sdkOut = join(resDir, 'clawminions-sdk.mjs');
 const sdkStamp = join(cacheDir, 'desktop-sdk.json');
 const sdkHash = computeInputsHash(repoRoot, ['src', 'package.json', 'package-lock.json', 'desktop/package-lock.json', 'tsconfig.json', 'desktop/scripts/build/prepare-resources.mjs']);
@@ -54,26 +54,38 @@ if (!forceBuild && isCacheHit(sdkStamp, sdkHash, [sdkOut])) {
   writeCacheStamp(sdkStamp, sdkHash, { target: 'desktop-sdk' });
 }
 
-// 2. Copy desktop NDJSON bridge modules (all non-test .mjs files + lan/ transport)
+// 2. Copy production NDJSON bridge modules recursively, preserving service directories.
 const bridgeResDir = join(resDir, 'bridge');
 const bridgeStamp = join(cacheDir, 'desktop-bridge.json');
 const bridgeHash = computeInputsHash(repoRoot, ['desktop/bridge'], [], {
   filter: rel => !rel.endsWith('.test.mjs'),
 });
 
-if (!forceBuild && isCacheHit(bridgeStamp, bridgeHash, ['server.mjs', 'workspace-host.mjs', 'lan/index.mjs'].map(file => join(bridgeResDir, file)))) {
+const bridgeOutputs = [
+  'server.mjs',
+  'workspaces/workspace-host.mjs',
+  'workspaces/workspace-worker.mjs',
+  'rpc/rpc-handlers.mjs',
+  'lan/index.mjs',
+  'media/attachments.mjs',
+  'files/workspace-files.mjs',
+].map(file => join(bridgeResDir, file));
+
+if (!forceBuild && isCacheHit(bridgeStamp, bridgeHash, bridgeOutputs)) {
   process.stdout.write('  [cache hit] bridge resources unchanged, skipped.\n');
 } else {
   await rm(bridgeResDir, { recursive: true, force: true });
-  await mkdir(bridgeResDir, { recursive: true });
-  const bridgeSrcDir = join(desktopDir, 'bridge');
-  const bridgeEntries = await readdir(bridgeSrcDir, { withFileTypes: true });
-  for (const entry of bridgeEntries) {
-    if (entry.isFile() && entry.name.endsWith('.mjs') && !entry.name.endsWith('.test.mjs')) {
-      await copyFile(join(bridgeSrcDir, entry.name), join(bridgeResDir, entry.name));
+  const copyBridgeModules = async (sourceDir, targetDir) => {
+    await mkdir(targetDir, { recursive: true });
+    for (const entry of await readdir(sourceDir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        await copyBridgeModules(join(sourceDir, entry.name), join(targetDir, entry.name));
+      } else if (entry.isFile() && entry.name.endsWith('.mjs') && !entry.name.endsWith('.test.mjs')) {
+        await copyFile(join(sourceDir, entry.name), join(targetDir, entry.name));
+      }
     }
-  }
-  await cp(join(bridgeSrcDir, 'lan'), join(bridgeResDir, 'lan'), { recursive: true });
+  };
+  await copyBridgeModules(join(desktopDir, 'bridge'), bridgeResDir);
   writeCacheStamp(bridgeStamp, bridgeHash, { target: 'desktop-bridge' });
 }
 
@@ -82,7 +94,7 @@ const mobileOut = join(repoRoot, 'mobile', 'dist');
 const mobileStamp = join(cacheDir, 'desktop-mobile-web.json');
 const mobileHash = computeInputsHash(repoRoot, [
   'mobile/src', 'mobile/index.html', 'mobile/package.json', 'mobile/package-lock.json', 'mobile/public', 'mobile/tsconfig.json', 'mobile/vite.config.ts',
-  'src/shared', 'src/tui/i18n', 'src/tui/skin', 'desktop/src/lib',
+  'src/shared', 'src/presentation',
 ]);
 const mobileResDir = join(bridgeResDir, 'lan', 'mobile');
 if (forceBuild || !isCacheHit(mobileStamp, mobileHash, [join(mobileOut, 'index.html')])) {

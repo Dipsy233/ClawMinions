@@ -1,23 +1,23 @@
-// Run with: node --test desktop/bridge/group-send-identity.test.mjs
+// Run with: node --test desktop/tests/unit/group-send-identity.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build } from '../tests/helpers/bundle.mjs';
+import { build } from '../helpers/bundle.mjs';
 
-const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const scratch = await mkdtemp(join(tmpdir(), 'claw-group-send-'));
 test.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {}));
 const entry = join(scratch, 'frontend.mjs');
 await build({
   stdin: {
-    contents: `export { buildRoomFeed } from './src/lib/chatModel';
-      export { tokenizeMentions, buildMemberIdentities, getViewIdentities } from './src/lib/mentions';
-      export { ChatPane } from './src/components/ChatPane';
-      export { createDraftSessions } from './src/components/chat/roomDrafts';
-      export { ensureMember, initialView } from '../src/shared/view/index';
+    contents: `export { buildRoomFeed } from '@claw-web/lib/chatModel';
+      export { tokenizeMentions, buildMemberIdentities, getViewIdentities } from '@claw-web/lib/mentions';
+      export { ChatPane } from './src/features/chat/ChatPane';
+      export { createDraftSessions } from './src/features/chat/roomDrafts';
+      export { ensureMember, initialView } from '../src/presentation/view/index';
       export { createElement } from 'react';
       export { renderToStaticMarkup } from 'react-dom/server';`,
     resolveDir: desktopDir, loader: 'tsx',

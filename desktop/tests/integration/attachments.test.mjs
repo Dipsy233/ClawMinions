@@ -9,12 +9,12 @@ import {
   readWorkspaceAttachmentBytes,
   resolveWorkspaceAttachmentFileInfo,
   sanitizeAttachmentRefs,
-} from './attachments.mjs';
-import { createDesktopMediaServer } from './desktop-media.mjs';
-import { createLanServer } from './lan/index.mjs';
-import { createBridgeRpcHandler } from './rpc-handlers.mjs';
-import { createLanRpcDispatcher } from './lan-rpc.mjs';
-import { createLanProjector } from './lan-projector.mjs';
+} from '../../bridge/media/attachments.mjs';
+import { createDesktopMediaServer } from '../../bridge/media/desktop-media.mjs';
+import { createLanServer } from '../../bridge/lan/index.mjs';
+import { createBridgeRpcHandler } from '../../bridge/rpc/rpc-handlers.mjs';
+import { createLanRpcDispatcher } from '../../bridge/lan/lan-rpc.mjs';
+import { createLanProjector } from '../../bridge/lan/lan-projector.mjs';
 
 // Minimal valid 2x3 PNG binary
 const TINY_PNG = Buffer.from(

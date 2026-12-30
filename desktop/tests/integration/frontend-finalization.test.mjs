@@ -4,12 +4,12 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
-import { build } from '../tests/helpers/bundle.mjs';
-import { createLanServer } from './lan/index.mjs';
+import { build } from '../helpers/bundle.mjs';
+import { createLanServer } from '../../bridge/lan/index.mjs';
 
 const require = createRequire(import.meta.url);
 const compiled = await build({
-  stdin: { contents: "export * from './src/lib/chatModel.ts';", resolveDir: resolve('desktop'), loader: 'ts' },
+  stdin: { contents: "export * from '@claw-web/lib/chatModel';", resolveDir: resolve('desktop'), loader: 'ts' },
   absWorkingDir: resolve('desktop'), bundle: true, write: false, platform: 'node', format: 'cjs', logLevel: 'silent',
 });
 const module = { exports: {} };

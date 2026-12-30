@@ -19,11 +19,11 @@ import {
   readWorkspaceRunPage,
   safeResolveRunDir,
   readRunEventsFile,
-} from './workspace-files.mjs';
+} from '../files/workspace-files.mjs';
 import {
   computeEventsLastSeq,
   slimStateForUi,
-} from './lan-projector.mjs';
+} from '../lan/lan-projector.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 

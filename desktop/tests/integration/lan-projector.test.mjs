@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createLanProjector, projectLanSessionSnapshot } from './lan-projector.mjs';
-import { sanitizeFrame } from './lan/index.mjs';
+import { createLanProjector, projectLanSessionSnapshot } from '../../bridge/lan/lan-projector.mjs';
+import { sanitizeFrame } from '../../bridge/lan/index.mjs';
 
 const { safeEvent } = createLanProjector({ bridge: {}, claw: {}, getSessionId: () => 'run' });
 

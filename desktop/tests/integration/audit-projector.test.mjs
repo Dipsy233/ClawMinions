@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createLanProjector } from './lan-projector.mjs';
+import { createLanProjector } from '../../bridge/lan/lan-projector.mjs';
 
 function projector() {
   return createLanProjector({

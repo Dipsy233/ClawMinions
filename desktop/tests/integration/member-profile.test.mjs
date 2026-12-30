@@ -3,10 +3,10 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { DEFAULT_MAX_RUN_EVENTS } from './event-reader.mjs';
-import { slimStateForUi } from './lan-projector.mjs';
-import { createBridgeRpcHandler } from './rpc-handlers.mjs';
-import { createWorkspaceHost, sessionKeyFor, workspaceKeyFor } from './workspace-host.mjs';
+import { DEFAULT_MAX_RUN_EVENTS } from '../../bridge/files/event-reader.mjs';
+import { slimStateForUi } from '../../bridge/lan/lan-projector.mjs';
+import { createBridgeRpcHandler } from '../../bridge/rpc/rpc-handlers.mjs';
+import { createWorkspaceHost, sessionKeyFor, workspaceKeyFor } from '../../bridge/workspaces/workspace-host.mjs';
 
 test('member lookup routes same-id workspaces, recovers spawn outside replay window and blocks LAN', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'claw-member-'));

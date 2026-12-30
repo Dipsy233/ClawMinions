@@ -7,7 +7,7 @@
  * `workspaceKey` without disturbing the active PC workspace.
  */
 import { createQuestionClaims } from './question-claims.mjs';
-import { readMemberProfile } from './member-profile.mjs';
+import { readMemberProfile } from '../files/member-profile.mjs';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -18,19 +18,19 @@ import {
   getFileDiff,
   readWorkspaceFile,
   listGitChangedFiles,
-} from './workspace-files.mjs';
+} from '../files/workspace-files.mjs';
 import {
   computeEventsLastSeq,
   projectLanSessionSnapshot,
   slimStateForUi,
-} from './lan-projector.mjs';
+} from '../lan/lan-projector.mjs';
 import { sanitizeProfileId, fetchRemoteModels } from './remote-models.mjs';
 import {
   resolveWorkspaceAttachmentFileInfo,
   sanitizeAttachmentRefs,
   stageWorkspaceAttachmentBytes,
   stageWorkspaceAttachmentPath,
-} from './attachments.mjs';
+} from '../media/attachments.mjs';
 
 const settingsReads = new Set([
   'getModelSettings', 'listModelProfiles', 'getModelProfileRaw', 'getLimitsConfig', 'getLimitsSettings',

@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from '../tests/helpers/bundle.mjs';
+import { build } from '../helpers/bundle.mjs';
 import { createRequire } from 'node:module';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const compiled = await build({
   stdin: {
-    contents: `export { SettingsScope, DEFAULT_SETTINGS_SCOPE } from './desktop/src/components/SettingsScope';
-      export { transport } from './desktop/src/lib/transport';`,
+    contents: `export { SettingsScope, DEFAULT_SETTINGS_SCOPE } from './desktop/src/features/settings/SettingsScope';
+      export { transport } from './desktop/src/bridge/transport';`,
     resolveDir: process.cwd(),
   },
   bundle: true,

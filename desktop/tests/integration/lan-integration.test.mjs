@@ -13,14 +13,14 @@ test('real desktop NDJSON bridge shares LAN events, protects artifacts and rejec
   await writeFile(join(scratch,'failed.txt'),'not authorized');
   await writeFile(join(scratch,'secret.txt'),'must not expose');
   const sdk=join(scratch,'sdk.mjs');
-  await writeFile(sdk,`export async function main(argv,options){
+  await writeFile(sdk,`export async function openBackend(options){
     let listener,stateListener;const events=[];
     const emit=(type,data)=>{const event={type,runId:'run-one',minionId:'root',timestamp:new Date().toISOString(),data};events.push(event);listener?.(event);};
-    const bridge={workspace:argv[1],runDir:argv[1]+'/run-one',models:[{id:'qa',apiKey:'qa-model-credential-123'}],
+    const bridge={workspace:options.workspace,runDir:options.workspace+'/run-one',models:[{id:'qa',apiKey:'qa-model-credential-123'}],
       onEvent:fn=>{listener=fn;return()=>{};},onState:fn=>{stateListener=fn;return()=>{};}, 
-      listRecentRuns:async()=>[{runId:'run-one',goal:'first qa-model-credential-123',status:'completed',updatedAt:'2026-01-01T00:00:00Z',directory:argv[1]+'/.clawminions/runs/run-one',totalTokens:2468,minions:2,authToken:'secret-auth-tok',token:'secret-raw-tok'},{runId:'run-two',goal:'second',status:'stopped',updatedAt:'2026-01-02T00:00:00Z',directory:argv[1]+'/.clawminions/runs/run-two',totalTokens:1357,minions:1}],
+      listRecentRuns:async()=>[{runId:'run-one',goal:'first qa-model-credential-123',status:'completed',updatedAt:'2026-01-01T00:00:00Z',directory:options.workspace+'/.clawminions/runs/run-one',totalTokens:2468,minions:2,authToken:'secret-auth-tok',token:'secret-raw-tok'},{runId:'run-two',goal:'second',status:'stopped',updatedAt:'2026-01-02T00:00:00Z',directory:options.workspace+'/.clawminions/runs/run-two',totalTokens:1357,minions:1}],
       getSessionReplayEvents:()=>events,
-      switchSessionToRun:async id=>{bridge.runDir=argv[1]+'/'+id;},
+      switchSessionToRun:async id=>{bridge.runDir=options.workspace+'/'+id;},
       sendFromUser:(content,targetId)=>{emit('mailbox.send',{to:'user',content:'echo '+content});},
       continueRun:async content=>{emit('mailbox.send',{to:'user',content:'echo '+content});},stop:()=>stateListener?.({status:'stopped',apiKey:'secret-stop-key',minions:[{id:'root',name:'Root',status:'stopped',token:'hidden'}]}),
       startGoal:async()=>{
@@ -31,8 +31,8 @@ test('real desktop NDJSON bridge shares LAN events, protects artifacts and rejec
         emit('tool.complete',{name:'write',toolCallId:'file',arguments:JSON.stringify({path:'report.txt',content:'Bearer abcdefghijklmnop'}),resultPreview:'sk-secret123456789'});
         emit('tool.complete',{name:'write',toolCallId:'secret',arguments:JSON.stringify({path:'secret.txt',content:'secret'}),resultPreview:'hidden'});
       },
-      startNewSession:async()=>{bridge.runDir=argv[1]+'/run-new';}};
-    await options.tui(bridge);
+      startNewSession:async()=>{bridge.runDir=options.workspace+'/run-new';}};
+    return { bridge, close: async () => {} };
   }`);
   const child=spawn(process.execPath,[resolve('desktop/bridge/server.mjs'),'--workspace',scratch,'--cli-entry',sdk],{ stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAWMINIONS_DIR: join(scratch, '.clawminions') } });
   t.after(()=>child.kill());
@@ -102,27 +102,27 @@ test('standby PC without an active run emits empty runId and accepts session sel
   const scratch = await mkdtemp(join(tmpdir(), 'claw-lan-standby-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));
   const sdk = join(scratch, 'sdk.mjs');
-  await writeFile(sdk, `export async function main(argv, options) {
+  await writeFile(sdk, `export async function openBackend(options) {
     let listener, stateListener;
     const bridge = {
-      workspace: argv[1],
+      workspace: options.workspace,
       runDir: '',
       models: [],
       onEvent: fn => { listener = fn; return () => {}; },
       onState: fn => { stateListener = fn; return () => {}; },
-      listRecentRuns: async () => [{ runId: 'run-hist', goal: 'Historical task', status: 'completed', updatedAt: new Date().toISOString(), directory: argv[1] + '/.clawminions/runs/run-hist', totalTokens: 987, minions: 1 }],
+      listRecentRuns: async () => [{ runId: 'run-hist', goal: 'Historical task', status: 'completed', updatedAt: new Date().toISOString(), directory: options.workspace + '/.clawminions/runs/run-hist', totalTokens: 987, minions: 1 }],
       getSessionReplayEvents: () => [{ type: 'runtime.start', runId: 'run-hist', minionId: 'root', timestamp: new Date().toISOString(), data: { goal: 'Historical task' } }],
       switchSessionToRun: async id => {
-        bridge.runDir = argv[1] + '/' + id;
+        bridge.runDir = options.workspace + '/' + id;
         stateListener?.({ status: 'completed', minions: [{ id: 'root', name: 'orchestrator', status: 'idle' }] });
       },
       startGoal: async goal => {
-        bridge.runDir = argv[1] + '/run-fresh';
+        bridge.runDir = options.workspace + '/run-fresh';
         listener?.({ type: 'runtime.start', runId: 'run-fresh', minionId: 'root', timestamp: new Date().toISOString(), data: { goal } });
       },
       startNewSession: async () => { bridge.runDir = ''; },
     };
-    await options.tui(bridge);
+    return { bridge, close: async () => {} };
   }`);
   const child = spawn(process.execPath, [resolve('desktop/bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAWMINIONS_DIR: join(scratch, '.clawminions') } });
   t.after(() => child.kill());
@@ -192,8 +192,8 @@ test('LAN settings RPCs redact profile apiKey, preserve keepExistingApiKey, upda
   import { join } from 'node:path';
   export function getProjectClawDir(ws) { return join(ws, '.clawminions'); }
   export function getGlobalClawDir() { return ${JSON.stringify(join(scratch, '.clawminions'))}; }
-  export async function main(argv, options) {
-    const ws = argv[1];
+  export async function openBackend(options) {
+    const ws = options.workspace;
     let limits = { limits: { maxConcurrent: 4, maxTokens: 100000 } };
     let compact = {
       global: { enabled: true, thresholdPercent: 85, maxRequests: 0 },
@@ -236,7 +236,7 @@ test('LAN settings RPCs redact profile apiKey, preserve keepExistingApiKey, upda
         return false;
       },
     };
-    await options.tui(bridge);
+    return { bridge, close: async () => {} };
   }`);
   const child = spawn(process.execPath, [resolve('desktop/bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAWMINIONS_DIR: join(scratch, '.clawminions') } });
   t.after(() => child.kill());
@@ -342,8 +342,8 @@ test('LAN stateless per-run endpoints isolate PC focus and mobile session stream
   const sdk = join(scratch, 'sdk.mjs');
   await writeFile(sdk, `import { join } from 'node:path';
   export function getProjectClawDir(ws) { return join(ws, '.clawminions'); }
-  export async function main(argv, options) {
-    const ws = argv[1];
+  export async function openBackend(options) {
+    const ws = options.workspace;
     let onRunEvent;
     let onEvent;
     const states = new Map([
@@ -401,7 +401,7 @@ test('LAN stateless per-run endpoints isolate PC focus and mobile session stream
         return newId;
       },
     };
-    await options.tui(bridge);
+    return { bridge, close: async () => {} };
   }`);
   const child = spawn(process.execPath, [resolve('desktop/bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAWMINIONS_DIR: join(scratch, '.clawminions') } });
   t.after(() => child.kill());
@@ -507,8 +507,8 @@ test('desktop subscribeRun filters background stdout frames, replays sinceSeq ga
   const sdk = join(scratch, 'sdk.mjs');
   await writeFile(sdk, `import { join } from 'node:path';
   export function getProjectClawDir(ws) { return join(ws, '.clawminions'); }
-  export async function main(argv, options) {
-    const ws = argv[1];
+  export async function openBackend(options) {
+    const ws = options.workspace;
     let onRunEvent;
     let onRunState;
     const states = new Map([
@@ -561,7 +561,7 @@ test('desktop subscribeRun filters background stdout frames, replays sinceSeq ga
         onRunState?.(runId, states.get(runId));
       },
     };
-    await options.tui(bridge);
+    return { bridge, close: async () => {} };
   }`);
 
   const child = spawn(process.execPath, [resolve('desktop/bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAWMINIONS_DIR: join(scratch, '.clawminions') } });
@@ -643,12 +643,12 @@ test('bridge routes stopMinion, retryMinion, compactMinion, exportRunArchive/imp
     import { join } from 'node:path';
     export const redactSecrets = v => v;
     export const getGlobalClawDir = () => join(${JSON.stringify(scratch)}, 'global');
-    export async function main(argv, options) {
+    export async function openBackend(options) {
       const calls = [];
       let listener = () => {};
       const bridge = {
-        workspace: argv[1],
-        runDir: join(argv[1], '.clawminions', 'runs', 'run-x'),
+        workspace: options.workspace,
+        runDir: join(options.workspace, '.clawminions', 'runs', 'run-x'),
         models: {},
         listModelProfiles: () => [],
         listRecentRuns: async () => [{ runId: 'run-x', goal: 'Test X', status: 'running', updatedAt: '2026-12-18T00:00:00Z' }],
@@ -657,7 +657,7 @@ test('bridge routes stopMinion, retryMinion, compactMinion, exportRunArchive/imp
         onRunEvent: fn => { listener = fn; return () => {}; },
         onState: () => () => {},
         onRunState: () => () => {},
-        getRunSnapshot: async runId => ({ runId, runDir: join(argv[1], '.clawminions', 'runs', runId), state: { minions: [] }, events: [], running: true, lastSeq: 0 }),
+        getRunSnapshot: async runId => ({ runId, runDir: join(options.workspace, '.clawminions', 'runs', runId), state: { minions: [] }, events: [], running: true, lastSeq: 0 }),
         stopMinion: async (targetId, reason, runId) => {
           calls.push({ op: 'stopMinion', targetId, reason, runId });
           return { ok: true, minionId: targetId, wasRunning: true };
@@ -685,7 +685,7 @@ test('bridge routes stopMinion, retryMinion, compactMinion, exportRunArchive/imp
         stop: () => {},
         runPluginCommand: async () => ({ output: JSON.stringify(calls), notifications: [] }),
       };
-      await options.tui(bridge);
+      return { bridge, close: async () => {} };
     }
   `);
 

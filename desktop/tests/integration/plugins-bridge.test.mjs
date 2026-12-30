@@ -7,10 +7,10 @@ import { createInterface } from 'node:readline';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
-import { build } from '../tests/helpers/bundle.mjs';
+import { build } from '../helpers/bundle.mjs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { createLanProjector } from './lan-projector.mjs';
+import { createLanProjector } from '../../bridge/lan/lan-projector.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -18,7 +18,7 @@ async function compileTsModule(entryPoint) {
   const compiled = await build({
     stdin: {
       resolveDir: process.cwd(),
-      contents: `export * from './${entryPoint}'; export {WorkspaceSessionContext} from './desktop/src/hooks/WorkspaceSessionContext';`,
+      contents: `export * from './${entryPoint}'; export {WorkspaceSessionContext} from './desktop/src/features/sessions/WorkspaceSessionContext';`,
     },
     bundle: true,
     write: false,
@@ -32,8 +32,8 @@ async function compileTsModule(entryPoint) {
   return mod.exports;
 }
 
-const configDraftMod = await compileTsModule('desktop/src/components/extensions/configDraft.ts');
-const extensionsModalMod = await compileTsModule('desktop/src/components/extensions/ExtensionsModal.tsx');
+const configDraftMod = await compileTsModule('desktop/src/features/extensions/configDraft.ts');
+const extensionsModalMod = await compileTsModule('desktop/src/features/extensions/ExtensionsModal.tsx');
 
 test('configDraft pure helpers round-trip all 7 field types, validate constraints, and reject bad plugin IDs', () => {
   const schema = {
@@ -221,11 +221,11 @@ test('extensions.css loads after app.css with higher-specificity modal sizing so
   const [mainTsx, appCss, extCss] = await Promise.all([
     readFile('desktop/src/main.tsx', 'utf8'),
     readFile('desktop/src/styles/app.css', 'utf8'),
-    readFile('desktop/src/styles/extensions.css', 'utf8'),
+    readFile('desktop/src/features/extensions/extensions.css', 'utf8'),
   ]);
-  assert.doesNotMatch(appCss, /@import\s+['"]\.\/extensions\.css['"]/, 'extensions.css must not be imported before .modal-card in app.css');
+  assert.doesNotMatch(appCss, /@import\s+['"][^'"]*extensions\.css['"]/, 'extensions.css must not be imported before .modal-card in app.css');
   const appIdx = mainTsx.indexOf('./styles/app.css');
-  const extIdx = mainTsx.indexOf('./styles/extensions.css');
+  const extIdx = mainTsx.indexOf('./features/extensions/extensions.css');
   assert.ok(appIdx >= 0 && extIdx > appIdx, 'main.tsx must import extensions.css after app.css');
   assert.match(extCss, /\.modal-card\.ext-mgr-card\s*\{[^}]*width:\s*min\(1040px/s);
   assert.match(extCss, /\.modal-head\.ext-head\s*\{[^}]*height:\s*auto/s);
@@ -358,7 +358,7 @@ test('Desktop bridge routes getPluginConfig / updatePluginConfig / createPluginS
   const sdk = join(scratch, 'mock-sdk.mjs');
   await writeFile(
     sdk,
-    `export async function main(argv, options) {
+    `export async function openBackend(options) {
       let configState = {
         pluginId: 'demo-plugin',
         schema: { title: 'Demo Config', fields: [{ key: 'greeting', type: 'string', label: 'Greeting', default: 'hi' }] },
@@ -391,7 +391,7 @@ test('Desktop bridge routes getPluginConfig / updatePluginConfig / createPluginS
       let commands = [{ name: 'demo-say', description: 'Say greeting', group: 'demo', pluginId: 'demo-plugin' }];
       const status = () => ({ plugins, mcp: [], skills: [], warnings: [] });
       const bridge = {
-        workspace: argv[1],
+        workspace: options.workspace,
         runDir: '',
         models: {},
         onEvent: () => () => {},
@@ -456,7 +456,7 @@ test('Desktop bridge routes getPluginConfig / updatePluginConfig / createPluginS
           return { created, resources: status() };
         },
       };
-      await options.tui(bridge);
+      return { bridge, close: async () => {} };
     }`,
   );
 

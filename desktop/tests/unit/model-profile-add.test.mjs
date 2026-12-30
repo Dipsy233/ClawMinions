@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { build } from '../tests/helpers/bundle.mjs';
+import { build } from '../helpers/bundle.mjs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 const compiled = await build({
-  entryPoints: ['desktop/src/components/model-form/ProfileListView.tsx'],
+  entryPoints: ['desktop/src/features/models/ProfileListView.tsx'],
   bundle: true,
   write: false,
   format: 'cjs',
