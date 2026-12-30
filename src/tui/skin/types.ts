@@ -1,13 +1,13 @@
 import type { MemberStatus } from '../../shared/view/index.js';
-import type { Language, LabelOverrides, WordStyle, Words } from '../i18n/words.js';
+import type { Language, LabelOverrides, Words } from '../i18n/words.js';
 
 export type CharsetMode = 'unicode' | 'ascii';
-export type BuiltinThemeName = 'reef' | 'pink' | 'yellow' | 'green';
+export type BuiltinThemeName = 'orange' | 'pink' | 'yellow' | 'green';
 export type UiLayout = 'inline' | 'dashboard';
 
 /**
  * Semantic color palette.
- * Built-in presets: `reef` (default signature palette) plus 'pink' | 'yellow' | 'green' split-tone grades;
+ * Built-in presets: `yellow` (default), `orange`, plus 'pink' | 'yellow' | 'green' split-tone grades;
  * users can override individual hex slots via `ui.colors` or register a full custom ThemePalette.
  */
 export interface ThemePalette {
@@ -69,7 +69,7 @@ export interface AuthoritySeals {
 export interface GlyphSet {
   mode: CharsetMode;
   brandIcon: string;
-  /** Brand icon animation sequence shown while the crew is working (one entry per spinner tick). */
+  /** Brand icon animation sequence shown while members are working (one entry per spinner tick). */
   brandFrames: readonly string[];
   spin: readonly string[];
   tee: string;
@@ -115,7 +115,7 @@ export interface UiSkin {
   avatar: AvatarProvider;
   glyphs: GlyphSet;
   behavior: UiBehaviorConfig;
-  /** Display-only wording pack (language × style); never reaches the model. */
+  /** Display-only wording pack (zh/en); never reaches the model. */
   words: Words;
 }
 
@@ -126,11 +126,9 @@ export interface UiSkin {
 export interface UserSkinConfig {
   /** UI language ('zh' | 'en'); default 'zh'. Display only. */
   language?: Language;
-  /** Wording style ('ship' nautical flavour | 'plain'); default 'ship'. Display only. */
-  style?: WordStyle;
   /** Terminal layout ('inline' | 'dashboard'); default 'inline'. */
   layout?: UiLayout;
-  /** Built-in theme ('reef' | 'pink' | 'yellow' | 'green') or custom registered theme name. */
+  /** Built-in theme ('orange' | 'pink' | 'yellow' | 'green') or custom registered theme name. */
   theme?: BuiltinThemeName | (string & {});
   /** Alias for `theme` accepted in config.ui. */
   preset?: string;
@@ -138,16 +136,15 @@ export interface UserSkinConfig {
   colors?: Partial<Omit<ThemePalette, 'name' | 'avatarBadges'>> & {
     avatarBadges?: Array<{ fg: string; bg: string }>;
   };
-  /** Built-in avatar preset ('kaomoji' | 'claw' | 'minimal' | 'none'), custom kaomoji config, or custom AvatarProvider instance. */
+  /** Built-in avatar preset ('kaomoji' | 'minimal' | 'none'), custom kaomoji config, or custom AvatarProvider instance. */
   avatar?:
     | 'kaomoji'
-    | 'claw'
     | 'minimal'
     | 'none'
     | (string & {})
     | AvatarProvider
     | {
-        preset?: 'kaomoji' | 'claw' | 'minimal' | 'none';
+        preset?: 'kaomoji' | 'minimal' | 'none';
         pill?: boolean;
         rootFace?: string;
         asciiRootFace?: string;

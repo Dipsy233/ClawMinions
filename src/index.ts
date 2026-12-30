@@ -243,7 +243,6 @@ export {
 } from './shared/update.js';
 export {
   BUILTIN_THEMES,
-  createClawAvatarProvider,
   createKaomojiAvatarProvider,
   createMinimalAvatarProvider,
   createTuiPlugin,

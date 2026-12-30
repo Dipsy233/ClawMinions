@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { appendFile, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { PassThrough, Writable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import {
   BUILTIN_THEMES,
+  buildWords,
   createKaomojiAvatarProvider,
   createStyler,
   hydrateFromState,
@@ -21,6 +22,7 @@ import {
   registerTheme,
   resolveSkin,
   Store,
+  SLASH_COMMANDS,
   stripAnsi,
   visWidth,
   wrapAnsi,
@@ -59,7 +61,7 @@ test('bridge submit methods acknowledge a draft without waiting for a whole turn
 });
 
 test('TUI distinguishes a productive any-wait, a closed cycle and a normal idle root with children', () => {
-  const skin = resolveSkin({ language: 'en', style: 'plain' });
+  const skin = resolveSkin({ language: 'en' });
   const st = createStyler(skin);
   const store = new Store({}, 0);
   const root = 'minion-0';
@@ -81,11 +83,11 @@ test('TUI distinguishes a productive any-wait, a closed cycle and a normal idle 
   store.apply({ type: 'minion.sleep', minionId: root, data: { normal: true, status: 'idle' } });
   store.flush();
   const strip = stripAnsi(renderSquadStrip(store.getSnapshot().view, skin, st, 0, 130));
-  assert.doesNotMatch(strip, /helm/i);
+  assert.doesNotMatch(strip, /standing by/i);
 });
 
 test('receipts list real user messages once, with images, merged askers and independent stop reasons', () => {
-  const skin = resolveSkin({ language: 'en', style: 'plain' });
+  const skin = resolveSkin({ language: 'en' });
   const st = createStyler(skin);
   const store = new Store({}, 0);
   const receipt = (compact = false) => {
@@ -135,7 +137,7 @@ test('model usage does not duplicate reported budget totals, including partial f
 });
 
 test('CLI display flags override only explicit skin fields, not inline configuration', async () => {
-  const prefs = { language: 'zh', theme: 'reef' } as const;
+  const prefs = { language: 'zh', theme: 'orange' } as const;
   const inline = { language: 'en', theme: 'pink' } as const;
   const flags = await loadCliSkinOverrides({ charsetOverride: 'ascii', noBell: true });
   const merged = mergeSkinLayers([prefs, inline, flags]);
@@ -283,14 +285,17 @@ test('KeyParser dispatch delays trailing ESC but never fires during a paste or a
   assert.deepEqual(events, []);
 });
 
-test('TUI ships the signature reef theme plus pink/yellow/green, defaults to kaomoji, and opens full user customization', async t => {
-  assert.deepEqual(Object.keys(BUILTIN_THEMES), ['reef', 'pink', 'yellow', 'green']);
+test('TUI provides neutral palettes, defaults to yellow/kaomoji, and supports user customization', async t => {
+  assert.deepEqual(Object.keys(BUILTIN_THEMES), ['orange', 'pink', 'yellow', 'green']);
 
   const defaultSkin = resolveSkin({}, { WT_SESSION: '1' });
-  assert.equal(defaultSkin.theme.name, 'reef');
+  assert.equal(defaultSkin.theme.name, 'yellow');
   assert.equal(defaultSkin.behavior.layout, 'inline');
   assert.equal(defaultSkin.words.lang, 'zh');
-  assert.equal(defaultSkin.words.style, 'ship');
+  assert.deepEqual(Object.keys(defaultSkin.words).sort(), ['lang', 'map']);
+  assert.equal(defaultSkin.words.map['role.root'], '领队');
+  assert.equal(defaultSkin.words.map['role.you'], '你');
+  assert.equal(SLASH_COMMANDS.some(command => command.name === 'style'), false);
   assert.equal(defaultSkin.avatar.id, 'kaomoji');
   assert.equal(defaultSkin.glyphs.mode, 'unicode');
 
@@ -302,7 +307,11 @@ test('TUI ships the signature reef theme plus pink/yellow/green, defaults to kao
   assert.equal(greenSkin.theme.name, 'green');
   assert.equal(greenSkin.theme.brand, '#3be88a');
 
-  //Deterministic kaomoji faces stay identical across resume runs with same runId
+  const orangeSkin = resolveSkin({ theme: 'orange' }, { WT_SESSION: '1' });
+  assert.equal(orangeSkin.theme.brand, '#ff7b5c');
+  assert.equal(resolveSkin({ avatar: 'claw' }, {}).avatar.id, 'kaomoji');
+
+  // Deterministic kaomoji faces stay identical across resume runs with same runId
   const kaomoji = createKaomojiAvatarProvider();
   const face1 = kaomoji.resolve({
     runId: 'run-alpha',
@@ -459,7 +468,7 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
 
   // Verify rendering across all built-in themes without exceeding terminal width
   const cols = 108;
-  for (const themeName of ['reef', 'pink', 'yellow', 'green'] as const) {
+  for (const themeName of ['orange', 'pink', 'yellow', 'green'] as const) {
     const skin = resolveSkin({ theme: themeName }, { WT_SESSION: '1' });
     const styler = createStyler(skin, { COLORTERM: 'truecolor' });
 
@@ -467,10 +476,10 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
     const squad = renderSquadStrip(view, skin, styler, 0, cols);
     assert.ok(visWidth(top) <= cols);
     assert.ok(visWidth(squad) <= cols);
-    assert.match(stripAnsi(squad), /大副 掌舵/);
+    assert.match(stripAnsi(squad), /领队 待命/);
     const topPlain = stripAnsi(renderTopBar(view, 'chat', skin, styler, 0, cols, 'E:\\work\\demo-app'));
     assert.match(topPlain, /demo-app/);
-    assert.doesNotMatch(topPlain, /\d(甲板|名单|统计|船舱)/, 'panel tabs must not advertise number-key shortcuts');
+    assert.doesNotMatch(topPlain, /\d(对话|成员|统计|文件)/, 'panel tabs must not advertise number-key shortcuts');
 
     const chatLines = renderChatPanel(view, 'root', 0, 'tree', true, skin, styler, 0, cols, 20).lines;
     assert.equal(chatLines.length, 20);
@@ -531,7 +540,7 @@ test('watch handles split UTF-8, partial lines and truncation; mock dumps work w
   await poll();
   assert.deepEqual(received.slice(1), ['last', 'new']);
   const cliEntry = resolve('src/cli/index.ts');
-  for (const theme of ['reef', 'pink', 'yellow', 'green']) {
+  for (const theme of ['orange', 'pink', 'yellow', 'green']) {
     const { stdout } = await execFileAsync(
       process.execPath,
       ['--import', 'tsx', cliEntry, 'watch', 'mock', '--skin', theme, '--unicode', '--dump', 'stats'],
@@ -564,35 +573,29 @@ test('wording packs: en/zh complete, phrases stay language-neutral, model errors
   const view = store.getSnapshot().view;
   assert.ok(view.items.filter(i => i.kind !== 'user').every(i => i.phrase), 'reducer must store phrases, not finished text');
 
-  const render = (language: 'zh' | 'en', style: 'ship' | 'plain') => {
-    const skin = resolveSkin({ language, style }, { WT_SESSION: '1' });
+  const render = (language: 'zh' | 'en') => {
+    const skin = resolveSkin({ language }, { WT_SESSION: '1' });
     const st = createStyler(skin, { NO_COLOR: '1' });
     return view.items.flatMap(it => renderInlineItem(it, view, skin, st, 120)).map(stripAnsi).join('\n');
   };
-  const zhShip = render('zh', 'ship');
-  assert.match(zhShip, /coder \(worker\) 被捞上船了 · @大副 撒的网/);
-  assert.match(zhShip, /风浪太大 \(HTTP 429 rate_limit\)/);
-  assert.match(zhShip, /不见了! \(timeout\)/);
-  assert.match(zhShip, /漏水了 \(HTTP 400\)/);
-  assert.match(zhShip, /模型逃跑了 \(HTTP 500\)/);
-  assert.match(zhShip, /大副 把 coder 丢到海里了/);
+  const zh = render('zh');
+  assert.match(zh, /coder \(worker\) 加入 · 由 @领队 邀请/);
+  assert.match(zh, /限流 \(HTTP 429 rate_limit\)/);
+  assert.match(zh, /超时 \(timeout\)/);
+  assert.match(zh, /请求错误 \(HTTP 400\)/);
+  assert.match(zh, /服务端错误 \(HTTP 500\)/);
+  assert.match(zh, /领队 移除了 coder/);
 
-  const zhPlain = render('zh', 'plain');
-  assert.match(zhPlain, /限流 \(HTTP 429 rate_limit\)/);
-  assert.doesNotMatch(zhPlain, /大副|船长|海/);
-
-  const enShip = render('en', 'ship');
-  assert.match(enShip, /coder \(worker\) was hauled aboard · net cast by @First Mate/);
-  assert.match(enShip, /Rough seas \(HTTP 429 rate_limit\)/);
-  assert.match(enShip, /The model jumped ship \(HTTP 500\)/);
-
-  const enPlain = render('en', 'plain');
-  assert.match(enPlain, /coder \(worker\) joined · invited by @Lead/);
-  assert.match(enPlain, /Server error \(HTTP 500\)/);
-  assert.doesNotMatch(enPlain, /[\u4e00-\u9fff]/, 'English plain UI text must not contain Chinese');
+  const en = render('en');
+  assert.match(en, /coder \(worker\) joined · invited by @Lead/);
+  assert.match(en, /Server error \(HTTP 500\)/);
+  assert.doesNotMatch(en, /[一-鿿]/, 'English UI text must not contain Chinese');
+  assert.equal(buildWords('en', { rootName: 'Coordinator' }).map['role.root'], 'Coordinator');
+  assert.equal(buildWords('zh').map['role.root'], '领队');
+  assert.equal(zhKeys.some(key => key.includes('style')), false);
 });
 
-test('inline layout: conversation goes to scrollback, slash commands switch language/style and open the dashboard overlay', { timeout: 20000 }, async t => {
+test('inline layout: conversation goes to scrollback, slash commands switch language and open the dashboard overlay', { timeout: 20000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'claw-inline-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
@@ -651,19 +654,16 @@ test('inline layout: conversation goes to scrollback, slash commands switch lang
   await app;
 
   const plain = stripAnsi(stdout.data);
-  assert.match(plain, /船长 › 给官网加个暗色模式/, 'goal printed into scrollback');
-  assert.match(plain, /qa (?:→|->) 船长/);
+  assert.match(plain, /你 › 给官网加个暗色模式/, 'goal printed into scrollback');
+  assert.match(plain, /qa (?:→|->) 你/);
   assert.match(plain, /已完成官网暗色模式与移动端导航修复/);
   assert.match(plain, /客观校验/);
   assert.equal(store.getSnapshot().view.items.filter(it => it.kind === 'msg' && it.to === 'user' && it.from === 'm5').length, 1);
-  assert.match(plain, /\/style/, 'new project tip mentions /style');
-  assert.match(plain, /\/crew\s+船员名单/, '/help lists commands');
+  assert.match(plain, /\/crew\s+成员与分工/, '/help lists commands');
   assert.match(plain, /Language: English/);
-  assert.match(plain, /Style: plain/);
-  assert.match(plain, /Members/, 'overlay rendered in the new language/style');
+  assert.match(plain, /Members/, 'overlay rendered in the new language');
   assert.match(plain, /语言: 中文/, 'picker selection applied');
   assert.match(plain, /── 账单 ──/, 'compact receipt after exit, in the language picked last');
-  assert.ok((await stat(join(dir, '.clawminions', '.style-tip')).catch(() => undefined)), 'tip shown once per project');
 });
 
 test('TUI displays 未设置 in stats panel and - in compact bars/tree/receipt when model pricing or cloud cache is unset', t => {
@@ -703,7 +703,7 @@ test('TUI displays 未设置 in stats panel and - in compact bars/tree/receipt w
   store.flush();
 
   const view = store.getSnapshot().view;
-  const skin = resolveSkin({ language: 'zh', style: 'plain' }, { WT_SESSION: '1', NO_COLOR: '1' });
+  const skin = resolveSkin({ language: 'zh' }, { WT_SESSION: '1', NO_COLOR: '1' });
   const st = createStyler(skin, { NO_COLOR: '1' });
 
   const topPlain = stripAnsi(renderTopBar(view, 'stats', skin, st, 0, 108));
@@ -733,7 +733,7 @@ test('TUI displays 未设置 in stats panel and - in compact bars/tree/receipt w
   assert.doesNotMatch(receiptPlain, /\$0\.00/);
 
   // 2. Input/output prices configured, but cachedInputCostPerMillion omitted -> cost shown, cache saved shows "not set"
-  const enSkin = resolveSkin({ language: 'en', style: 'plain' }, { WT_SESSION: '1', NO_COLOR: '1' });
+  const enSkin = resolveSkin({ language: 'en' }, { WT_SESSION: '1', NO_COLOR: '1' });
   const enSt = createStyler(enSkin, { NO_COLOR: '1' });
   const partialStore = new Store({
     planner: { inputCostPerMillion: 2, outputCostPerMillion: 10 },

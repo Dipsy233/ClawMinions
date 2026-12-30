@@ -411,7 +411,7 @@ test('createTuiPlugin and custom setTuiHost drive CliRuntimeBridge slash command
   const dir = await mkdtemp(join(tmpdir(), 'claw-plug-tui-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
-  registerTheme({ ...BUILTIN_THEMES.reef, name: 'modular-cyan', brand: '#06b6d4' });
+  registerTheme({ ...BUILTIN_THEMES.orange, name: 'modular-cyan', brand: '#06b6d4' });
   const skinPlugin = createTuiPlugin({ theme: 'modular-cyan' });
   const skinReg = new PluginRegistry();
   await skinReg.apply(skinPlugin, baseConfig, dir);
@@ -560,7 +560,7 @@ test('interactive /plugins toggle and /reload hot-reload edited plugin files and
     tui: async bridge => {
       const source = new BridgeSource(bridge);
       const store = new Store(source.prices, 0);
-      const skin = resolveSkin({ language: 'en', style: 'plain' }, { WT_SESSION: '1', NO_COLOR: '1' });
+      const skin = resolveSkin({ language: 'en' }, { WT_SESSION: '1', NO_COLOR: '1' });
       const appPromise = runInlineApp({ store, source, initialSkin: skin, persist: false, io });
 
       await new Promise(r => setTimeout(r, 60));

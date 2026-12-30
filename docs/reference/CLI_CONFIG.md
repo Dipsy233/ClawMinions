@@ -67,7 +67,7 @@
    - `settings.json`：记录 `activeModelProfile`、`promptFile` 与资源开关。项目 `enabledPlugins`/`enabledMcp`/`enabledSkills` 可逐项覆盖全局禁用，同层 `disabledPlugins`/`disabledMcp`/`disabledSkills` 优先。`switchModelProfile`、`toggleResource` 显式选择 `global` 或 `project` 只写对应层；`inherit` 仅删除项目选择或该资源的项目记录。修改全局选择不覆盖项目选择。模型文件同 ID 时项目优先；跨层保存保留源文件，删除项目文件恢复同 ID 全局文件。重命名或删除时，仅同步同层指向该文件的选择。
    - `plugins/`、`mcp/`（`mcp.json` 或 `mcp/*.json(c)`）、`skills/`（`skills/<name>/SKILL.md`）。自动发现的项目插件/MCP 默认不执行，需先 `clawminions trust --allow --workspace <path>`；资源开关仅控制启用状态，不构成信任授权。
    - `AGENTS.md`：可选全局与项目指令（依次读取 `~/.clawminions/AGENTS.md`、`<workspace>/.clawminions/AGENTS.md` 与 `<workspace>/AGENTS.md`，默认留空；非空时注入所有成员共享的系统提示词前缀）。
-   - **统一项目目录 `<workspace>/.clawminions/`**：配置项位于根目录，运行时产物位于同目录的 `runs/<runId>/`、`snapshots/`、`attachments/<sha2>/`、`latest.json`、`ui.json` 与 `.style-tip`；旧版 `.claw/` 在 `run`/`resume` 启动时自动无损迁移（冲突备份到 `.clawminions/.legacy/`），只读命令与桌面端对未迁移目录保留读取回退。
+   - **统一项目目录 `<workspace>/.clawminions/`**：配置项位于根目录，运行时产物位于同目录的 `runs/<runId>/`、`snapshots/`、`attachments/<sha2>/`、`latest.json` 与 `ui.json`；旧版 `.claw/` 在 `run`/`resume` 启动时自动无损迁移（冲突备份到 `.clawminions/.legacy/`），只读命令与桌面端对未迁移目录保留读取回退。
 2. **显式单文件模式（`--config <path>`）**：模型与扩展仅加载指定文件（参考 [claw.config.example.json](../../claw.config.example.json)）与 `--plugin`，不扫描全局目录；本地 `.env` 仍须满足上述来源信任要求，确保黑盒脚本确定性。
 
 | 配置项 | 默认值 | 说明 |

@@ -1,23 +1,20 @@
 /**
  * Display-only wording packs. Nothing here is ever sent to a model or written to the run ledger;
  * the reducer stores language-neutral `Phrase`s and views render them with the active pack,
- * so `/language` and `/style` switch instantly.
+ * so `/language` switches instantly.
  */
 import type { Phrase } from '../view/index.js';
 
 export type Language = 'zh' | 'en';
-export type WordStyle = 'ship' | 'plain';
 
-const ZH_PLAIN = {
+const ZH = {
   // roles
   'role.root': '领队',
   'role.you': '你',
   'role.group': '群聊',
   'role.crew': '成员',
   'role.system': '系统',
-  // style / language names
-  'style.ship': '航海',
-  'style.plain': '简洁',
+  // language names
   'lang.zh': '中文',
   'lang.en': 'English',
   // tabs
@@ -43,9 +40,7 @@ const ZH_PLAIN = {
   // activity
   'act.think': '思考中…',
   'act.busy': '思考中…',
-  'act.helm': '待命',
-  'act.helmIdle': '待命 · 0 tok',
-  'act.helmWait': '等 {n} 人',
+  'act.standby': '待命',
   'act.waitN': '等 {n} 人',
   'act.rest': '空闲',
   'act.queued': '排队中…',
@@ -291,7 +286,6 @@ const ZH_PLAIN = {
   'inl.stopped': '已中止当前运行，可调整后继续输入',
   'inl.newDone': '已开启新会话',
   'inl.reloaded': '已刷新目录（模型 {m} · 插件 {p} · MCP {mcp} · 技能 {s}）',
-  'inl.tip': '提示: 当前是{style}风格 · /style 切换风格 · /language 切换语言 · /help 查看全部命令',
   'inl.helpTitle': '命令:  (输入 / 后用 ↑↓ 选择，Enter 确认，Tab 补全)',
   'inl.exitRunning': '还在运行，再输入一次 /exit 停止并退出',
   'inl.attached': '已添加图片: {chip}',
@@ -315,7 +309,6 @@ const ZH_PLAIN = {
   'cmd.files': '改动文件',
   'cmd.group': '成员群聊',
   'cmd.dashboard': '全屏看板',
-  'cmd.style': '切换风格 (ship / plain)',
   'cmd.language': '切换语言 (zh / en)',
   'cmd.theme': '切换配色',
   'cmd.update': '检查版本更新',
@@ -323,128 +316,19 @@ const ZH_PLAIN = {
   'cmd.exit': '退出',
   'what.model': '模型方案',
   'what.budget': '预算与上限',
-  'what.style': '风格',
   'what.language': '语言',
   'what.theme': '配色',
 } as const;
 
-export type WordKey = keyof typeof ZH_PLAIN;
+export type WordKey = keyof typeof ZH;
 type Pack = Record<WordKey, string>;
 
-const ZH_SHIP: Partial<Pack> = {
-  'role.root': '大副',
-  'role.you': '船长',
-  'role.crew': '虾兵蟹将',
-  'tab.chat': '甲板',
-  'tab.tree': '名单',
-  'tab.stats': '统计',
-  'tab.diff': '船舱',
-  'run.idle': '准备起航',
-  'run.running': '航行中',
-  'run.waiting': '◆ 等船长发话',
-  'run.completed': '⚓ 已靠岸',
-  'run.stopped': '✗ 搁浅了',
-  'st.running': '干活中',
-  'st.idle': '休息中',
-  'st.done': '完工',
-  'st.retry': '补漏中',
-  'st.failed': '搁浅了',
-  'st.retired': '被丢进海里',
-  'act.busy': '钓鱼中|捞蟹中|给鱼缸换水|撒网中|补渔网|看海图|擦甲板|数海星',
-  'act.helm': '掌舵',
-  'act.helmIdle': '掌舵 · 0 tok',
-  'act.helmWait': '掌舵 · 等 {n} 人',
-  'act.rest': '休息中',
-  'act.askUser': '请示船长',
-  'act.failed': '搁浅了',
-  'evt.rootStart': '{@who} 起航',
-  'evt.join': '{@who}{model} 被捞上船了 · @{@by} 撒的网',
-  'evt.leave': '{@by} 把 {@who} 丢到海里了',
-  'evt.leaveSelf': '{@who} 被丢到海里了',
-  'evt.gateCleared': '验货标准已撤销',
-  'evt.gateSet': '验货标准 · {parts}',
-  'evt.gatePassed': '✓ 验货通过',
-  'evt.gateRejected': '验货没过，返工 ({n} 项){first}',
-  'evt.stop': '搁浅了：{reason}',
-  'evt.deadlock': '没风了，大家都停下，叫醒{@who}划桨 #{n}',
-  'evt.noDelivery': '还没向用户发信，叫醒{@who}划桨 #{n}',
-  'evt.unresolved': '还有任务没处理完，叫醒{@who}划桨 #{n}',
-  'evt.waitCycle': '等待关系绕成了圈：{detail}',
-  'evt.stalled': '叫醒后仍没有进展，船停住了',
-  'evt.snapshot': '抛锚点 {id}',
-  'evt.restore': '退回抛锚点 {id}',
-  'err.rateLimit': '风浪太大 ({raw})',
-  'err.timeout': '不见了! ({raw})',
-  'err.connection': '不见了! ({raw})',
-  'err.streamIdle': '不见了! ({raw})',
-  'err.length': '话太长了 ({raw})',
-  'err.quota': '钱袋空了 ({raw})',
-  'err.auth': '船票不对 ({raw})',
-  'err.client': '漏水了 ({raw})',
-  'err.server': '模型逃跑了 ({raw})',
-  'err.other': '浪有点大 ({raw})',
-  'chat.groupHint': '船员之间的消息（只读）',
-  'chat.ask': '请示船长',
-  'chat.deliver': '靠岸交付',
-  'filter.retired': '落海的',
-  'tree.spawnedBy': ' · 由 {by} 捞上船',
-  'tree.joinedAt': '上船于 +{t}',
-  'tree.cycle': '! 互相等待，船停了',
-  'tree.lastErr': '最近搁浅: {e}',
-  'lg.running': '划船',
-  'lg.retry': '补漏',
-  'm.crew': '船员',
-  'm.crewVal': '{n} (在划 {a})',
-  'm.gate': '验货',
-  'lane.err': '搁浅',
-  'stats.cacheOk': '✓ 缓存平稳',
-  'diff.empty': '船舱还是空的。船员写入或修改文件后会放到这里。',
-  'diff.snapshots': '抛锚点 {n} 个，可回退',
-  'rc.deliver': '── 靠岸交付{by} ──',
-  'rc.waiting': '── 等船长发话 · {who} ──',
-  'rc.stop': '搁浅原因: {r}',
-  'rc.crew': '{n} 名船员 · {r} 请求 · {tools} 工具',
-  'rc.again': '再出海: {cmd}',
-  'rc.answerPh': '"船长的话"',
-  'rc.nextPh': '"下一个目标"',
-  'strip.solo': '· 独自出海',
-  'strip.retired': '落海 {n}',
-  'strip.gate': '· 验货 {cmd}',
-  'in.readonlyWait': '◌ 这里只能看 · 发话请运行: clawminions resume "{dir}" {ph}',
-  'in.followIdle': '满意就按 q 下船；想再出海按 i 输入新目标，原班船员接着干',
-  'in.follow': '新航线 (R{n})',
-  'in.noteIdle': '◌ 航行中 · 按 i 给 {who} 捎句话（不会打断）',
-  'in.ended': '⚓ 已靠岸 · q 下船',
-  'in.readonly': '◌ 这里只能看 · 需要船长时会提醒',
-  'hint.ctrlc': '! 再按一次 Ctrl+C 停船',
-  'hint.quit': ' · q 下船',
-  'title.waiting': '[? 等船长发话] ',
-  'title.done': '[⚓ 已靠岸] ',
-  'title.running': '[航行中] ',
-  'inl.phDone': '想再出海就输入新目标',
-  'inl.phReady': '输入目标起航 · @ 引用文件 · ! 执行命令 · / 查看命令',
-  'inl.hint': '/help 命令 · Esc 抛锚停船 · Ctrl+C 下船',
-  'inl.hintDone': '/help 命令 · /model 切模型 · Ctrl+C 下船',
-  'inl.ctrlc': '! 再按一次 Ctrl+C 停船',
-  'inl.stopped': '已抛锚停船，可调整后继续发话',
-  'inl.newDone': '已准备好新航程',
-  'inl.exitRunning': '还在航行，再输入一次 /exit 停船并下船',
-  'cmd.stop': '抛锚停船（不下船）',
-  'cmd.new': '开启新航程',
-  'cmd.crew': '船员名单',
-  'cmd.files': '船舱 · 改动文件',
-  'cmd.group': '船员群聊',
-  'cmd.exit': '下船',
-};
-
-const EN_PLAIN: Pack = {
+const EN: Pack = {
   'role.root': 'Lead',
   'role.you': 'You',
   'role.group': 'Group chat',
   'role.crew': 'Members',
   'role.system': 'System',
-  'style.ship': 'nautical',
-  'style.plain': 'plain',
   'lang.zh': '中文',
   'lang.en': 'English',
   'tab.chat': 'Chat',
@@ -466,9 +350,7 @@ const EN_PLAIN: Pack = {
   'st.retired': 'removed',
   'act.think': 'thinking…',
   'act.busy': 'thinking…',
-  'act.helm': 'standing by',
-  'act.helmIdle': 'standing by · 0 tok',
-  'act.helmWait': 'waiting on {n}',
+  'act.standby': 'standing by',
   'act.waitN': 'waiting on {n}',
   'act.rest': 'idle',
   'act.queued': 'queued…',
@@ -704,7 +586,6 @@ const EN_PLAIN: Pack = {
   'inl.stopped': 'Run stopped — ready for your next instruction',
   'inl.newDone': 'Started a new session',
   'inl.reloaded': 'Reloaded directories (models {m} · plugins {p} · MCP {mcp} · skills {s})',
-  'inl.tip': 'Tip: using the {style} style · /style to switch style · /language to switch language · /help for all commands',
   'inl.helpTitle': 'Commands:  (type /, pick with ↑↓, Enter to confirm, Tab to complete)',
   'inl.exitRunning': 'Still running — type /exit again to stop and quit',
   'inl.attached': 'Attached image: {chip}',
@@ -728,7 +609,6 @@ const EN_PLAIN: Pack = {
   'cmd.files': 'changed files',
   'cmd.group': 'group chat between members',
   'cmd.dashboard': 'full-screen dashboard',
-  'cmd.style': 'switch style (ship / plain)',
   'cmd.language': 'switch language (zh / en)',
   'cmd.theme': 'switch colors',
   'cmd.update': 'check for updates',
@@ -736,137 +616,31 @@ const EN_PLAIN: Pack = {
   'cmd.exit': 'quit',
   'what.model': 'Model profile',
   'what.budget': 'Budget & limits',
-  'what.style': 'Style',
   'what.language': 'Language',
   'what.theme': 'Colors',
 };
 
-const EN_SHIP: Partial<Pack> = {
-  'role.root': 'First Mate',
-  'role.you': 'Captain',
-  'role.group': 'Crew chat',
-  'role.crew': 'Minions',
-  'tab.chat': 'Deck',
-  'tab.tree': 'Roster',
-  'tab.stats': 'Log',
-  'tab.diff': 'Hold',
-  'run.idle': 'Casting off',
-  'run.running': 'Sailing',
-  'run.waiting': '◆ Awaiting the Captain',
-  'run.completed': '⚓ Landed',
-  'run.stopped': '✗ Aground',
-  'st.idle': 'resting',
-  'st.retry': 'patching',
-  'st.failed': 'aground',
-  'st.retired': 'overboard',
-  'act.busy': 'fishing|catching crabs|refilling the fish tank|casting nets|mending nets|reading the chart|swabbing the deck|counting starfish',
-  'act.helm': 'at the helm',
-  'act.helmIdle': 'at the helm · 0 tok',
-  'act.helmWait': 'at the helm · waiting on {n}',
-  'act.rest': 'resting',
-  'act.askUser': 'asking the Captain',
-  'act.failed': 'aground',
-  'evt.rootStart': '{@who} set sail',
-  'evt.join': '{@who}{model} was hauled aboard · net cast by @{@by}',
-  'evt.leave': '{@by} tossed {@who} overboard',
-  'evt.leaveSelf': '{@who} was tossed overboard',
-  'evt.gateCleared': 'cargo inspection removed',
-  'evt.gateSet': 'cargo inspection · {parts}',
-  'evt.gatePassed': '✓ cargo inspection passed',
-  'evt.gateRejected': 'cargo rejected, back to work ({n}){first}',
-  'evt.stop': 'ran aground: {reason}',
-  'evt.deadlock': 'the wind died, waking {@who} to row #{n}',
-  'evt.noDelivery': 'no message sent to the user, waking {@who} to row #{n}',
-  'evt.unresolved': 'work remains unresolved, waking {@who} to row #{n}',
-  'evt.waitCycle': 'wait dependencies form a cycle: {detail}',
-  'evt.stalled': 'no progress after the recovery wakeup; the voyage is stalled',
-  'evt.snapshot': 'anchor point {id}',
-  'evt.restore': 'back to anchor point {id}',
-  'err.rateLimit': 'Rough seas ({raw})',
-  'err.timeout': 'Vanished! ({raw})',
-  'err.connection': 'Vanished! ({raw})',
-  'err.streamIdle': 'Vanished! ({raw})',
-  'err.length': 'Too much to say ({raw})',
-  'err.quota': 'Out of coin ({raw})',
-  'err.auth': 'Wrong ticket ({raw})',
-  'err.client': 'Springing a leak ({raw})',
-  'err.server': 'The model jumped ship ({raw})',
-  'err.other': 'Choppy water ({raw})',
-  'chat.groupHint': 'messages between the crew (read-only)',
-  'chat.ask': 'asks the Captain',
-  'chat.deliver': 'landed with',
-  'filter.retired': 'overboard',
-  'tree.spawnedBy': ' · hauled in by {by}',
-  'tree.joinedAt': 'aboard since +{t}',
-  'tree.cycle': '! waiting on each other — dead in the water',
-  'lg.running': 'rowing',
-  'lg.retry': 'patching',
-  'm.crew': 'crew',
-  'm.crewVal': '{n} ({a} rowing)',
-  'm.gate': 'inspection',
-  'lane.err': 'aground',
-  'diff.empty': 'The hold is empty. Files land here once the crew writes them.',
-  'diff.snapshots': '{n} anchor points, can roll back',
-  'rc.deliver': '── Landed{by} ──',
-  'rc.waiting': '── Awaiting the Captain · {who} ──',
-  'rc.stop': 'Ran aground: {r}',
-  'rc.crew': '{n} crew · {r} requests · {tools} tools',
-  'rc.again': 'Set sail again: {cmd}',
-  'rc.answerPh': '"Captain\'s orders"',
-  'rc.nextPh': '"next destination"',
-  'strip.solo': '· sailing solo',
-  'strip.retired': '{n} overboard',
-  'strip.gate': '· inspection {cmd}',
-  'in.readonlyWait': '◌ View only · to give orders run: clawminions resume "{dir}" {ph}',
-  'in.followIdle': 'Happy? Press q to go ashore; press i to set a new course with the same crew',
-  'in.follow': 'New course (R{n})',
-  'in.noteIdle': '◌ Sailing · press i to leave {who} a note (won\'t interrupt)',
-  'in.ended': '⚓ Landed · q to go ashore',
-  'in.readonly': '◌ View only · the Captain will be called when needed',
-  'hint.ctrlc': '! Press Ctrl+C again to drop anchor',
-  'hint.quit': ' · q go ashore',
-  'title.waiting': '[? Awaiting Captain] ',
-  'title.done': '[⚓ Landed] ',
-  'title.running': '[Sailing] ',
-  'inl.phDone': 'Type a new destination to sail again',
-  'inl.phReady': 'Give orders to set sail · @ mention file · ! shell · / commands',
-  'inl.hint': '/help commands · Esc drop anchor · Ctrl+C go ashore',
-  'inl.hintDone': '/help commands · /model switch · Ctrl+C go ashore',
-  'inl.ctrlc': '! Press Ctrl+C again to drop anchor',
-  'inl.stopped': 'Anchor dropped — awaiting new orders',
-  'inl.newDone': 'Ready for a new voyage',
-  'inl.exitRunning': 'Still at sea — type /exit again to drop anchor and go ashore',
-  'cmd.stop': 'drop anchor (stay aboard)',
-  'cmd.new': 'start a new voyage',
-  'cmd.crew': 'crew roster',
-  'cmd.files': 'the hold · changed files',
-  'cmd.group': 'crew chat',
-  'cmd.exit': 'go ashore',
-};
-
 export interface Words {
   readonly lang: Language;
-  readonly style: WordStyle;
   readonly map: Pack;
 }
 
 export type LabelOverrides = Partial<{ rootName: string; youName: string; groupName: string; crewName: string }>;
 
-export function buildWords(lang: Language, style: WordStyle, labels: LabelOverrides = {}): Words {
-  const base: Pack = lang === 'en' ? EN_PLAIN : ZH_PLAIN;
-  const flavor = style === 'ship' ? (lang === 'en' ? EN_SHIP : ZH_SHIP) : {};
-  const map: Pack = { ...base, ...flavor };
+export function buildWords(lang: Language, labels: LabelOverrides = {}): Words {
+  const base: Pack = lang === 'en' ? EN : ZH;
+  const map: Pack = { ...base };
   if (labels.rootName) map['role.root'] = labels.rootName;
   if (labels.youName) map['role.you'] = labels.youName;
   if (labels.groupName) map['role.group'] = labels.groupName;
   if (labels.crewName) map['role.crew'] = labels.crewName;
-  return { lang, style, map };
+  return { lang, map };
 }
 
-export const ALL_WORD_KEYS = Object.keys(ZH_PLAIN) as WordKey[];
+export const ALL_WORD_KEYS = Object.keys(ZH) as WordKey[];
 
 /** Raw packs, exported for completeness tests. */
-export const WORD_PACKS = { zh: ZH_PLAIN as Pack, en: EN_PLAIN };
+export const WORD_PACKS = { zh: ZH as Pack, en: EN };
 
 export type PhraseArgs = Record<string, string | number | Phrase>;
 
@@ -900,13 +674,5 @@ export function parseLanguage(value: unknown): Language | undefined {
   const v = value.trim().toLowerCase();
   if (v === 'zh' || v.startsWith('zh-') || v === 'cn' || v === 'chinese' || v === '中文') return 'zh';
   if (v === 'en' || v.startsWith('en-') || v === 'english') return 'en';
-  return undefined;
-}
-
-export function parseStyle(value: unknown): WordStyle | undefined {
-  if (typeof value !== 'string') return undefined;
-  const v = value.trim().toLowerCase();
-  if (v === 'ship' || v === 'nautical' || v === 'pirate' || v === '航海') return 'ship';
-  if (v === 'plain' || v === 'normal' || v === 'simple' || v === '简洁') return 'plain';
   return undefined;
 }

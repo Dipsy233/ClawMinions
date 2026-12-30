@@ -1,17 +1,14 @@
-import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { PromptDraft } from './prompt-draft.js';
 import type { RecentRunSummary } from '../../config/index.js';
 import type { PluginSlashCommand } from '../../host/index.js';
 import { rootId, type RunView, type Store } from '../../shared/view/index.js';
 import type { RunSource } from '../source/types.js';
 import type { UiSkin } from '../skin/types.js';
-import { listThemeNames, lookupTheme } from '../skin/presets.js';
-import { saveUserPreference, withWords } from '../skin/loader.js';
+import { saveUserPreference } from '../skin/loader.js';
 import { createStyler, type Styler } from '../term/ansi.js';
 import { InlineScreen } from '../term/inline-screen.js';
 import { KeyParser, type KeyEvent } from '../term/keys.js';
-import { parseLanguage, parseStyle, type WordKey } from '../i18n/words.js';
+import type { WordKey } from '../i18n/words.js';
 import { actorName, t } from './format.js';
 import type { PanelId } from './top-bar.js';
 import { nextThemeName, runTuiApp, windowTitle } from './controller.js';
@@ -22,7 +19,7 @@ import { findCommand, buildSuggestions, defaultSelection, type SuggestionContext
 import { runSlashCommand, type InlineCommandHost } from './inline-commands.js';
 import {
   inlineVisible, isBlock, renderInlineItem, renderInlineHeader, renderHelp, renderLiveRegion,
-  scanWorkspacePaths, shouldShowStyleTip,
+  scanWorkspacePaths,
 } from './inline-render.js';
 import {
   detectDroppedImagePath,
@@ -50,7 +47,7 @@ export interface InlineAppOptions {
   store: Store;
   source: RunSource;
   initialSkin: UiSkin;
-  /** Persist `/style`, `/language`, `/theme` to ~/.clawminions/ui.json (default true). */
+  /** Persist `/language`, `/theme` to ~/.clawminions/ui.json (default true). */
   persist?: boolean;
   /** Terminal streams (tests inject fakes). */
   io?: TerminalIo;
@@ -99,9 +96,6 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
   let done = false;
 
   pending.push(...renderInlineHeader(skin, st, source.workspace, screen.columns, source));
-  if (await shouldShowStyleTip(source.workspace)) {
-    pending.push(st.dim(t(skin, 'inl.tip', { style: t(skin, skin.words.style === 'ship' ? 'style.ship' : 'style.plain') })), '');
-  }
 
   const refreshRecentRuns = (force = false) => {
     if (!source.listRecentRuns || recentRunsPending || (recentRunsFetched && !force)) return;

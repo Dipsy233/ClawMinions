@@ -193,7 +193,6 @@ export function MemberListScreen({
     replayFloorSeq,
     drafts,
     draftScope,
-    settings.wordStyle,
     settings.language,
     settings.avatarPreset,
   ]);

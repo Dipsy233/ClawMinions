@@ -1,32 +1,18 @@
 import React from 'react';
-import brandFlagUrl from '../assets/brand-flag.png';
-import brandShipUrl from '../assets/brand-ship.png';
+import brandMarkUrl from '../assets/brand-mark.svg';
 
 export interface BrandLogoProps {
-  variant?: 'ship' | 'flag';
   className?: string;
 }
 
-/** ClawMinions brand emblems: theme-tinted CSS mask ship for NavDock, full-color flag PNG for AboutModal. */
-export function BrandLogo({ variant = 'ship', className }: BrandLogoProps) {
-  if (variant === 'flag') {
-    return (
-      <img
-        src={brandFlagUrl}
-        alt=""
-        className={className ? `brand-flag-img ${className}` : 'brand-flag-img'}
-        aria-hidden="true"
-        draggable={false}
-      />
-    );
-  }
-
+/** Theme-tinted collaboration network mark, shared by navigation and About. */
+export function BrandLogo({ className }: BrandLogoProps) {
   return (
     <span
-      className={className ? `brand-ship-mask ${className}` : 'brand-ship-mask'}
+      className={className ? `brand-mark ${className}` : 'brand-mark'}
       style={{
-        WebkitMaskImage: `url(${brandShipUrl})`,
-        maskImage: `url(${brandShipUrl})`,
+        WebkitMaskImage: `url("${brandMarkUrl}")`,
+        maskImage: `url("${brandMarkUrl}")`,
       }}
       aria-hidden="true"
     />

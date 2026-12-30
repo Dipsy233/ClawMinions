@@ -1,4 +1,4 @@
-import { buildWords, tr, type Language, type WordStyle } from '../../ui-copy/index';
+import { buildWords, tr, type Language } from '../../ui-copy/index';
 import {
   getAskerIds,
   isMemberCostKnown,
@@ -13,38 +13,36 @@ import { getUserPreferences } from './preferences';
 
 type WordsPack = ReturnType<typeof buildWords>;
 
-const WORDS_CACHE: Record<string, WordsPack> = {
-  'zh:plain': buildWords('zh', 'plain'),
-  'zh:ship': buildWords('zh', 'ship'),
-  'en:plain': buildWords('en', 'plain'),
-  'en:ship': buildWords('en', 'ship'),
+const WORDS_CACHE: Record<Language, WordsPack> = {
+  zh: buildWords('zh'),
+  en: buildWords('en'),
 };
 
-let wordConfigOverride: { language: Language; wordStyle: WordStyle } | null = null;
+let wordConfigOverride: { language: Language } | null = null;
 
 /** Allow Mobile or tests to override active UI wording pack without mutating Desktop localStorage. */
 export function setActiveWordConfigOverride(
-  config: { language: Language; wordStyle: WordStyle } | null,
+  config: { language: Language } | null,
 ): void {
   wordConfigOverride = config;
 }
 
-export function getActiveWordConfig(): { language: Language; wordStyle: WordStyle } {
+export function getActiveWordConfig(): { language: Language } {
   if (wordConfigOverride) return wordConfigOverride;
   const prefs = getUserPreferences();
-  return { language: prefs.language, wordStyle: prefs.wordStyle };
+  return { language: prefs.language };
 }
 
 export function getActiveWords(): WordsPack {
-  const { language, wordStyle } = getActiveWordConfig();
-  return WORDS_CACHE[`${language}:${wordStyle}`] ?? WORDS_CACHE['zh:plain']!;
+  const { language } = getActiveWordConfig();
+  return WORDS_CACHE[language];
 }
 
-/** UI-only role/term helper respecting plain vs ship nautical skin & zh/en. Never touches prompts or ledger. */
+/** UI-only role/term helper for zh/en. Never touches prompts or ledger. */
 export function uiTerm(
   key: 'root' | 'you' | 'crew' | 'group' | 'system' | 'deliver' | 'ask' | 'inbox',
 ): string {
-  const { language, wordStyle } = getActiveWordConfig();
+  const { language } = getActiveWordConfig();
   const words = getActiveWords().map;
   switch (key) {
     case 'root':
@@ -54,13 +52,9 @@ export function uiTerm(
     case 'crew':
       return words['role.crew'];
     case 'group':
-      return wordStyle === 'ship'
-        ? (language === 'en' ? 'Deck Radio' : '甲板群聊')
-        : (language === 'en' ? 'Team Chat' : '团队群聊');
+      return language === 'en' ? 'Team Chat' : '团队群聊';
     case 'inbox':
-      return wordStyle === 'ship'
-        ? (language === 'en' ? "Captain's Cabin" : '船长室 (我的消息)')
-        : (language === 'en' ? 'My Messages' : '我的消息');
+      return language === 'en' ? 'My Messages' : '我的消息';
     case 'system':
       return words['role.system'];
     case 'deliver':
@@ -208,7 +202,7 @@ export interface MemberActivity {
 
 /** Public presence only. Never copy a trace, model delta, tool arguments, note or error into a badge. */
 export function memberActivity(view: RunView, m: Member): MemberActivity {
-  const { language, wordStyle } = getActiveWordConfig();
+  const { language } = getActiveWordConfig();
   const en = language === 'en';
   const tone = resolveMemberTone(view, m);
   const pending = m.pendingMail > 0 ? (en ? `${m.pendingMail} in mailbox` : `待取 ${m.pendingMail} 条`) : '';
@@ -242,7 +236,6 @@ export function memberActivity(view: RunView, m: Member): MemberActivity {
     case 'done':
       return label(en ? 'Completed' : '已完成');
     case 'retired':
-      if (wordStyle === 'ship') return label(en ? 'Ashore' : '已离舰');
       return label(en ? 'Retired' : '已离开');
     case 'idle':
       if (m.retryable) return label(en ? 'Retry available' : '可重试');

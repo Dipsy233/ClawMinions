@@ -52,7 +52,7 @@
   "snapshot": "noop",
   "runsMaxCount": 0,
   "ui": {
-    "theme": "pink",
+    "theme": "yellow",
     "avatar": "kaomoji"
   }
 }

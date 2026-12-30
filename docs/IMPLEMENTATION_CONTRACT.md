@@ -8,7 +8,7 @@
 
 1. **内核极薄**：[`src/core/`](../src/core/runtime/index.ts) 只保留纯调度、能力授权与邮箱原语，**严禁**导入模型 SDK、文件系统、子进程或 Git。
 2. **端口倒置**：外部效应全部通过 [`src/core/types/index.ts`](../src/core/types/index.ts) 声明的接口（`Runner`、`ModelAdapter`、`Telemetry`、`SnapshotAdapter`）注入；Runner 通过 `context.invoke` 调用能力，由 `CapabilityRegistry` 鉴权；能力拿到的 `RuntimePort` 绑定本轮调用成员，不能代其他成员执行组织操作或使用宿主 `sendFromUser`。
-3. **UI 与模型层隔离**：共享展示词包、终端、桌面端与移动端的航海隐喻、主题、语言包仅作用于前端显示，绝不进入模型上下文或 `.clawminions` 账本。
+3. **UI 与模型层隔离**：共享展示词包、终端、桌面端与移动端的界面文案、配色、头像和品牌标识仅作用于前端显示，绝不进入模型上下文或 `.clawminions` 账本，也不影响调度行为。
 4. **前端无关数据层**：[`src/shared/view/`](../src/shared/view/index.ts) 是运行时事件与所有展示界面之间**唯一**的稳定边界。它不导入 `src/tui/`、`src/cli/`、`src/adapters/`、`src/capabilities/`，也不包含终端转义码或 DOM；`src/tui/` 与 `desktop/` 均只从其 barrel 导入（桌面端经 `@claw-view` 别名）。详见 [SHARED.md](reference/SHARED.md)。
 
 ---

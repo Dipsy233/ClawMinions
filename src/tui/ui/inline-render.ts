@@ -1,6 +1,5 @@
-import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { workspaceStyleTipFile } from '../../shared/workspace-paths.js';
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { PluginSlashCommand } from '../../host/index.js';
 import type { RunSource } from '../source/types.js';
 import { getTeamThroughput, rootId, type ConvItem, type RunView } from '../../shared/view/index.js';
@@ -156,9 +155,9 @@ export function renderLiveRegion(
   const cursorRow = lines.length;
   lines.push(`${prompt}${inputText}`);
 
-  // One status line: boat · run status · time · cost · budget · team t/s · cache hit, then hint / toast.
+  // One status line: brand mark · run status · time · cost · budget · team t/s · cache hit, then hint / toast.
   const done = v.status === 'completed' || v.status === 'stopped' || (v.status === 'idle' && Boolean(ctx.canStart));
-  const boat = st.bold(brandGlyph(v, skin, ctx.frame), 'brand');
+  const brandMark = st.bold(brandGlyph(v, skin, ctx.frame), 'brand');
   const members = Object.values(v.members);
   const cacheReported = members.some(m => m.usage.cacheReported);
   const input = members.reduce((s, m) => s + m.usage.input, 0);
@@ -176,7 +175,7 @@ export function renderLiveRegion(
     : ctx.toast
       ? st.fg('brand', `✦ ${ctx.toast}`)
       : st.dim(t(skin, done ? 'inl.hintDone' : 'inl.hint'));
-  lines.push(` ${boat} ${runStatusText(v, skin, st)}  ${runMeters(v, skin, st)}${tps}${cache}  ${st.dim('·')} ${tail}`);
+  lines.push(` ${brandMark} ${runStatusText(v, skin, st)}  ${runMeters(v, skin, st)}${tps}${cache}  ${st.dim('·')} ${tail}`);
 
   return { lines, cursor: { row: cursorRow, col: promptW + visWidth(before) } };
 }
@@ -243,17 +242,6 @@ export function renderInlineTranscript(v: RunView, skin: UiSkin, st: Styler, wid
     canReply: v.status === 'waiting', canNote: v.status === 'running', canFollowUp: v.status === 'completed' || v.status === 'stopped',
   });
   return [...out, ...live.lines];
-}
-
-export async function shouldShowStyleTip(workspace: string): Promise<boolean> {
-  const marker = workspaceStyleTipFile(workspace);
-  const legacyMarker = join(workspace, '.claw', '.style-tip');
-  if (await stat(marker).catch(() => undefined) || await stat(legacyMarker).catch(() => undefined)) return false;
-  try {
-    await mkdir(dirname(marker), { recursive: true });
-    await writeFile(marker, new Date().toISOString() + '\n', 'utf8');
-  } catch { /* read-only workspace: show the tip every time */ }
-  return true;
 }
 
 const SKIP_COMPLETE_DIRS = new Set(['.git', '.claw', '.clawminions', 'node_modules', 'dist', 'build', 'coverage', '.next', '.cache']);

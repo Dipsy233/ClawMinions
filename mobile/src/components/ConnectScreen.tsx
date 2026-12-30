@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Capacitor, registerPlugin } from '@capacitor/core';
-import brandFlagUrl from '../assets/brand-flag.png';
+import brandMarkUrl from '../assets/brand-mark.svg?no-inline';
 import { normalizeAddress, parsePairingQueryParams } from '../lib/transport';
 import { Icon } from './Icons';
 
@@ -185,7 +185,7 @@ export function ConnectScreen({
       <div className="connect-inner">
         <div className="connect-hero">
           <div className="connect-logo-wrap">
-            <img src={brandFlagUrl} alt="ClawMinions" className="connect-logo-img" draggable={false} />
+            <img src={brandMarkUrl} alt="ClawMinions" className="connect-logo-img" draggable={false} />
           </div>
           <h1>ClawMinions</h1>
           <p className="connect-tagline">连接局域网内的电脑工作台</p>

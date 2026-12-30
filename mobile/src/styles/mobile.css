@@ -46,7 +46,7 @@
 }
 
 /* Accent themes 1:1 aligned with desktop/src/styles/app.css */
-:root[data-theme="reef"] {
+:root[data-theme="orange"] {
   --accent: #ff7b5c;
   --accent-hover: #ff967c;
   --accent-ink: #1a0b07;
@@ -94,7 +94,7 @@
   --y: #8b6500;
 }
 
-:root[data-appearance="light"][data-theme="reef"] {
+:root[data-appearance="light"][data-theme="orange"] {
   --accent: #b44026;
   --accent-hover: #96351e;
 }
@@ -753,7 +753,7 @@ svg {
   flex: 1;
 }
 
-.brand-ship-icon {
+.brand-mark-icon {
   width: 28px;
   height: 28px;
   flex: none;

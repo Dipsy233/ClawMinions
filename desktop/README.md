@@ -1,6 +1,6 @@
 # ClawMinions Desktop (Tauri v2)
 
-ClawMinions 桌面端前端，基于 **Tauri v2 + React 19 + TypeScript + Vite 6**，采用高对比度深黑多色系（默认黑黄 `琥珀黄`，支持在偏好设置中实时切换 `珊瑚橙` / `霓虹粉` / `翡翠绿`）、左侧 IM 竖向导航坞、无边框自定义标题栏与多色颜文字头像，内置图形化模型配置中心（本机目录扫描、拉取上游 `/models`、可搜索下拉选择与批量勾选导入、高级参数折叠）、按目录分组的多会话侧栏、`/` 斜杠命令以及实时多成员 IM 协同界面；底层通过 [`bridge/server.mjs`](bridge/server.mjs) 挂载 `CliTuiHost` 与生产 CLI 通信。
+ClawMinions 桌面端前端，基于 **Tauri v2 + React 19 + TypeScript + Vite 6**，采用高对比度深黑多色系（默认黑黄 `琥珀黄`，支持在偏好设置中实时切换 `活力橙` / `霓虹粉` / `翡翠绿`）、左侧 IM 竖向导航坞、无边框自定义标题栏与多色颜文字头像，内置图形化模型配置中心（本机目录扫描、拉取上游 `/models`、可搜索下拉选择与批量勾选导入、高级参数折叠）、按目录分组的多会话侧栏、`/` 斜杠命令以及实时多成员 IM 协同界面；底层通过 [`bridge/server.mjs`](bridge/server.mjs) 挂载 `CliTuiHost` 与生产 CLI 通信。
 
 ---
 

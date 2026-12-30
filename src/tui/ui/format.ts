@@ -103,7 +103,7 @@ export function allTouchedFiles(v: RunView): Array<{ path: string; owners: strin
   return [...map.entries()].map(([path, owners]) => ({ path, owners }));
 }
 
-/** Root label plus what it is doing right now ("大副 钓鱼中", "大副 掌舵"). */
+/** Root label plus what it is doing right now ("领队 思考中", "领队 待命"). */
 export function rootStateText(v: RunView, skin: UiSkin, st: Styler, frame: number): string {
   const rId = rootId(v);
   const label = t(skin, 'role.root');
@@ -114,7 +114,7 @@ export function rootStateText(v: RunView, skin: UiSkin, st: Styler, frame: numbe
     return st.fg('working', `${statusMark(root, skin, frame)} ${label}${act ? ' ' + act : ''}`);
   }
   if (root.stepBack && root.status === 'idle') {
-    return st.muted(`${skin.glyphs.status.idle} ${label} ${t(skin, 'act.helm')}`);
+    return st.muted(`${skin.glyphs.status.idle} ${label} ${t(skin, 'act.standby')}`);
   }
   return st.status(root.status, `${statusMark(root, skin, frame)} ${label} ${statusText(skin, root.status)}`);
 }

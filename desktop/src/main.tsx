@@ -15,7 +15,7 @@ import { AppErrorBoundary } from './components/ErrorBoundary';
 import { applyTypographyPreferences, getUserPreferences } from './lib/preferences';
 import { applyCustomAccent, applyTheme, readStoredCustomAccent, readStoredTheme, watchDisplayPreferences } from './lib/theme';
 
-// Apply saved theme, accent, typography scale, and nautical skin before first paint.
+// Apply saved theme, accent and typography scale before first paint.
 applyTheme(readStoredTheme());
 applyCustomAccent(readStoredCustomAccent());
 applyTypographyPreferences(getUserPreferences());

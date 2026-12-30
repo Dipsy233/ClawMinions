@@ -66,7 +66,7 @@ test('Emoji_Presentation in BMP, ZWJ sequences, VS15/VS16, skin tones, keycaps a
   assert.equal(visWidth('👩🏽‍🔬'), 2);
   assert.equal(visWidth('👨‍👩‍👧‍👦'), 2);
   assert.equal(visWidth('🏳️‍🌈'), 2);
-  assert.equal(visWidth('🏴‍☠️'), 2); // Pirate flag
+  assert.equal(visWidth('👨‍🔧'), 2); // Profession ZWJ sequence
 
   // Keycap sequences & Regional Indicator flags
   assert.equal(visWidth('1️⃣'), 2);
@@ -76,15 +76,15 @@ test('Emoji_Presentation in BMP, ZWJ sequences, VS15/VS16, skin tones, keycaps a
 });
 
 test('ANSI SGR/OSC sequences and dangling unclosed escape fragments do not distort width or leak raw ESC', () => {
-  const styled = '\x1b[1m\x1b[38;2;255;100;80m大副 🏴‍☠️ 👩‍💻 Ready\x1b[0m';
-  // '大副'(4) + ' '(1) + '🏴‍☠️'(2) + ' '(1) + '👩‍💻'(2) + ' '(1) + 'Ready'(5) = 16
-  assert.equal(stripAnsi(styled), '大副 🏴‍☠️ 👩‍💻 Ready');
+  const styled = '\x1b[1m\x1b[38;2;255;100;80m领队 👨‍🔧 👩‍💻 Ready\x1b[0m';
+  // '领队'(4) + ' '(1) + '👨‍🔧'(2) + ' '(1) + '👩‍💻'(2) + ' '(1) + 'Ready'(5) = 16
+  assert.equal(stripAnsi(styled), '领队 👨‍🔧 👩‍💻 Ready');
   assert.equal(visWidth(styled), 16);
 
   // Truncating across CJK + ZWJ emoji boundary preserves valid reset and never splits grapheme clusters
   const clipped = truncateAnsi(styled, 10);
   assert.ok(visWidth(clipped) <= 10);
-  assert.equal(stripAnsi(clipped), '大副 🏴‍☠️ …');
+  assert.equal(stripAnsi(clipped), '领队 👨‍🔧 …');
   assert.ok(clipped.includes('\x1b[0m'));
 
   // OSC 8 hyperlink and OSC 7501 status sequences have zero visual width

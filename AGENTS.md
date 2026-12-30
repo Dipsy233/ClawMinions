@@ -52,12 +52,6 @@
 4. **交流必须显式**：只有 `send` 能把话送出去。自然回复只有成员自己看得到。细节见 [交流逻辑](docs/交流逻辑.md)。
 5. **高内聚、低耦合**：坏了能单独换，扩展时不改核心。
 
-### 海贼船主题
-
-用户是船长，领队是大副，成员是大副从海里钓上来、捞上来的小家伙。图标是海贼船。
-
-它让产品有趣：一大群小东西热热闹闹地帮你干活。它**只用于界面、图标和宣传文字**，不进入模型提示词和运行账本，也不影响任何调度行为。开发时不要据此设计功能。
-
 ---
 
 ## 3. 名词
@@ -84,7 +78,7 @@
 2. **内核极薄**：`src/core/` 只做调度、鉴权和邮箱，不导入模型 SDK、文件系统、子进程或 Git。
 3. **统一鉴权**：工具调用经 `context.invoke()`，不开旁路。
 4. **提示词极简零偏置**：遵守第 2 节“模型优先”，不写岗位模板、业务举例或针对测试题的技巧。
-5. **主题隔离**：“大副/船长/虾兵蟹将”只存在于 `src/shared/ui-copy/`、`src/tui/`、`desktop/`、`mobile/`。
+5. **前端展示隔离**：界面文案、配色、头像与品牌标识只用于前端展示，不进入模型提示词和运行账本，不影响调度行为。
 6. **不过度防御**：只在用户输入、文件、外部协议、CLI 参数处校验。
 
 ---
@@ -104,7 +98,7 @@
 | 模型适配器（4 协议 SSE）、`LlmRunner`、KV 缓存保活 | [docs/reference/MODELS.md](docs/reference/MODELS.md) |
 | 工作区文件工具、CAS、`writablePaths`、`git-shadow` | [docs/reference/WORKSPACE_SNAPSHOTS.md](docs/reference/WORKSPACE_SNAPSHOTS.md) |
 | 成员级上下文压缩（Compact） | [docs/design/COMPACT.md](docs/design/COMPACT.md) |
-| 终端界面（`inline`/`dashboard`）、`/` 命令、皮肤 | [docs/reference/TUI.md](docs/reference/TUI.md) |
+| 终端界面（`inline`/`dashboard`）、`/` 命令、配色与头像 | [docs/reference/TUI.md](docs/reference/TUI.md) |
 | 桌面端（Tauri v2）代码结构、NDJSON 协议、前端分层 | [docs/reference/DESKTOP.md](docs/reference/DESKTOP.md) |
 | CLI 参数/退出码、双层配置与构建脚本 | [docs/reference/CLI_CONFIG.md](docs/reference/CLI_CONFIG.md) |
 | `.clawminions/runs/` 事件目录、`LedgerSummary`、`trace` | [docs/reference/TELEMETRY_TRACE.md](docs/reference/TELEMETRY_TRACE.md) |

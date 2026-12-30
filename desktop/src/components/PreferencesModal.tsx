@@ -12,18 +12,12 @@ import type {
   UiFontScale,
   UiLanguage,
   UserPreferences,
-  WordStyle,
 } from '../lib/preferences';
 
 export interface PreferencesModalProps {
   workspace: string;
   onClose: () => void;
 }
-
-const WORD_STYLES: ReadonlyArray<{ id: WordStyle; label: string; hint: string }> = [
-  { id: 'plain', label: '简洁工作台', hint: '领队 / 成员' },
-  { id: 'ship', label: '航海皮肤', hint: '船长 / 大副 / 虾兵蟹将' },
-];
 
 const UI_LANGUAGES: ReadonlyArray<{ id: UiLanguage; label: string }> = [
   { id: 'zh', label: '中文' },
@@ -32,7 +26,6 @@ const UI_LANGUAGES: ReadonlyArray<{ id: UiLanguage; label: string }> = [
 
 const AVATAR_PRESETS: ReadonlyArray<{ id: AvatarPreset; label: string; sample: string }> = [
   { id: 'kaomoji', label: '颜文字', sample: '•ᴗ•' },
-  { id: 'claw', label: '虾钳', sample: '(\\/)' },
   { id: 'minimal', label: '极简几何', sample: '◆ ●' },
 ];
 
@@ -128,10 +121,6 @@ export function PreferencesModal({
           <div className="modal-row">
             <div className="grow">界面语言{source('language')}<div className="sub">影响角色、状态和系统消息</div></div>
             <Choices label="界面语言" options={UI_LANGUAGES} value={preferences.language} onChange={language => onUpdate({ language })} />
-          </div>
-          <div className="modal-row">
-            <div className="grow">界面风格{source('wordStyle')}<div className="sub">{WORD_STYLES.find(w => w.id === preferences.wordStyle)?.hint}</div></div>
-            <Choices label="界面风格" options={WORD_STYLES} value={preferences.wordStyle} onChange={wordStyle => onUpdate({ wordStyle })} />
           </div>
           <div className="modal-row">
             <div className="grow">头像风格{source('avatarPreset')}</div>

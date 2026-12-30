@@ -32,8 +32,5 @@ export const legacyWorkspaceLatestFile = (workspace: string): string =>
 export const workspaceUiFile = (workspace: string): string =>
   join(workspaceStateDir(workspace), 'ui.json');
 
-export const workspaceStyleTipFile = (workspace: string): string =>
-  join(workspaceStateDir(workspace), '.style-tip');
-
 export const workspaceExperimentsDir = (workspace: string): string =>
   join(workspaceStateDir(workspace), 'experiments');

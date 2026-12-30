@@ -1531,7 +1531,7 @@ test('crew mode: hire auto-links peer mesh, shares static Team brief prefix, exp
       systemPrompts.set(actor, sys);
       const tail = req.messages.at(-1)?.content ?? '';
 
-      // 1. Root ("First Mate") spawns a 3-member crew with shared brief & stepBack:true (no manual contacts needed!)
+      // 1. Root spawns a 3-member team with shared brief & stepBack:true (no manual contacts needed!)
       if (actor === 'initial') {
         return {
           message: {

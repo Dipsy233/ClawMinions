@@ -18,6 +18,8 @@ test('preferences keep appearance and conversation separate, support keyboard ch
   await mockBridge(page);
   await page.goto('/');
   await expect(page.getByTitle('切换工作区 (C:/qa-workspace)')).toBeVisible();
+  // Vite can inline the SVG as a data URL; CSS must retain its quoted mask source.
+  await expect(page.locator('.nav-dock .brand-mark')).toHaveCSS('mask-image', /^url\(/);
   const prefs = page.getByRole('dialog', { name: '偏好设置' });
   await button(page, '偏好与提示音').click();
   await expect(prefs.getByRole('radio', { name: '深色' })).toBeChecked();
@@ -42,6 +44,35 @@ test('preferences keep appearance and conversation separate, support keyboard ch
   await expect(button(page, '完成')).toBeInViewport();
   await button(page, '完成').click();
   await expect(button(page, '偏好与提示音')).toBeFocused();
+});
+
+test('removed appearance settings are ignored while language, fonts and conversation preferences survive', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('clawminions.desktop.preferences.v1', JSON.stringify({
+    wordStyle: 'ship', theme: 'reef', avatarPreset: 'claw', language: 'en',
+    uiFontScale: 'comfortable', resetDirectedTargetAfterSend: false,
+  })));
+  await mockBridge(page);
+  await page.goto('/');
+  await expect(page.getByTitle('切换工作区 (C:/qa-workspace)')).toBeVisible();
+  await button(page, '偏好与提示音').click();
+  const prefs = page.getByRole('dialog', { name: '偏好设置' });
+  await expect(prefs.getByRole('radio', { name: '琥珀黄' })).toBeChecked();
+  await expect(prefs.getByRole('radio', { name: '舒适 15px' })).toBeChecked();
+  expect(await page.locator('html').getAttribute('data-word-style')).toBeNull();
+  await prefs.getByRole('radio', { name: '活力橙' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'orange');
+  await button(page, '对话与通知').click();
+  await expect(prefs.getByRole('radiogroup', { name: '界面风格' })).toHaveCount(0);
+  await expect(prefs.getByRole('radiogroup', { name: '头像风格' }).getByRole('radio')).toHaveCount(2);
+  await expect(prefs.getByRole('radio', { name: '颜文字' })).toBeChecked();
+  await expect(prefs.getByRole('radio', { name: 'English', exact: true })).toBeChecked();
+  await expect(prefs.getByRole('switch', { name: '发送后恢复默认收件人' })).not.toBeChecked();
+  await prefs.getByRole('radio', { name: '中文', exact: true }).click();
+  await button(page, '完成').click();
+  await expect(page.locator('[data-room="dm"]')).toContainText('我的消息');
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('clawminions.desktop.preferences.v1')!));
+  expect(saved).toMatchObject({ language: 'zh', theme: 'orange', avatarPreset: 'kaomoji', uiFontScale: 'comfortable', resetDirectedTargetAfterSend: false });
+  expect(saved).not.toHaveProperty('wordStyle');
 });
 
 test('project preferences stay sparse across reload and resetting follows subsequent global edits', async ({ page }) => {

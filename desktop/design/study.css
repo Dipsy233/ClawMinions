@@ -11,7 +11,7 @@ button,input,textarea { font:inherit; color:inherit }
 button { display:inline-flex; align-items:center; justify-content:center; gap:6px; background:none; padding:0; border:none; cursor:pointer }
 button:disabled { cursor:default }
 button, a { transition:background-color .13s, color .13s, box-shadow .13s; -webkit-tap-highlight-color:transparent }
-svg, .ship { flex:none; display:block }
+svg, .brandMark { flex:none; display:block }
 :focus-visible { outline:2px solid var(--accent); outline-offset:-2px }
 ::selection { background:#ffd46442; color:#fff }
 [hidden] { display:none !important }
@@ -31,7 +31,7 @@ svg, .ship { flex:none; display:block }
 /* Only the people, the selected room and the primary action carry color. */
 .brand,.side-foot,.crew-head,.finder,.bottom-links,.channels { display:flex; align-items:center; flex:none }
 .brand { height:68px; padding:0 1px 0 6px; gap:10px }
-.ship { filter:brightness(0) saturate(100%) invert(82%) sepia(82%) saturate(817%) hue-rotate(321deg) brightness(103%) contrast(104%) }
+.brandMark { filter:brightness(0) saturate(100%) invert(82%) sepia(82%) saturate(817%) hue-rotate(321deg) brightness(103%) contrast(104%) }
 .brand strong { font-size:18px; letter-spacing:-.75px; font-weight:650 }
 .brand button,.crew-head button,.side-foot .tool { margin-left:auto; color:var(--quiet) }
 .finder { margin:11px 2px 21px; gap:10px }
@@ -246,7 +246,7 @@ a.option { display:flex; align-items:center; text-decoration:none; color:inherit
   .drawer .entry,.drawer .tool { min-height:44px }
   .finder { margin-top:0; margin-bottom:12px }
   .crew-head { margin-top:15px; padding-top:7px }
-  .mobile-nav .ship { width:29px; height:29px }
+  .mobile-nav .brandMark { width:29px; height:29px }
   .mobile-nav .panel-head { font-size:18px }
   #product .rp-bar { height:58px }
   #product .rp-close { width:44px; height:44px }

@@ -51,7 +51,7 @@
 }
 
 /* Accent families mirror the TUI theme names. Status colors only shift where they would collide. */
-:root[data-theme="reef"] {
+:root[data-theme="orange"] {
   --accent: #ff7b5c;
   --accent-hover: #ff967c;
   --accent-ink: #1a0b07;
@@ -2129,10 +2129,9 @@ footer.foot-bar {
   flex: none;
 }
 
-.about-brand-icon .brand-flag-img {
+.about-brand-icon .brand-mark {
   width: 34px;
   height: 34px;
-  object-fit: contain;
   display: block;
 }
 

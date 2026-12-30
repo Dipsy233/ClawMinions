@@ -277,7 +277,7 @@ test('TUI attachments: chip formatting, dropped path detection, rendering, and /
   assert.equal(detectDroppedImagePath('missing.png', dir), undefined);
 
   // Pure renderers: renderInlineItem, renderLiveRegion, renderChatPanel
-  const skin = resolveSkin({ theme: 'reef', language: 'en', style: 'plain' }, { WT_SESSION: '1' });
+  const skin = resolveSkin({ theme: 'orange', language: 'en' }, { WT_SESSION: '1' });
   const st = createStyler(skin);
   const store = new Store({}, 0);
   store.apply({ type: 'runtime.start', minionId: 'm0', data: { goal: 'Inspect mockup', attachments: [sampleAtt] } });

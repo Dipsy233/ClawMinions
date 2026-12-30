@@ -7,7 +7,7 @@ import { listThemeNames, lookupTheme } from '../skin/presets.js';
 import { withWords, type saveUserPreference } from '../skin/loader.js';
 import type { Styler } from '../term/ansi.js';
 import type { WordKey } from '../i18n/words.js';
-import { parseLanguage, parseStyle } from '../i18n/words.js';
+import { parseLanguage } from '../i18n/words.js';
 import { t } from './format.js';
 import type { PanelId } from './top-bar.js';
 import { nextThemeName } from './controller.js';
@@ -449,14 +449,6 @@ export async function runSlashCommand(raw: string, host: InlineCommandHost): Pro
       } catch (err) {
         host.pushInfoLines([`  ${host.st.fg('error', `✗ ${err instanceof Error ? err.message : String(err)}`)}`]);
       }
-      return;
-    }
-    case 'style': {
-      const style = parseStyle(arg) ?? (host.skin.words.style === 'ship' ? 'plain' : 'ship');
-      host.setSkin(withWords(host.skin, { style }));
-      host.save({ style });
-      host.note('what.style', t(host.skin, style === 'ship' ? 'style.ship' : 'style.plain'));
-      host.paint();
       return;
     }
     case 'language': {

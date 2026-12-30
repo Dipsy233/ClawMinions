@@ -31,7 +31,6 @@ export {
   workspaceRunsIndexFile,
   workspaceSnapshotsDir,
   workspaceStateDir,
-  workspaceStyleTipFile,
   workspaceUiFile,
 } from '../shared/workspace-paths.js';
 

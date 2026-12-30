@@ -232,7 +232,7 @@ export function handleMinionWake(ctx: ReduceContext): void {
     m.standby = false;
     m.stepBack = false;
     m.waitState = undefined;
-    // The first mate gets a playful variant; `seed` keeps it stable for the whole wake.
+    // Keep the root activity variant stable for the whole wake.
     m.activity = m.id === rootId(v) ? phrase('act.busy', { seed: v.seq }) : phrase('act.think');
     v.activeWakes[m.id] = relEnd;
     const awakeCount = Object.keys(v.activeWakes).length;

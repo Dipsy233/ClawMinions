@@ -5,7 +5,6 @@ import {
   AVATAR_PRESET_OPTIONS,
   LANGUAGE_OPTIONS,
   triggerHaptic,
-  WORD_STYLE_OPTIONS,
   type FontScale,
   type MobileSettings,
 } from '../../lib/settings';
@@ -105,7 +104,7 @@ export function LocalPreferencesSections({ settings, onUpdate }: LocalPreference
           <div className="settings-row is-column">
             <div className="settings-copy">
               <strong>强调色主题</strong>
-              <small>琥珀黄 / 珊瑚橙 / 霓虹粉 / 翡翠绿</small>
+              <small>琥珀黄 / 活力橙 / 霓虹粉 / 翡翠绿</small>
             </div>
             <div className="theme-swatch-grid" role="radiogroup" aria-label="强调色主题">
               {ACCENT_THEMES.map(item => (
@@ -165,30 +164,6 @@ export function LocalPreferencesSections({ settings, onUpdate }: LocalPreference
 
           <div className="settings-row is-column">
             <div className="settings-copy">
-              <strong>角色称谓皮肤</strong>
-              <small>仅作用于界面展示，绝不写入模型提示词或运行账本</small>
-            </div>
-            <div className="settings-seg is-two" role="radiogroup" aria-label="角色称谓皮肤">
-              {WORD_STYLE_OPTIONS.map(opt => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={settings.wordStyle === opt.id}
-                  className={`settings-seg-btn ${settings.wordStyle === opt.id ? 'is-on' : ''}`}
-                  onClick={() => onUpdate({ wordStyle: opt.id })}
-                >
-                  <span>{opt.label}</span>
-                  <em>{opt.hint}</em>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="settings-divider" />
-
-          <div className="settings-row is-column">
-            <div className="settings-copy">
               <strong>术语语言</strong>
               <small>切换团队角色称谓与系统事件播报语言</small>
             </div>
@@ -214,7 +189,7 @@ export function LocalPreferencesSections({ settings, onUpdate }: LocalPreference
           <div className="settings-row is-column">
             <div className="settings-copy">
               <strong>成员头像风格</strong>
-              <small>实时切换颜文字、钳爪风与极简几何符号</small>
+              <small>实时切换颜文字与极简几何符号</small>
             </div>
             <div className="settings-seg" role="radiogroup" aria-label="成员头像风格">
               {AVATAR_PRESET_OPTIONS.map(opt => (

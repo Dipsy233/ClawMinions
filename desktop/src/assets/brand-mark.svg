@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <title>ClawMinions collaboration network</title>
+  <g stroke="#ffd23f" stroke-width="18" stroke-linecap="round">
+    <line x1="67" y1="70" x2="189" y2="82"/>
+    <line x1="67" y1="70" x2="106" y2="193"/>
+    <line x1="189" y1="82" x2="106" y2="193"/>
+    <line x1="67" y1="70" x2="134" y2="128"/>
+    <line x1="189" y1="82" x2="134" y2="128"/>
+    <line x1="106" y1="193" x2="134" y2="128"/>
+  </g>
+  <g fill="#ffd23f">
+    <circle cx="67" cy="70" r="29"/>
+    <circle cx="189" cy="82" r="29"/>
+    <circle cx="106" cy="193" r="29"/>
+    <circle cx="134" cy="128" r="22"/>
+  </g>
+</svg>

@@ -32,7 +32,7 @@
 | [`src/debug/index.ts`](../src/debug/index.ts) | `openDebugSession` | [后端黑盒调试](reference/TESTING.md#debug)：进程内启动、续跑与事件观察，不经 CLI |
 | [`src/prompts/prime.txt`](../src/prompts/prime.txt) | 初始编排提示词 | 极简领域中性的 `orchestrator` 启动指引 |
 | [`src/shared/`](../src/shared/view/index.ts) | `parseJsonc`, `workspace*Dir`, `resolveLatestRunDir`, `APP_VERSION`, `RunView`, `reduce`, `Store` | 跨模块公共工具、前端无关视图 `view/`、展示词包 `ui-copy/` 与 Web 组件 `web/`；见 [SHARED.md](reference/SHARED.md) |
-| [`src/tui/`](../src/tui/index.ts) | `launchCliTui`, `watchRunTui`, `createTuiPlugin` | `inline` / `dashboard` 终端前端、皮肤、多语言文案包与数据源 |
+| [`src/tui/`](../src/tui/index.ts) | `launchCliTui`, `watchRunTui`, `createTuiPlugin` | `inline` / `dashboard` 终端前端、配色与头像、多语言文案包与数据源 |
 
 配套工程目录：
 - `tests/`：按 `src/` 分层组织（含 `core/`、`capabilities/`、`runtime/`、`runners/`、`frontend/`、`cli/`、`debug/`、`config/`），覆盖清单见 [TESTING.md](reference/TESTING.md)。

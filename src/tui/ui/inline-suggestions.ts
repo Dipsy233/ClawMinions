@@ -33,7 +33,6 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: 'files', desc: 'cmd.files' },
   { name: 'group', desc: 'cmd.group' },
   { name: 'dashboard', desc: 'cmd.dashboard' },
-  { name: 'style', desc: 'cmd.style', arg: 'ship|plain' },
   { name: 'language', aliases: ['lang'], desc: 'cmd.language', arg: 'zh|en' },
   { name: 'theme', desc: 'cmd.theme', arg: listThemeNames().join('|') },
   { name: 'update', desc: 'cmd.update' },
@@ -60,10 +59,6 @@ interface CommandOption { value: string; label: string; current?: boolean }
 
 /** Commands that take one of a fixed set of values open a picker instead of expecting typed arguments. */
 const COMMAND_OPTIONS: Record<string, { list: (skin: UiSkin) => CommandOption[]; current: (skin: UiSkin) => string }> = {
-  style: {
-    list: skin => [{ value: 'ship', label: t(skin, 'style.ship') }, { value: 'plain', label: t(skin, 'style.plain') }],
-    current: skin => skin.words.style,
-  },
   language: {
     list: skin => [{ value: 'zh', label: t(skin, 'lang.zh') }, { value: 'en', label: t(skin, 'lang.en') }],
     current: skin => skin.words.lang,

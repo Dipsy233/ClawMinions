@@ -13,7 +13,7 @@
 | 模型适配与工具循环 | [reference/MODELS.md](reference/MODELS.md) | 4 协议 `OpenAIAdapter`、`LlmRunner` 与 KV 缓存 |
 | 工作区工具、CAS 与快照 | [reference/WORKSPACE_SNAPSHOTS.md](reference/WORKSPACE_SNAPSHOTS.md) | `read/write/edit/ls/search/shell`、`writablePaths`、`git-shadow` |
 | 上下文压缩（Compact） | [design/COMPACT.md](design/COMPACT.md) | 成员级窗口/次数触发、增量摘要与恢复 |
-| 终端界面（TUI） | [reference/TUI.md](reference/TUI.md) | `inline` / `dashboard`、`/` 命令、皮肤与 `watch` |
+| 终端界面（TUI） | [reference/TUI.md](reference/TUI.md) | `inline` / `dashboard`、`/` 命令、配色与头像、`watch` |
 | 桌面端（Tauri v2）代码结构 | [reference/DESKTOP.md](reference/DESKTOP.md) | 三进程链路、NDJSON 协议、前端分层与别名边界 |
 | CLI、配置与构建分发 | [reference/CLI_CONFIG.md](reference/CLI_CONFIG.md) | 子命令、退出码、双层配置目录与单文件 `--config` |
 | 事件流、账本与轨迹诊断 | [reference/TELEMETRY_TRACE.md](reference/TELEMETRY_TRACE.md) | `.clawminions/runs/`、`RuntimeEvent`、`LedgerSummary`、`trace` |

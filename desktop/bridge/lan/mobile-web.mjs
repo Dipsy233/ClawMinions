@@ -12,7 +12,7 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 export async function serveMobileWeb(req, res, pathname, root = defaultMobileWebRoot) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
   const entry = pathname === '/' || pathname === '/index.html';
-  if (!entry && pathname !== '/brand-flag.png' && !/^\/assets\/[a-zA-Z0-9_-]+\.(?:js|css|png|svg|webp|woff2)$/.test(pathname)) return false;
+  if (!entry && pathname !== '/brand-mark.svg' && !/^\/assets\/[a-zA-Z0-9_-]+\.(?:js|css|png|svg|webp|woff2)$/.test(pathname)) return false;
   try {
     const base = await realpath(root);
     const file = await realpath(resolve(base, entry ? 'index.html' : pathname.slice(1)));

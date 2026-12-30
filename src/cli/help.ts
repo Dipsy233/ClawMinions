@@ -2,7 +2,7 @@ export const help = `ClawMinions — dynamic minion teams (Node.js 22+)
 
 Usage: clawminions [options] [--] ["goal"]
        clawminions resume [runDir|state.json|latest] [options] [--] ["answer or follow-up"]
-       clawminions watch [runDir|latest|mock] [--workspace path] [--skin reef|pink|yellow|green|path] [--avatar preset] [--dashboard] [--ascii|--unicode] [--speed N]
+       clawminions watch [runDir|latest|mock] [--workspace path] [--skin orange|pink|yellow|green|path] [--avatar preset] [--dashboard] [--ascii|--unicode] [--speed N]
        clawminions trace [runDir|latest] [--workspace path] [--html report.html]
        clawminions update [--check] [--force]
        clawminions trust [--allow|--revoke] [--workspace path]
@@ -22,8 +22,8 @@ Options (both "--opt value" and "--opt=value" are accepted; "--" ends option par
   --workspace path   Shared artifact directory (default: current directory)
   --snapshot mode    Workspace rollback mode (default: limits.json or noop)
   --max-tokens N     Override limits.maxTokens for this run (0 = unlimited; >0 sets 80% warnTokens)
-  --skin theme|path  TUI theme ('reef' | 'pink' | 'yellow' | 'green') or custom JSON skin file (default: reef)
-  --avatar preset    TUI avatar preset ('kaomoji' | 'claw' | 'minimal' | 'none'; default: kaomoji)
+  --skin theme|path  TUI theme ('orange' | 'pink' | 'yellow' | 'green') or custom JSON skin file (default: yellow)
+  --avatar preset    TUI avatar preset ('kaomoji' | 'minimal' | 'none'; default: kaomoji)
   --dashboard        Use the full-screen panel layout instead of the default inline conversation
   --ascii / --unicode Force TUI character set (auto-detected by default)
   --no-bell          Disable terminal bell on clarification/waiting pause

@@ -533,7 +533,7 @@ export function App() {
       });
     }
     return items;
-  }, [mode, demoStep, view, viewTick, preferences.wordStyle, preferences.language]);
+  }, [mode, demoStep, view, viewTick, preferences.language]);
 
   const focusCrew = useCallback(() => {
     revealChat();

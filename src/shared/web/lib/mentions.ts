@@ -5,7 +5,7 @@ import { actorLabel, getActiveWordConfig, uiTerm } from './format';
 /** Visual + textual identity for a person appearing in chat (sender, recipient, @mention, quote author). */
 export interface MemberIdentity {
   id: string;
-  /** Display label (respects plain/ship wording pack). */
+  /** Display label in the selected UI language. */
   label: string;
   /** Tokens accepted after `@` (member name, id, role aliases). */
   aliases: string[];
@@ -78,11 +78,10 @@ const identityCache = new WeakMap<RunView, { sig: string; list: MemberIdentity[]
  */
 export function getViewIdentities(view: RunView): MemberIdentity[] {
   const preset = getActiveAvatarPreset();
-  const { language, wordStyle } = getActiveWordConfig();
+  const { language } = getActiveWordConfig();
   const sig = [
     preset,
     language,
-    wordStyle,
     rootId(view) ?? '',
     ...view.order.map((id) => `${id}:${view.members[id]?.name ?? ''}`),
   ].join('|');

@@ -13,9 +13,8 @@ import {
   type ThemeId,
 } from './theme';
 
-export type WordStyle = 'plain' | 'ship';
 export type UiLanguage = 'zh' | 'en';
-export type AvatarPreset = 'kaomoji' | 'claw' | 'minimal';
+export type AvatarPreset = 'kaomoji' | 'minimal';
 export type UiFontScale = 'compact' | 'standard' | 'comfortable';
 export type CodeFontScale = 'compact' | 'standard' | 'comfortable';
 
@@ -44,11 +43,9 @@ export interface UserPreferences {
   appearance: Appearance;
   /** Accent color theme. */
   theme: ThemeId;
-  /** UI wording pack style: plain (default) or ship (nautical captain/first-mate/crew, UI-only). */
-  wordStyle: WordStyle;
   /** UI display language: zh (default) or en. */
   language: UiLanguage;
-  /** Avatar visual preset: kaomoji (default), claw, or minimal. */
+  /** Avatar visual preset: kaomoji (default) or minimal. */
   avatarPreset: AvatarPreset;
   crewStyle: 'stack' | 'inline' | 'compact';
   /** Independent UI text font scale (never mutates html root font-size). */
@@ -64,7 +61,6 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   dmSoundEnabled: true,
   appearance: 'dark',
   theme: 'yellow',
-  wordStyle: 'plain',
   language: 'zh',
   avatarPreset: 'kaomoji',
   crewStyle: 'stack',
@@ -77,12 +73,11 @@ const STORAGE_KEY = 'clawminions.desktop.preferences.v1';
 type StorageReader = Pick<Storage, 'getItem'>;
 type StorageWriter = Pick<Storage, 'setItem'>;
 
-export function applyTypographyPreferences(prefs: Pick<UserPreferences, 'uiFontScale' | 'codeFontScale' | 'wordStyle'>): void {
+export function applyTypographyPreferences(prefs: Pick<UserPreferences, 'uiFontScale' | 'codeFontScale'>): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   root.style.setProperty('--ui-font-size', `${UI_FONT_SIZES[prefs.uiFontScale]}px`);
   root.style.setProperty('--code-font-size', `${CODE_FONT_SIZES[prefs.codeFontScale]}px`);
-  root.dataset.wordStyle = prefs.wordStyle;
 }
 
 export function normalizeUserPreferences(
@@ -98,15 +93,13 @@ export function normalizeUserPreferences(
       ? input.appearance
       : fallback.appearance;
   const theme =
-    input.theme === 'yellow' || input.theme === 'reef' || input.theme === 'pink' || input.theme === 'green'
+    input.theme === 'yellow' || input.theme === 'orange' || input.theme === 'pink' || input.theme === 'green'
       ? input.theme
       : fallback.theme;
-  const wordStyle: WordStyle =
-    input.wordStyle === 'plain' || input.wordStyle === 'ship' ? input.wordStyle : fallback.wordStyle;
   const language: UiLanguage =
     input.language === 'zh' || input.language === 'en' ? input.language : fallback.language;
   const avatarPreset: AvatarPreset =
-    input.avatarPreset === 'kaomoji' || input.avatarPreset === 'claw' || input.avatarPreset === 'minimal'
+    input.avatarPreset === 'kaomoji' || input.avatarPreset === 'minimal'
       ? input.avatarPreset
       : fallback.avatarPreset;
   const uiFontScale: UiFontScale =
@@ -133,7 +126,6 @@ export function normalizeUserPreferences(
       typeof input.dmSoundEnabled === 'boolean' ? input.dmSoundEnabled : fallback.dmSoundEnabled,
     appearance,
     theme,
-    wordStyle,
     language,
     avatarPreset,
     crewStyle: input.crewStyle === 'stack' || input.crewStyle === 'inline' || input.crewStyle === 'compact'

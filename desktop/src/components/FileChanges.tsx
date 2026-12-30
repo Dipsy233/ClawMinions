@@ -19,7 +19,7 @@ export function FileChanges({
   selected: string;
   onSelect: (path: string) => void;
 }) {
-  useUserPreferences(); // Re-render dynamically when wordStyle ('plain' | 'ship') or language changes
+  useUserPreferences(); // Re-render dynamically when the UI language changes
   const [owner, setOwner] = useState('');
   const [query, setQuery] = useState('');
   const [directory, setDirectory] = useState('');

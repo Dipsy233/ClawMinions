@@ -104,22 +104,6 @@ export function createMinimalAvatarProvider(pill = false): AvatarProvider {
   };
 }
 
-/** Playful ClawMinions crustacean/pincer preset. */
-export function createClawAvatarProvider(pill = true): AvatarProvider {
-  const faces = ['(\\/)', '[><]', '{oo}', '<••>', '(°°)', '[°°]', '{><}'];
-  const asc = ['(\\/)', '[><]', '{oo}', '<..>', '(oo)', '[oo]', '{><}'];
-  return {
-    id: 'claw',
-    cellWidth: pill ? 6 : 4,
-    resolve(ctx: AvatarContext): AvatarBadge {
-      const pool = ctx.charset === 'ascii' ? asc : faces;
-      const raw = ctx.isRoot ? '(\\/)' : pool[(ctx.orderIndex - 1) % pool.length]!;
-      const dimmed = !ctx.isRoot && (ctx.status === 'idle' || ctx.status === 'done' || ctx.status === 'retired');
-      return { text: pill ? ` ${raw} ` : raw, colorIndex: ctx.orderIndex % 7, pill, dimmed };
-    },
-  };
-}
-
 export const NONE_AVATAR_PROVIDER: AvatarProvider = {
   id: 'none',
   cellWidth: 0,
@@ -128,15 +112,14 @@ export const NONE_AVATAR_PROVIDER: AvatarProvider = {
 
 /**
  * Built-in palettes:
- * - `reef` (default, signature) — crab-shell coral on deep-sea slate, lagoon-teal waiting, sunlit-sand working,
- *   sea-glass done; badges are reef creatures (coral, lagoon, sand, kelp, jelly, shrimp, deep water)
+ * - `orange` — orange accents on dark slate with teal, yellow and green status colors
  * - `pink`   — neon sunset pink + aqua accents + plum shadows
  * - `yellow` — golden-hour amber + azure accents + warm sandstone shadows
- * - `green`  — emerald + bay cyan + lime accents + cedar shadows
+ * - `green`  — emerald + cyan + lime accents + cedar shadows
  */
 export const BUILTIN_THEMES: Record<BuiltinThemeName, ThemePalette> = {
-  reef: {
-    name: 'reef',
+  orange: {
+    name: 'orange',
     brand: '#ff7b5c',
     text: '#e4eef2',
     muted: '#8ea5b1',
@@ -251,7 +234,7 @@ export const BUILTIN_THEMES: Record<BuiltinThemeName, ThemePalette> = {
 
 const CUSTOM_THEMES = new Map<string, ThemePalette>();
 
-/** Register a custom named ThemePalette at runtime so users/plugins can extend beyond pink/yellow/green. */
+/** Register a custom named ThemePalette at runtime so users/plugins can extend beyond the built-in palettes. */
 export function registerTheme(palette: ThemePalette): void {
   if (!palette.name?.trim()) throw new Error('ThemePalette.name must be a nonempty string');
   CUSTOM_THEMES.set(palette.name.trim().toLowerCase(), palette);
@@ -262,9 +245,7 @@ export function listThemeNames(): string[] {
 }
 
 const THEME_ALIASES: Record<string, BuiltinThemeName> = {
-  reef: 'reef',
-  coral: 'reef',
-  sea: 'reef',
+  orange: 'orange',
   pink: 'pink',
   vice: 'pink',
   yellow: 'yellow',
@@ -276,40 +257,16 @@ const THEME_ALIASES: Record<string, BuiltinThemeName> = {
 };
 
 export function lookupTheme(name?: string): ThemePalette {
-  const key = (name ?? 'reef').trim().toLowerCase();
+  const key = (name ?? 'yellow').trim().toLowerCase();
   if (CUSTOM_THEMES.has(key)) return CUSTOM_THEMES.get(key)!;
-  const builtin = THEME_ALIASES[key] ?? 'reef';
+  const builtin = THEME_ALIASES[key] ?? 'yellow';
   return BUILTIN_THEMES[builtin];
 }
 
-/**
- * A little boat drifting on the waves while the crew works; calm water when idle.
- * Every frame has the same width so the top bar never jitters.
- */
-function boatFrames(hull: string, waveA: string, waveB: string): { still: string; frames: string[] } {
-  const field = 9;
-  const offsets = [1, 2, 3, 2];
-  const frames: string[] = [];
-  for (let k = 0; k < offsets.length * 2; k++) {
-    const off = offsets[Math.floor(k / 2)]!;
-    let s = '';
-    for (let i = 0; i < field; i++) {
-      if (i >= off && i < off + hull.length) s += hull[i - off];
-      else s += (i + k) % 2 === 0 ? waveA : waveB;
-    }
-    frames.push(s);
-  }
-  const still = waveA.repeat(2) + hull + waveA.repeat(field - 2 - hull.length);
-  return { still, frames };
-}
-
-const UNI_BOAT = boatFrames('\\_▲_/', '~', '≈');
-const ASC_BOAT = boatFrames('\\_^_/', '~', '-');
-
 export const UNICODE_GLYPHS: GlyphSet = {
   mode: 'unicode',
-  brandIcon: UNI_BOAT.still,
-  brandFrames: UNI_BOAT.frames,
+  brandIcon: '◆',
+  brandFrames: ['◆', '◇', '◈', '◇'],
   spin: ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'],
   tee: '├ ',
   elbow: '└ ',
@@ -350,8 +307,8 @@ export const UNICODE_GLYPHS: GlyphSet = {
 
 export const ASCII_GLYPHS: GlyphSet = {
   mode: 'ascii',
-  brandIcon: ASC_BOAT.still,
-  brandFrames: ASC_BOAT.frames,
+  brandIcon: '*',
+  brandFrames: ['*', '+', 'x', '+'],
   spin: ['-', '\\', '|', '/'],
   tee: '|- ',
   elbow: '`- ',

@@ -46,8 +46,8 @@ export type {
   UserSkinConfig,
 } from './skin/types.js';
 export {
-  buildWords, parseLanguage, parseStyle, tr, WORD_PACKS, ALL_WORD_KEYS,
-  type Language, type WordKey, type WordStyle, type Words,
+  buildWords, parseLanguage, tr, WORD_PACKS, ALL_WORD_KEYS,
+  type Language, type WordKey, type Words,
 } from './i18n/words.js';
 export {
   detectDroppedImagePath,
@@ -72,7 +72,6 @@ export {
   DEFAULT_KAOMOJI_FACES,
   NONE_AVATAR_PROVIDER,
   UNICODE_GLYPHS,
-  createClawAvatarProvider,
   createKaomojiAvatarProvider,
   createMinimalAvatarProvider,
   listThemeNames,

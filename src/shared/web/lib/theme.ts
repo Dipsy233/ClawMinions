@@ -1,7 +1,7 @@
 /** Desktop accent themes. Names match the TUI palettes so both front ends speak the same vocabulary. */
 export const THEMES = [
   { id: 'yellow', label: '琥珀黄', swatch: '#ffd23f' },
-  { id: 'reef', label: '珊瑚橙', swatch: '#ff7b5c' },
+  { id: 'orange', label: '活力橙', swatch: '#ff7b5c' },
   { id: 'pink', label: '霓虹粉', swatch: '#ff5da2' },
   { id: 'green', label: '翡翠绿', swatch: '#3be88a' },
 ] as const;

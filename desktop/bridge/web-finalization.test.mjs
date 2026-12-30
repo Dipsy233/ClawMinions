@@ -27,7 +27,7 @@ const { collectTouchedFiles, DesktopMarkdown, MobileMarkdown, createElement, ren
 const { memberActivity, setActiveWordConfigOverride, canAnswerInRoom, questionKey, hydrateFromState } = mod.exports;
 
 test('presence shows public phases, not streaming content, arguments or obsolete parallel calls', (t) => {
-  setActiveWordConfigOverride({ language: 'zh', wordStyle: 'plain' });
+  setActiveWordConfigOverride({ language: 'zh' });
   t.after(() => setActiveWordConfigOverride(null));
   const view = initialView();
   const emit = (type, data, minionId = 'a') => reduce(view, { type, data, minionId });
@@ -60,12 +60,12 @@ test('presence shows public phases, not streaming content, arguments or obsolete
   assert.equal(view.members.a.activeTools, undefined);
   emit('minion.wake', {});
   emit('model.start', { purpose: 'compact' });
-  setActiveWordConfigOverride({ language: 'en', wordStyle: 'ship' });
+  setActiveWordConfigOverride({ language: 'en' });
   assert.equal(activity().text, 'Compacting context');
 });
 
 test('waiting on peers, awaiting a user answer and waiting without a known target stay distinct', (t) => {
-  setActiveWordConfigOverride({ language: 'zh', wordStyle: 'plain' });
+  setActiveWordConfigOverride({ language: 'zh' });
   t.after(() => setActiveWordConfigOverride(null));
   const view = initialView();
   const minions = ['lead', 'a', 'b', 'c'].map(id => ({ id, name: id.toUpperCase(), status: 'waiting' }));

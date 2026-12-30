@@ -207,7 +207,7 @@ kbd { font: 10px var(--mono); color: var(--dim); }
   --accent: #8b6500; --accent-hover: #705000; --accent-ink: #ffffff;
   --g: #167543; --r: #c42e46; --o: #9b530e; --b2: #2369a7; --c: #087d83; --p: #7550ad; --y: #8b6500; --y2: #765500;
 }
-:root[data-appearance="light"][data-theme="reef"] { --accent: #b44026; --accent-hover: #96351e; }
+:root[data-appearance="light"][data-theme="orange"] { --accent: #b44026; --accent-hover: #96351e; }
 :root[data-appearance="light"][data-theme="pink"] { --accent: #b22b68; --accent-hover: #922155; }
 :root[data-appearance="light"][data-theme="green"] { --accent: #137846; --accent-hover: #0c6137; }
 :root { --b: var(--b2); }
@@ -231,7 +231,7 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 @media (max-height: 660px) {
   .nav-dock { gap: 4px; padding-block: 4px; }
   .dock-logo { height: 28px; margin-bottom: 0; }
-  .dock-logo .brand-ship-mask { width: 28px; height: 28px; }
+  .dock-logo .brand-mark { width: 28px; height: 28px; }
   .dock-group { gap: 2px; }
   .dock-btn { height: 34px; flex-shrink: 0; }
   .dock-fill { min-height: 4px; }

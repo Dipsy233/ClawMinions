@@ -1,6 +1,6 @@
 // An offline conversation, projected into the three room types from one message list.
 (() => {
-  const {icon: I, avatar, ship, mark} = art;
+  const {icon: I, avatar, brandMark, mark} = art;
   const $ = selector => document.querySelector(selector);
   const popup = $('#popup');
   const compact = matchMedia('(max-width: 720px)');
@@ -60,7 +60,7 @@
       return button(`room:${i}`, `<span class="portrait ${status}">${avatar(i,36)}</span><span><b>${name}</b><small>${hint}</small></span>`, 'member' + (room === i && !archived() ? ' current' : ''));
     }).join('');
     $('#sidebar').innerHTML = `
-      <div class="brand">${ship}<strong>ClawMinions</strong>${tool('fold','side','收起侧栏',17)}</div>
+      <div class="brand">${brandMark}<strong>ClawMinions</strong>${tool('fold','side','收起侧栏',17)}</div>
       <div class="finder">${button('search', I('search',17) + '<span>搜索</span><kbd>Ctrl K</kbd>','search')}${tool('new','edit','新会话',19)}</div>
       <div class="channels">${navRow('dm','chat')}${navRow('team','group')}</div>
       <div class="crew-head">成员 <span>${names.length}</span>${tool('crew','tree','查看团队关系',17)}</div>
@@ -305,7 +305,7 @@
     switch (op) {
       case 'fold':
         if (compact.matches) {
-          panel(`${ship}ClawMinions`, `<div class="drawer">${$('#sidebar').innerHTML}</div>`, 'mobile-nav');
+          panel(`${brandMark}ClawMinions`, `<div class="drawer">${$('#sidebar').innerHTML}</div>`, 'mobile-nav');
         } else { folded = !folded; draw(); }
         break;
       case 'room': changeRoom(Number.isInteger(i) ? i : key); break;

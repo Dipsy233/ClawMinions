@@ -33,6 +33,10 @@ const prefResult = await build({
 const {
   DEFAULT_USER_PREFERENCES,
   loadUserPreferences,
+  normalizeUserPreferences,
+  selectPreferenceProject,
+  getUserPreferences,
+  applyTypographyPreferences,
   saveUserPreferences,
 } = await import('data:text/javascript;base64,' + Buffer.from(prefResult.outputFiles[0].text).toString('base64'));
 
@@ -137,6 +141,41 @@ test('desktop user preferences persist cleanly and default autoFollowDmTarget & 
   };
   saveUserPreferences(updated, storage);
   assert.deepEqual(loadUserPreferences(storage), updated);
+});
+
+test('obsolete preference fields and values are ignored without discarding unrelated settings', () => {
+  const raw = { wordStyle: 'ship', theme: 'reef', avatarPreset: 'claw', language: 'en',
+    dmSoundEnabled: false, resetDirectedTargetAfterSend: false, uiFontScale: 'comfortable' };
+  const normalized = normalizeUserPreferences(raw);
+  assert.deepEqual(normalized, { ...DEFAULT_USER_PREFERENCES, language: 'en',
+    dmSoundEnabled: false, resetDirectedTargetAfterSend: false, uiFontScale: 'comfortable' });
+  const store = new Map([['clawminions.desktop.preferences.v1', JSON.stringify(raw)]]);
+  const storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
+  assert.deepEqual(loadUserPreferences(storage), normalized);
+  saveUserPreferences(normalized, storage);
+  assert.equal('wordStyle' in JSON.parse(store.get('clawminions.desktop.preferences.v1')), false);
+  assert.equal(normalizeUserPreferences({ theme: 'orange' }).theme, 'orange');
+  assert.equal(normalizeUserPreferences({ theme: 'reef' }, { ...DEFAULT_USER_PREFERENCES, theme: 'pink' }).theme, 'pink');
+});
+
+test('project preferences ignore removed fields and typography does not write obsolete DOM attributes', t => {
+  const previousWindow = globalThis.window;
+  const previousDocument = globalThis.document;
+  const raw = { wordStyle: 'ship', theme: 'reef', avatarPreset: 'claw', codeFontScale: 'comfortable', dmSoundEnabled: false };
+  globalThis.window = { localStorage: { getItem: () => JSON.stringify(raw) } };
+  t.after(() => { globalThis.document = previousDocument; selectPreferenceProject(''); globalThis.window = previousWindow; });
+  selectPreferenceProject('/legacy-ui-settings');
+  assert.equal(getUserPreferences().codeFontScale, 'comfortable');
+  assert.equal(getUserPreferences().dmSoundEnabled, false);
+  assert.equal(getUserPreferences().theme, 'yellow');
+  assert.equal(getUserPreferences().avatarPreset, 'kaomoji');
+  assert.equal('wordStyle' in getUserPreferences(), false);
+  const values = {};
+  const dataset = {};
+  globalThis.document = { documentElement: { dataset, style: { setProperty: (key, value) => { values[key] = value; } } } };
+  applyTypographyPreferences(getUserPreferences());
+  assert.deepEqual(values, { '--ui-font-size': '14px', '--code-font-size': '14px' });
+  assert.deepEqual(dataset, {});
 });
 
 const scrollBuild = await build({ entryPoints: ['desktop/src/lib/scrollFollow.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });

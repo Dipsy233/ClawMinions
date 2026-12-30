@@ -29,7 +29,7 @@ src/core/ → src/shared/view/ → src/tui/ → src/cli/
 | 文件 | 职责 |
 | :--- | :--- |
 | [`jsonc.ts`](../../src/shared/jsonc.ts) | JSONC 解析（`//`、`/* */` 注释与尾逗号），被所有配置读取路径复用 |
-| [`workspace-paths.ts`](../../src/shared/workspace-paths.ts) | `.clawminions/` 目录布局的唯一事实来源（runs / snapshots / ui.json / style tip / 旧 `.claw` 兼容路径） |
+| [`workspace-paths.ts`](../../src/shared/workspace-paths.ts) | `.clawminions/` 目录布局的唯一事实来源（runs / snapshots / ui.json / 旧 `.claw` 兼容路径） |
 | [`run-locator.ts`](../../src/shared/run-locator.ts) | 由 `<workspace>` 定位最新或指定 `runId` 的运行目录 |
 | [`plugin-entry.ts`](../../src/shared/plugin-entry.ts) | 插件目录入口与清单元数据解析（`package.json` / `clawminions` 块、`normalizePluginConfigSchema` 与 `index`/`plugin` 探测） |
 | [`update.ts`](../../src/shared/update.ts) | 版本号常量、SemVer 比较、GitHub Releases 更新检测与平台资产匹配（供 CLI/TUI 与桌面桥接共用） |
@@ -54,7 +54,7 @@ src/core/ → src/shared/view/ → src/tui/ → src/cli/
 | [`model-protocol.ts`](../../src/shared/model-protocol.ts) | 无依赖的协议标识、兼容拼写与默认地址；配置、适配器与 Web 表单共用，Web 对共享工具层仅开放此文件 |
 | [`web/lib/modelTypes.ts`](../../src/shared/web/lib/modelTypes.ts)、[`modelProfileFields.ts`](../../src/shared/web/lib/modelProfileFields.ts)、`modelDraft.ts`、`mobileModelDraft.ts` | 双端共用模型组类型、端点、别名继承及数值校验；只有桌面桥接保证返回文件路径。桌面高级字段与移动端脱敏草稿分别转换 |
 | `web/components/ErrorBoundary.tsx` | 共用渲染错误边界 |
-| `ui-copy/words.ts` | 共享前端词包；只服务展示，Web 不反向依赖 TUI |
+| `ui-copy/words.ts` | 共享前端词包；`buildWords(lang, labels = {})` 仅按语言与可选角色显示名构造，只服务展示，Web 不反向依赖 TUI |
 | `web/tokens.css`、`finishing.css`、`components/SwipeRow.tsx` | 移动端从桌面共享层消费的视觉 token 与历史行交互原子 |
 
 ---
@@ -77,6 +77,8 @@ src/core/ → src/shared/view/ → src/tui/ → src/cli/
 - `Member.pendingMail` 可在运行、等待或手动暂停时非零，不据此改写运行时状态。`minion.sleep` / `minion.wake.end` 与 `minions[]` 提供 `status`、`retryable`，重试入口只在 `retryable === true` 时开放。瘦快照省略 `pendingMessages` 或 `waitStates` 时，不清除事件流中仍有效的计数或等待边。
 
 **桌面与移动共用展示规则**：
+
+- 词包仅随 `language` 切换；头像可选 `kaomoji` / `minimal`，强调色为 `yellow`（默认）/ `orange` / `pink` / `green`。偏好读取仅保留受支持字段，旧外观字段或已移除枚举值不影响其他设置，非法值回退默认或继承值。
 
 - `cacheHitPercentages(view)` 返回累计输入缓存命中率 `overall` 和可选的最近一次 `latest`（整数百分比），无上报或无输入时为 `undefined`。`fmtCacheHit` 复用同一计算。
 - [`memberActivity(view, member)`](../../src/shared/web/lib/format.ts) 返回 `tone`、短标签 `badge`、补充 `detail`、独立邮箱计数 `pending` 与合并 `text`；`memberStatusText` 取同一 `text`。依据进行中的工具、模型请求/压缩、最新流式片段**类型**展示动作，不展示片段正文、命令参数、错误或备注。不用运行结束推断某个成员已交付；无明确对象的 `waiting` 不表示待用户回复。模型队列位置仅指入队时的位置，不等同于普通待调度。

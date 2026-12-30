@@ -120,13 +120,13 @@ test('a pending answer cannot be sent to a changed question before the next pain
   });
 });
 
-test('ship quote labels stay in the UI while the original author and reply target remain distinct', async ({ page }) => {
+test('obsolete wording preferences do not affect quote author identity or reply target', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('clawminions.desktop.preferences.v1', JSON.stringify({ wordStyle: 'ship' })));
   await mockBridge(page); await page.goto('/'); await activateMockRun(page);
   const runId = 'qa-original-run';
   const input = page.getByRole('textbox', { name: '输入消息', exact: true });
   for (const [sender, to, handle, label, content] of [
-    ['root', 'user', '验收领队', '大副', '首条报告'], ['user', 'root', 'user', '船长', '我的备注'],
+    ['root', 'user', '验收领队', '领队', '首条报告'], ['user', 'root', 'user', '你', '我的备注'],
   ] as const) {
     await emitFrame(page, { type: 'event', event: {
       type: 'mailbox.send', runId, minionId: sender, data: { to, content },

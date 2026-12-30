@@ -279,7 +279,7 @@ test('inline TUI shows startup update notice and responds to /update command wit
     if (prevCi !== undefined) process.env.CI = prevCi;
   });
 
-  const skin = resolveSkin({ language: 'zh', style: 'plain', theme: 'reef' }, { WT_SESSION: '1' });
+  const skin = resolveSkin({ language: 'zh', theme: 'orange' }, { WT_SESSION: '1' });
   const store = new Store({}, 10);
   const runPromise = runInlineApp({ store, source, initialSkin: skin, persist: false, io: { stdin, stdout } });
 

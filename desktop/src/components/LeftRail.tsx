@@ -419,7 +419,7 @@ function RoomList({ rows, rail }: { rows: RoomRow[]; rail: LeftRailProps }) {
 }
 
 export function LeftRail(props: LeftRailProps) {
-  // Language, word style and avatar changes can update existing rooms without a new event.
+  // Language and avatar changes can update existing rooms without a new event.
   useUserPreferences();
   const { mode, view, profiles, demoStep, demoAnswerText, demoOpted, demoFollowUps, actions } = props;
   const items = useMemo(
