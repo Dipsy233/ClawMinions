@@ -1,6 +1,17 @@
 # Core Runtime 参考
 
-纯内存核心调度层（无模型 SDK、文件系统、子进程或 Git 导入）。入口：[`Runtime`](../../src/core/runtime/index.ts)、[`CapabilityRegistry`](../../src/core/capability/index.ts)、[`Mailboxes`](../../src/core/mailbox/index.ts)。端口与类型见 [`src/core/types/index.ts`](../../src/core/types/index.ts)。
+纯内存核心调度层（无模型 SDK、文件系统、子进程或 Git 导入）。公开入口：[`Runtime`](../../src/core/runtime/index.ts)、[`CapabilityRegistry`](../../src/core/capability/index.ts)、[`Mailboxes`](../../src/core/mailbox/index.ts)。`Runtime` 入口仅重导出，实现在 [`runtime/runtime.ts`](../../src/core/runtime/runtime.ts)，内部协作状态不对调用方开放。
+
+端口与类型统一从 [`src/core/types/index.ts`](../../src/core/types/index.ts) 导入；其内部按职责组织，跨模块不直接引用这些实现文件：
+
+| 文件 | 职责 |
+| :--- | :--- |
+| [`common.ts`](../../src/core/types/common.ts) | JSON、附件、消息与聊天历史、压缩状态、用量 |
+| [`minion.ts`](../../src/core/types/minion.ts) | 成员规格与实体、等待模式、验收门禁 |
+| [`capability.ts`](../../src/core/types/capability.ts) | 能力定义、授权、执行上下文 |
+| [`runner.ts`](../../src/core/types/runner.ts) | wake 与手动压缩的 Runner 端口 |
+| [`runtime.ts`](../../src/core/types/runtime.ts) | 运行时端口、选项、事件、配额与结果、快照端口 |
+| [`model.ts`](../../src/core/types/model.ts) | 模型配置、请求、响应、适配器端口 |
 
 ---
 
