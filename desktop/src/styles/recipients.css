@@ -75,7 +75,7 @@ button.id-chip:hover,
 .chat-msg-to.is-multi { align-items: flex-start; }
 .chat-msg-recipients { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; flex: 1 1 auto; }
 .id-chip.chat-msg-recipient { border-radius: 5px; font-size: var(--text-xs); padding: 0 7px 0 2px; }
-.chat-msg-recipient .av.xs { --avatar-size: 17px; }
+.chat-msg-recipient .av.xs { --avatar-size: 17px; border-radius: 3px; }
 
 .chat-reply-quote .reply-quote-chip { align-self: flex-start; font-size: 11px; padding: 0 6px 0 1px; }
 .chat-reply-quote .reply-quote-chip .av.xs { --avatar-size: 16px; }

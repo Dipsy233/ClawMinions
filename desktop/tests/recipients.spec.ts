@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import { mockBridge, activateMockRun, emitFrame, calls } from './mockBridge';
 
 const runId = 'qa-original-run';
@@ -26,14 +26,80 @@ async function openRoom(page: Page) {
 
 const sends = async (page: Page) => (await calls(page)).filter(c => ['continueRun', 'sendFromUser'].includes(c.method));
 
+async function expectRecipientRectangle(chip: Locator, label: string) {
+  await expect(chip.locator('.id-chip-label')).toHaveText(label);
+  await expect(chip).toHaveCSS('border-radius', '5px');
+  const avatar = chip.locator('.av.xs');
+  await expect(avatar).toHaveCount(1);
+  await expect(avatar).toHaveCSS('width', '17px');
+  await expect(avatar).toHaveCSS('height', '17px');
+  await expect(avatar).toHaveCSS('border-radius', '3px');
+}
+
 test('sent recipient shows current activity and keeps its room shortcut', async ({ page }) => {
-  await openRoom(page);
+  await page.addInitScript(() => localStorage.setItem('clawminions.desktop.preferences.v1', JSON.stringify({ appearance: 'system' })));
+  const { input, picker, menu } = await openRoom(page);
+  await page.locator('[data-room="team"]').click();
   await emitFrame(page, { type: 'event', event: {
     type: 'mailbox.send', runId, minionId: 'user', data: { to: 'alice', content: '请核对' },
   } });
-  const chip = page.locator('.chat-msg').filter({ hasText: '请核对' }).locator('.chat-msg-recipient');
+  for (const to of ['alice', 'bob']) {
+    await emitFrame(page, { type: 'event', event: {
+      type: 'mailbox.send', runId, minionId: 'user', data: { to, content: '请共同复核' },
+    } });
+  }
+  await emitFrame(page, { type: 'event', event: {
+    type: 'mailbox.send', runId, minionId: 'alice', data: { to: 'user', content: '> [@领队甲]: 复核要求\n\n核对完成 @成员乙' },
+  } });
+  const single = page.locator('.chat-msg').filter({ hasText: '请核对' });
+  const chip = single.locator('.chat-msg-recipient');
+  const multi = page.locator('.chat-msg').filter({ hasText: '请共同复核' });
+  const report = page.locator('.chat-msg').filter({ hasText: '核对完成' });
+  await expect(multi).toHaveCount(1);
+  await expect(multi.locator('.chat-msg-recipient')).toHaveCount(2);
+  const recipients: [Locator, string][] = [
+    [chip, '成员甲'],
+    [multi.locator('.chat-msg-recipient').nth(0), '成员甲'],
+    [multi.locator('.chat-msg-recipient').nth(1), '成员乙'],
+    [report.locator('.chat-msg-recipient.is-user'), '你'],
+  ];
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    await expect(page.locator('html')).toHaveAttribute('data-appearance', colorScheme);
+    for (const [recipient, label] of recipients) {
+      await input.focus();
+      await page.mouse.move(0, 0);
+      await expectRecipientRectangle(recipient, label);
+      await recipient.hover();
+      await expectRecipientRectangle(recipient, label);
+      if (await recipient.evaluate(element => element.tagName === 'BUTTON')) {
+        await page.mouse.move(0, 0);
+        await recipient.focus();
+        await expect(recipient).toBeFocused();
+        await expectRecipientRectangle(recipient, label);
+      }
+    }
+    for (const [avatar, size] of [
+      [single.locator('.chat-msg-av .av'), '36px'],
+      [report.locator('.mention-chip .av.xs'), '16px'],
+      [report.locator('.reply-quote-chip .av.xs'), '16px'],
+      [picker.locator('.composer-recipient-chip .av.xs'), '16px'],
+    ] as const) {
+      await expect(avatar).toHaveCount(1);
+      await expect(avatar).toHaveCSS('width', size);
+      await expect(avatar).toHaveCSS('height', size);
+      await expect(avatar).toHaveCSS('border-radius', '8px');
+    }
+  }
+  await picker.click();
+  const candidateAvatar = menu.getByRole('option').first().locator('.av.sm');
+  await expect(candidateAvatar).toHaveCount(1);
+  await expect(candidateAvatar).toBeVisible();
+  await expect(candidateAvatar).toHaveCSS('width', '26px');
+  await expect(candidateAvatar).toHaveCSS('height', '26px');
+  await expect(candidateAvatar).toHaveCSS('border-radius', '8px');
+  await input.press('Escape');
   await chip.hover();
-  await expect(chip).toHaveCSS('border-radius', '5px');
   await expect(chip).toHaveAttribute('title', /成员甲 · 当前状态：.+\n进入 成员甲 私聊/);
   await emitFrame(page, { type: 'state', state: {
     ...state, status: 'running', minions: state.minions.map(m => m.id === 'alice' ? { ...m, status: 'running' } : m),
@@ -257,7 +323,7 @@ test('demo recipient choices and profiles omit role tags without changing direct
   await page.locator('#reply .send-pill').click();
   const message = page.locator('.chat-msg.is-user').filter({ hasText: text });
   await expect(message.locator('.chat-bubble')).toHaveText(text);
-  await expect(message.locator('.chat-msg-recipient .id-chip-label')).toHaveText('theme');
+  await expectRecipientRectangle(message.locator('.chat-msg-recipient'), 'theme');
   await page.locator('[data-room="2"]').click();
   await page.getByTitle('成员资料', { exact: true }).click();
   const profile = page.getByRole('dialog', { name: '成员资料' });
