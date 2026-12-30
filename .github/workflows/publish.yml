@@ -1,9 +1,27 @@
 name: Publish to npm
 
 on:
-  release:
-    types: [published]
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      sha:
+        required: true
+        type: string
+    secrets:
+      NPM_TOKEN:
+        required: false
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing published release tag (e.g. v0.4.0); never the current branch'
+        required: true
+        type: string
+
+concurrency:
+  group: npm-${{ inputs.tag }}
+  cancel-in-progress: false
 
 jobs:
   publish:
@@ -13,20 +31,45 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           registry-url: 'https://registry.npmjs.org'
           cache: npm
+      - name: Verify tag, committed version, SHA and npm dist-tag
+        id: meta
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_SHA: ${{ inputs.sha }}
+        run: node scripts/package/release-metadata.mjs
+      - name: Require an already published GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          EXPECTED_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          gh release view "$RELEASE_TAG" --json isDraft,isPrerelease,tagName > "$RUNNER_TEMP/release.json"
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const release = JSON.parse(readFileSync(process.env.RUNNER_TEMP + "/release.json", "utf8"));
+            if (release.isDraft || release.tagName !== process.env.RELEASE_TAG || String(release.isPrerelease) !== process.env.EXPECTED_PRERELEASE) {
+              throw new Error("GitHub release must be published and match the tag prerelease status");
+            }
+          '
       - run: npm ci
+      - run: npm run version:check
       - run: npm run check
       - run: npm run build
-      - name: Publish package with provenance
+      - name: Publish package with provenance to the selected dist-tag
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_DIST_TAG: ${{ steps.meta.outputs.dist_tag }}
         run: |
           if [ -z "$NODE_AUTH_TOKEN" ]; then
             unset NPM_CONFIG_USERCONFIG
             npm install -g npm@latest
           fi
-          npm publish --provenance --access public
+          npm publish --ignore-scripts --provenance --access public --tag "$NPM_DIST_TAG"

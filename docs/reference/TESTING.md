@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **524 项**根单测（73 个文件）+ **93 项**桌面桥接与组件回归（21 个文件）+ **50 项**移动端单测（11 个文件）+ **78 项**Playwright E2E 回归（17 个 spec 文件，含 LAN 移动网页）。验收以退出码 `0` 与完整的零失败汇总为准。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **577 项**根单测（81 个文件；Windows 跳过 1 项 npm 符号链接渠道识别）+ **93 项**桌面桥接与组件回归（21 个文件）+ **50 项**移动端单测（11 个文件）+ **82 项**Playwright E2E 回归（19 个 spec 文件，含 LAN 移动网页）。验收以退出码 `0` 与完整的零失败汇总为准。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/runners/`、`tests/frontend/`、`tests/cli/`、`tests/debug/`、`tests/config/`、`tests/shared/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---
@@ -72,6 +72,7 @@ try {
 | [`tests/runtime/team-draft.test.ts`](../../tests/runtime/team-draft.test.ts) | 1 | 领队让位，成员原文转发后静默收尾，定向追问唤醒收件成员 |
 | [`tests/runners/send-draft.test.ts`](../../tests/runners/send-draft.test.ts) | 9 | 单次草稿、收件与故障交错、原文保真、群发、组合休眠、权限和跨轮隔离 |
 | [`tests/runners/send-stop.test.ts`](../../tests/runners/send-stop.test.ts) | 5 | `send.sleep` 权限与参数校验、混合目标、失败保护、独立休眠与默认继续 |
+| [`tests/runners/project-review-runtime.test.ts`](../../tests/runners/project-review-runtime.test.ts) | 7 | 每次发送前的实时预算/取消门禁、嵌套并发槽、稳定重试 body/cache、普通适配器与常规/压缩请求退避预算 |
 | [`tests/runners/send-sleep.test.ts`](../../tests/runners/send-sleep.test.ts) | 4 | 同批投递后休眠、错误阻止休眠、纠正与并发收信 |
 | [`tests/runners/runner-prompt.test.ts`](../../tests/runners/runner-prompt.test.ts) | 7 | 系统提示与动态上下文隔离、组织工具约束 |
 | [`tests/frontend/attachments-cli-tui.test.ts`](../../tests/frontend/attachments-cli-tui.test.ts) | 3 | CLI 可重复 `--attach` 启动/续跑惰性暂存、`parseAttachments` 剥离 `data:` URI 与 `RunView`/`hydrateFromState` 附件投影、TUI `/attach`、`/paste`、拖入路径识别与芯片渲染 |
@@ -94,7 +95,10 @@ try {
 | [`tests/core/scheduling.test.ts`](../../tests/core/scheduling.test.ts) | 9 | 预算与睡眠竞态、无授权 `sleep` 不完成、停止后的用户消息隔离、过期上下文失效、同毫秒投递 FIFO |
 | [`tests/core/user-contact.test.ts`](../../tests/core/user-contact.test.ts) | 5 | `"user"` 联系端点分享与自然收敛、`continueRun(targetId)` 定向续写、运行中消息建立回信联系、保留名 `"user"` 与隔离校验 |
 | [`tests/core/wake-invariants.test.ts`](../../tests/core/wake-invariants.test.ts) | 12 | 场景 C/D：wake 凭证、紧接下一轮、失败挂起与恢复、下游等待、send/wait/sleep 双层授权；管理者退役后句柄更新、不改谱系与联系人 |
+| [`tests/config/model-selection.test.ts`](../../tests/config/model-selection.test.ts) | 5 | 显式模型组不存在/空值报错、别名与大小写、默认回退、`--config` 与 `--model` 互斥 |
+| [`tests/config/workspace-trust.test.ts`](../../tests/config/workspace-trust.test.ts) | 12 | 外置信任记录、批准/撤销与真实路径别名；项目插件/MCP 启动/重载门禁；本地 `.env` 来源隔离、宿主全局来源与 HOME/符号链接重叠 |
 | [`tests/config/settings.test.ts`](../../tests/config/settings.test.ts) | 1 | 设置增量合并与原子写入清理 |
+| [`tests/debug/ledger-recovery.test.ts`](../../tests/debug/ledger-recovery.test.ts) | 11 | 摘要过期/缺失 × 完成/崩溃的冷恢复对账、累计用量与阶段预算分离、旧检查点与 >4000 事件、坏尾行只读、历史费用不重算 |
 | [`tests/debug/session.test.ts`](../../tests/debug/session.test.ts) | 6 | 领队可直接使用和转授工具，兼容旧档、自定义入口和冷恢复，原文交付后的静默追问，模型失败后重试与消息增量，成员直达与领队中转、用户实时消息，停止与关闭资源回收 |
 | [`tests/debug/entry.test.ts`](../../tests/debug/entry.test.ts) | 1 | Debug 脚本 JSONL 事件、结果与错误出口 |
 | [`tests/debug/telemetry-resume.test.ts`](../../tests/debug/telemetry-resume.test.ts) | 7 | 无尾 LF 完整事件与半截 UTF-8 崩溃尾部续写保护、不重写已换行历史、冷恢复保留 `meta.json` `createdAt`、`state`/`meta`/`summary` 原子重命名失败保原状与临时文件清理；观察者副本与排队落盘隔离 |
@@ -112,6 +116,9 @@ try {
 | [`tests/cli/session-lifecycle-gc.test.ts`](../../tests/cli/session-lifecycle-gc.test.ts) | 10 | 移除与驱逐等待运行及落盘完成、初始化或提示词加载失败不改历史或索引、手动压缩取消、别名共用单写者、恢复与停止期间保护历史及焦点、GC 仅报告并移除成功删除项的索引 |
 | [`tests/cli/session-observer-isolation.test.ts`](../../tests/cli/session-observer-isolation.test.ts) | 1 | 插件与 UI 观察者隔离，回放、续跑与索引不受回调写入影响 |
 | [`tests/cli/session-reload-and-fast-ready.test.ts`](../../tests/cli/session-reload-and-fast-ready.test.ts) | 3 | 多会话 `reloadResources`/`toggleResource` 同步、`exportTraceReport(runId)` 与 `deferMcp` 异步就绪；启动预算在重载与无关配置保存后仍生效 |
+| [`tests/cli/release-chain.test.ts`](../../tests/cli/release-chain.test.ts) | 5 | 规范 tag/version/SHA/dist-tag 一致、移动/删除 tag 拒绝、可复用发布链与 Chromium CI 契约（不实际发布） |
+| [`tests/cli/update-integrity.test.ts`](../../tests/cli/update-integrity.test.ts) | 6 | npm/归档渠道与软链接识别、npm 不联网、缺失/错误摘要拒绝安装、checksum 清单解析与缺平台指引；软链接项在 Windows 跳过 |
+| [`tests/cli/workspace-trust.test.ts`](../../tests/cli/workspace-trust.test.ts) | 4 | `trust` 状态/批准/撤销与参数错误、宿主目录不允许批准时的可行提示、不启动模型或写入项目 |
 | [`tests/cli/update.test.ts`](../../tests/cli/update.test.ts) | 4 | SemVer 比较与资产匹配、GitHub Releases 404/最新/有更新/错误处理、`clawminions update` 下载解压安装、TUI 启动提醒与 `/update` 命令 |
 | [`tests/capabilities/snapshot-concurrency.test.ts`](../../tests/capabilities/snapshot-concurrency.test.ts) | 2 | 工作区别名共享队列、快照采集与恢复串行化、失败后继续调度 |
 | [`tests/capabilities/edit-and-shell-attribution.test.ts`](../../tests/capabilities/edit-and-shell-attribution.test.ts) | 7 | `findClosestLines` 多特征锚点与忽略短标点行、`edit` 失败 ±4 行上下文与唯一缩进回退、`read` 反转区间自动交换、`shell` `!prev` 归因修复；Git 初始化后重新探测归因基线 |
@@ -121,6 +128,7 @@ try {
 | [`tests/capabilities/org/communication.test.ts`](../../tests/capabilities/org/communication.test.ts) | 5 | `send` 默认仅入箱，`sleep` 显式结束，`wait` 空列表等待直接子成员，`configure.addContacts` 双向连通与授权边界，`restore` 拒绝空 `paths`/已退役目标并保留路径空白拼写 |
 | [`tests/capabilities/org/grants.test.ts`](../../tests/capabilities/org/grants.test.ts) | 2 | `hire` 预载前拒绝无 `waitFor` 的 `standby` 成员个体 `seedFiles` 与非法授权字段，`configure.addCapabilities` 去重合并并保留 `bundle:` 展开与既有 `delegable` |
 | [`tests/capabilities/org/restore.test.ts`](../../tests/capabilities/org/restore.test.ts) | 2 | `restore` 副作用前对全量/显式 `paths`/`scope:"target"` 预检调用者 `writablePaths` 与 `AcceptanceGate.protectedPaths`、校验符号链接真实目标并按真实身份失效 CAS（保留队友过期读冲突检测） |
+| [`tests/shared/project-review-model-retry.test.ts`](../../tests/shared/project-review-model-retry.test.ts) | 3 | 常规/压缩 SSE 断流重试清节流 timer/buffer、工具与推理预览重置、按 requestId 隔离 |
 | [`tests/shared/touched-files.test.ts`](../../tests/shared/touched-files.test.ts) | 3 | 写入证据、失败事件过滤、区分会话文件与成员归属 |
 | [`desktop/bridge/attachments.test.mjs`](../../desktop/bridge/attachments.test.mjs) | 5 | PNG/JPEG/GIF/WebP 二进制头与宽高解析、内容寻址暂存与工作区零拷贝引用、LAN `POST /v1/attachments` 二进制上传与 `GET /v1/attachments/:id` 鉴权/`ETag` 304 缓存及路径穿越拦截；按内容暂存无后缀和后缀不符的工作区图片 |
 | [`desktop/bridge/audit-projector.test.mjs`](../../desktop/bridge/audit-projector.test.mjs) | 1 | LAN 恢复与验收门事件投影 |
@@ -154,6 +162,8 @@ try {
 | [`mobile/src/lib/runtimeSnapshot.test.ts`](../../mobile/src/lib/runtimeSnapshot.test.ts) | 6 | 运行状态快照与消息投影 |
 | [`mobile/src/lib/settings.test.ts`](../../mobile/src/lib/settings.test.ts) | 1 | 移动设置读写 |
 | [`mobile/src/lib/transport.test.ts`](../../mobile/src/lib/transport.test.ts) | 8 | 局域网传输与连接错误处理 |
+| [`desktop/tests/client-review-artifacts.spec.ts`](../../desktop/tests/client-review-artifacts.spec.ts) | 3 | 移动产物目录 loading/error/空态/重试、旧列表与预览隔离、过期成功/失败结果丢弃 |
+| [`desktop/tests/client-review-unread.spec.ts`](../../desktop/tests/client-review-unread.spec.ts) | 1 | 桌面产物阅读模式来信及切房保持未读，恢复可见聊天后清除 |
 | [`desktop/tests/delivery.spec.ts`](../../desktop/tests/delivery.spec.ts) | 3 | 私有草稿与消息边界、窄/宽屏显式用户消息可读，不根据工具记录推断交付或附件 |
 | [`desktop/tests/dialogs.spec.ts`](../../desktop/tests/dialogs.spec.ts) | 2 | 嵌套弹窗焦点、模型草稿和版本入口 |
 | [`desktop/tests/diff-layout.spec.ts`](../../desktop/tests/diff-layout.spec.ts) | 4 | 单次操作预览与 Git 差异隔离、失败编辑与清单外文件、深浅主题下消息内和抽屉内 Diff 行高、高亮及长行横滚、预览与变更专注时保留阅读位置 |

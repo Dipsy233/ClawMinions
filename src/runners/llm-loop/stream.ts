@@ -1,4 +1,4 @@
-import type { JsonObject, ModelStreamDelta, RuntimeEvent } from '../../core/types/index.js';
+import type { JsonObject, ModelRetryInfo, ModelStreamDelta, RuntimeEvent } from '../../core/types/index.js';
 
 /** Shared streaming lifecycle and throttling for normal and compact model requests. */
 export function createModelStream(
@@ -22,6 +22,15 @@ export function createModelStream(
     emit({ type: 'model.delta', model, ephemeral: true, data: { ...data, kind: pendingKind, delta: pendingBuf } });
     pendingBuf = '';
   };
+  const onRetry = (info: ModelRetryInfo): void => {
+    if (timer !== null) { clearTimeout(timer); timer = null; }
+    pendingKind = null;
+    pendingBuf = '';
+    const retryData: JsonObject = { ...info };
+    if (data.requestId !== undefined) retryData.requestId = data.requestId;
+    if (data.purpose !== undefined) retryData.purpose = data.purpose;
+    emit({ type: 'model.retry', model, data: retryData });
+  };
   const onQueued = (info: { position: number; active: number; limit: number }): void => {
     emit({ type: 'model.queued', model, ephemeral: true, data: { ...data, ...info } });
   };
@@ -38,5 +47,5 @@ export function createModelStream(
     if (first || pendingBuf.length >= 240) flush();
     else if (timer === null) timer = setTimeout(flush, 75);
   };
-  return { onDelta, onQueued, onAcquired, flush };
+  return { onDelta, onQueued, onAcquired, onRetry, flush };
 }

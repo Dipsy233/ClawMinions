@@ -190,6 +190,9 @@ export class ConcurrencyModelAdapter implements ModelAdapter {
         };
       } else {
         delete innerRequest[retryWait];
+        request.checkDispatch?.();
+        request.signal?.throwIfAborted();
+        delete innerRequest.checkDispatch;
         if (request.beforeDispatch) {
           request.beforeDispatch();
           request.signal?.throwIfAborted();

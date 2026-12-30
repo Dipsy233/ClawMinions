@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -155,6 +156,7 @@ test('runCliUpdate handles not-published, --check, and full archive download + i
     execFileSync('tar', ['-czf', archiveFile, '-C', stageDir, '.']);
   }
   const archiveBytes = await readFile(archiveFile);
+  const checksumText = `${createHash('sha256').update(archiveBytes).digest('hex')}  ${archiveName}\n`;
 
   const server = createServer((req, res) => {
     const addr = server.address();
@@ -168,12 +170,21 @@ test('runCliUpdate handles not-published, --check, and full archive download + i
         html_url: `${GITHUB_REPO_URL}/releases/tag/v0.2.0`,
         assets: [
           {
+            name: 'SHA256SUMS.txt',
+            browser_download_url: `http://127.0.0.1:${port}/assets/SHA256SUMS.txt`,
+            size: Buffer.byteLength(checksumText),
+          },
+          {
             name: archiveName,
             browser_download_url: `http://127.0.0.1:${port}/assets/${archiveName}`,
             size: archiveBytes.length,
           },
         ],
       }));
+      return;
+    }
+    if (req.url === '/assets/SHA256SUMS.txt') {
+      res.end(checksumText);
       return;
     }
     if (req.url === `/assets/${archiveName}`) {

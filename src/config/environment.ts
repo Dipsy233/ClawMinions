@@ -69,7 +69,15 @@ export async function loadClawEnvironment(options: {
     loadAgentsInstructions({ globalDir, projectDir, workspace: options.workspace }),
   ]);
 
-  const wantedId = options.requestedProfileId?.trim() || settings.activeModelProfile;
+  const requestedId = options.requestedProfileId?.trim();
+  if (options.requestedProfileId !== undefined) {
+    if (!requestedId) throw new Error('--model must name a model profile ID');
+    if (!modelsRes.profiles.some(profile => profile.id.toLowerCase() === requestedId.toLowerCase())) {
+      const available = modelsRes.profiles.map(profile => profile.id).join(', ') || '(none)';
+      throw new Error(`Unknown model profile "${requestedId}" (--model). Available model profiles: ${available}`);
+    }
+  }
+  const wantedId = requestedId ?? settings.activeModelProfile;
   const activeProfile = selectModelProfile(modelsRes.profiles, wantedId);
 
   return {

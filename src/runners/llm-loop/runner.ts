@@ -409,7 +409,7 @@ export class LlmRunner implements Runner {
       step++;
       const modelStarted = performance.now();
       const requestId = `${minion.id}:s${currentStep + 1}:${Math.round(modelStarted)}`;
-      const { onDelta, onQueued, onAcquired, flush: flushDelta } = createModelStream(emit, model, { step: currentStep + 1, requestId });
+      const { onDelta, onQueued, onAcquired, onRetry, flush: flushDelta } = createModelStream(emit, model, { step: currentStep + 1, requestId });
       let response;
       let pendingYield: string | undefined;
       const messages: ChatMessage[] = [{ role: 'system', content: system }];
@@ -427,10 +427,13 @@ export class LlmRunner implements Runner {
           messages.length = fixedLength;
           for (const message of attachStepContext(tail, status.text)) messages.push(message);
         };
-        const updateTail = () => {
+        const checkDispatch = () => {
           context.signal.throwIfAborted();
           pendingYield = context.yieldRequested?.();
           if (pendingYield) throw new Error(pendingYield);
+        };
+        const updateTail = () => {
+          checkDispatch();
           const offset = history.length;
           drainMail();
           for (let i = offset; i < history.length; i++) tail.push(history[i]!);
@@ -446,9 +449,10 @@ export class LlmRunner implements Runner {
           messages, capabilities, signal: context.signal, cacheKey,
           replayFrom: 1 + prefix.length + Math.max(0, wakeStart - (compact?.end ?? 0)),
           beforeDispatch: updateTail,
+          checkDispatch,
           onQueued,
           onAcquired,
-          onRetry: info => emit({ type: 'model.retry', model, data: { ...info } }),
+          onRetry,
           onDelta,
         });
       } catch (error) {

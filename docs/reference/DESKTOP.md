@@ -77,7 +77,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 **收件人**：气泡标签通过 `RecipientActivity` 读取当前 `memberActivity`，历史气泡不需重新构建。`ChatComposer` 选择整行或 Enter 单选收起，点击勾选框、右键或 Space 连续切换（输入 `@` 时用 Ctrl+Space），Esc 收起。输入或粘贴 `@` 前缀后即时展示目标，手选优先，不在提交时二次解析。默认对象已勾选；收件人随草稿保留，空选或含退役对象时需重选。用户发信可以建立直接联系，但不会解除成员对同伴的等待。提交拒绝不清空草稿，提交成功按定向归位偏好处理。聚焦输入时仅显示 `.inbar` 外框。
 
-**未读**：实时房间只在窗口可见、连接就绪、未筛选且跟随底部时推进已读位置。上翻或查找历史期间收到的消息，切换房间后仍保留未读；跳到底部与成员栏使用同一来信计数。
+**未读**：实时房间只在窗口和聊天面板均可见、连接就绪、未筛选且跟随底部时推进已读位置。`ChatPane` 检查页面可见性与阅读位置，`App.markRoomRead` 通过既有 `chatCovered` 门禁拒绝聊天被产物专注阅读、会话浮层或窄屏产物面板遮挡时的写入；返回聊天后恢复。上翻或查找历史期间收到的消息，切换房间后仍保留未读；跳到底部与成员栏使用同一来信计数。
 
 **团队与资料**：[`TeamSidebar`](../../desktop/src/components/chat/TeamSidebar.tsx) 从 `parentId` 构建自上而下的组织树。团队和成员资料共用右侧滑出面板，不改变消息流高度。团队树用原生双轴滚动区，支持从空白处或卡片拖动平移，拖动结束不会误入资料；点击卡片看头像、名称、最初提示词、工具授权与写入边界，再切到成员聊天。`MemberPrompt` 优先读取 `Member.initialInstructions`，缺失时才经本机 `getMemberProfile` 按工作区、会话和成员查找首条 `minion.spawn`。[`member-profile.mjs`](../../desktop/bridge/member-profile.mjs) 区分原文、旧版预览、仅存当前值和未记录；LAN 不开放该 RPC，也不投影新增的完整初始指令。
 

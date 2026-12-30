@@ -5,6 +5,7 @@ Usage: clawminions [options] [--] ["goal"]
        clawminions watch [runDir|latest|mock] [--workspace path] [--skin reef|pink|yellow|green|path] [--avatar preset] [--dashboard] [--ascii|--unicode] [--speed N]
        clawminions trace [runDir|latest] [--workspace path] [--html report.html]
        clawminions update [--check] [--force]
+       clawminions trust [--allow|--revoke] [--workspace path]
 
 Interactive standby:
   Run "clawminions" with no goal in any folder to enter interactive TUI mode.
@@ -13,6 +14,7 @@ Interactive standby:
 Configuration directories (auto-scanned when --config is not specified):
   Global:  ~/.clawminions/{models,plugins,mcp,skills} + compact.json + limits.json + settings.json + .env
   Project: <workspace>/.clawminions/{models,plugins,mcp,skills} + compact.json + limits.json + settings.json
+  Project plugins and MCP require explicit local approval: clawminions trust --allow
 
 Options (both "--opt value" and "--opt=value" are accepted; "--" ends option parsing):
   --model profile    Select model profile ID from models/<profile>.json

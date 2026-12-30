@@ -22,6 +22,7 @@ import {
   loadMergedLimits,
   loadMergedSettings,
   readSettingsLayers,
+  readWorkspaceTrust,
   resourceFlags,
   selectModelProfile,
   setResourceFlag,
@@ -50,11 +51,12 @@ import {
   type ResourceStatusSummary,
 } from '../host/index.js';
 import { buildProfileList as buildProfileListView } from './profiles-view.js';
-import { buildModelHints, loadDotEnvFile } from './prompt.js';
+import { buildModelHints, loadTrustedDotEnvFiles } from './prompt.js';
 import { buildResourceStatus as buildResourceStatusView } from './resource-status.js';
 import type { SessionManager } from './session-manager.js';
 
 type McpSession = Awaited<ReturnType<typeof connectMcpCapabilities>>;
+const WORKSPACE_TRUST_REQUIRED = 'Project extensions require local workspace approval. Select the actual project directory and inspect clawminions trust --workspace <path>, then reload.';
 
 export interface ResourceCoordinatorOptions {
   workspace: string;
@@ -66,6 +68,7 @@ export interface ResourceCoordinatorOptions {
   pluginPaths: string[];
   inlinePlugins: ClawPlugin[];
   sessionManager: SessionManager;
+  envWarnings?: string[];
 }
 
 /**
@@ -95,6 +98,7 @@ export class ResourceCoordinator {
   private readonly pluginPaths: string[];
   private readonly inlinePlugins: ClawPlugin[];
   private readonly sessionManager: SessionManager;
+  private envWarnings: string[];
   private readonly resourceChangeListeners = new Set<(resources: ResourceStatusSummary) => void>();
   private readonly modelsChangeListeners = new Set<(models: Record<string, ModelConfig>) => void>();
   private mcpConnectController?: AbortController;
@@ -125,6 +129,7 @@ export class ResourceCoordinator {
     this.pluginPaths = options.pluginPaths;
     this.inlinePlugins = options.inlinePlugins;
     this.sessionManager = options.sessionManager;
+    this.envWarnings = options.envWarnings ?? [];
     this.modelConfigs = options.config.models;
     this.currentSkills = options.discoveredEnv?.skills ?? [];
     this.attachmentStore = createAttachmentStore(this.workspace);
@@ -267,10 +272,12 @@ export class ResourceCoordinator {
 
   private async populatePlugins(registry: PluginRegistry, cacheBust: boolean): Promise<void> {
     const dirs = this.getPluginConfigDirs();
+    const { trusted } = await readWorkspaceTrust(this.workspace);
 
     if (this.discoveredEnv) {
       for (const plug of this.discoveredEnv.plugins) {
-        if (!plug.enabled) {
+        const blockedByTrust = plug.source === 'project' && (!trusted || plug.requiresWorkspaceTrust);
+        if (!plug.enabled || blockedByTrust) {
           const cfgInfo = await loadPluginConfigPayload({
             pluginId: plug.id,
             schema: plug.configSchema,
@@ -292,6 +299,7 @@ export class ResourceCoordinator {
             hasGlobalConfig: cfgInfo.hasGlobalConfig,
             hasProjectConfig: cfgInfo.hasProjectConfig,
             status: 'disabled',
+            ...(blockedByTrust ? { diagnostics: [{ level: 'warn' as const, stage: 'config' as const, message: WORKSPACE_TRUST_REQUIRED }] } : {}),
           });
           continue;
         }
@@ -492,6 +500,7 @@ export class ResourceCoordinator {
       ...(entry.config.description ? { description: entry.config.description } : {}),
       source: entry.source,
       enabled: entry.enabled,
+      ...(entry.requiresWorkspaceTrust ? { error: WORKSPACE_TRUST_REQUIRED } : {}),
     }));
   }
 
@@ -511,9 +520,12 @@ export class ResourceCoordinator {
         this.mcpStatuses = [];
       }
     } else if (this.discoveredEnv) {
+      const { trusted } = await readWorkspaceTrust(this.workspace);
       const allServersMap: Record<string, McpServerConfig> = {};
       for (const entry of this.discoveredEnv.mcpServers) {
-        allServersMap[entry.name] = { ...entry.config, enabled: entry.enabled };
+        allServersMap[entry.name] = {
+          ...entry.config, enabled: entry.enabled && (entry.source !== 'project' || trusted),
+        };
       }
       if (Object.keys(allServersMap).length) {
         const next = await connectMcpCapabilities(allServersMap, { workspace: this.workspace, tolerant: true, signal });
@@ -524,7 +536,9 @@ export class ResourceCoordinator {
           return {
             ...stItem,
             source: meta?.source ?? 'global',
-            enabled: meta?.enabled ?? true,
+            enabled: allServersMap[stItem.name]!.enabled !== false,
+            ...(meta?.source === 'project' && (!trusted || meta.requiresWorkspaceTrust)
+              ? { error: WORKSPACE_TRUST_REQUIRED } : {}),
           };
         });
       } else {
@@ -617,13 +631,15 @@ export class ResourceCoordinator {
   }
 
   buildResourceStatus(): ResourceStatusSummary {
-    return buildResourceStatusView({
+    const status = buildResourceStatusView({
       discoveredEnv: this.discoveredEnv,
       explicitConfigPath: this.explicitConfigPath,
       pluginDescriptors: this.pluginRegistry.listDescriptors(),
       mcpStatuses: this.mcpStatuses,
       currentSkills: this.currentSkills,
     });
+    status.warnings = [...status.warnings, ...this.envWarnings];
+    return status;
   }
 
   async getModelSettings() {
@@ -850,9 +866,10 @@ export class ResourceCoordinator {
   reloadResources = this.serialize((options?: { fromSettings?: boolean }) => this.reloadActiveResources(options));
 
   private async reloadActiveResources(options?: { fromSettings?: boolean }): Promise<ResourceStatusSummary> {
-    await loadDotEnvFile(resolve(this.workspace, '.env'));
+    this.envWarnings = await loadTrustedDotEnvFiles({
+      workspace: this.workspace, ...(!this.explicitConfigPath ? { globalDir: getGlobalClawDir() } : {}),
+    });
     if (!this.explicitConfigPath) {
-      await loadDotEnvFile(join(getGlobalClawDir(), '.env'));
       this.discoveredEnv = await loadClawEnvironment({
         workspace: this.workspace,
         requestedProfileId: options?.fromSettings ? undefined : this.discoveredEnv?.activeProfile?.id,

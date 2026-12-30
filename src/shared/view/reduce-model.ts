@@ -237,13 +237,20 @@ export function handleModelCompleteModelError(ctx: ReduceContext): void {
 
 export function handleModelRetry(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-const info = phrase('evt.retry', {
+  const info = phrase('evt.retry', {
     label: classifyError(d),
     attempt: str(d.attempt),
     max: str(d.maxRetries),
     wait: d.delayMs ? phrase('evt.retryWait', { sec: Math.round(Number(d.delayMs) / 1000) }) : '',
   });
   if (m) {
+    m.liveThink = undefined;
+    m.liveText = undefined;
+    m.liveDraft = undefined;
+    m.liveTool = undefined;
+    const reqId = typeof d.requestId === 'string' && d.requestId ? d.requestId : undefined;
+    const abandonedThink = findCallItem('think', reqId);
+    if (abandonedThink?.status === 'running') removeItem(abandonedThink);
     m.queuePosition = undefined;
     m.retries++;
     m.status = 'retry';

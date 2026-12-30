@@ -11,7 +11,7 @@ import {
   type DiscoveredEnvironment,
 } from '../config/index.js';
 import type { ClawPlugin, CliRuntimeBridge, CliTuiHost } from '../host/index.js';
-import { loadDotEnvFile } from './prompt.js';
+import { loadTrustedDotEnvFiles } from './prompt.js';
 import { ResourceCoordinator } from './resource-coordinator.js';
 import { RuntimeBridgeController } from './runtime-bridge.js';
 import { createRunSession } from './session-factory.js';
@@ -19,7 +19,7 @@ import { SessionManager } from './session-manager.js';
 import { createSessionObserver } from './session-observer.js';
 import type { BackendTurn, LiveSession, PreparedRun } from './session-types.js';
 
-export { DEFAULT_PRIME_PROMPT, buildModelHints, loadDotEnvFile } from './prompt.js';
+export { DEFAULT_PRIME_PROMPT, buildModelHints, loadDotEnvFile, loadTrustedDotEnvFiles } from './prompt.js';
 export { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory } from './trace.js';
 export type { BackendTurn, PreparedRun } from './session-types.js';
 
@@ -53,15 +53,15 @@ export interface Backend {
 
 async function loadResources(workspace: string, options: BackendOptions, sessionManager: SessionManager) {
   await migrateLegacyWorkspaceState(workspace).catch(() => {});
-  await loadDotEnvFile(join(workspace, '.env'));
-  await loadDotEnvFile(resolve('.env'));
+  const envWarnings = await loadTrustedDotEnvFiles({
+    workspace, ...(!options.configPath ? { globalDir: getGlobalClawDir() } : {}),
+  });
 
   let config: ClawConfig;
   let discoveredEnv: DiscoveredEnvironment | undefined;
   if (options.configPath) {
     config = await loadConfig(options.configPath);
   } else {
-    await loadDotEnvFile(join(getGlobalClawDir(), '.env'));
     discoveredEnv = await loadClawEnvironment({ workspace, requestedProfileId: options.model });
     const { activeProfile, globalDir, projectDir, settings } = discoveredEnv;
     if (!activeProfile) {
@@ -81,7 +81,7 @@ async function loadResources(workspace: string, options: BackendOptions, session
   return new ResourceCoordinator({
     workspace, explicitConfigPath: options.configPath, discoveredEnv, config, maxTokens: options.maxTokens,
     snapshotMode: options.snapshot, pluginPaths: options.pluginPaths ?? [], inlinePlugins: options.plugins ?? [],
-    sessionManager,
+    sessionManager, envWarnings,
   });
 }
 
@@ -89,6 +89,12 @@ async function loadResources(workspace: string, options: BackendOptions, session
 export async function openBackend(options: BackendOptions): Promise<Backend> {
   if (options.configPath !== undefined && !options.configPath.trim()) {
     throw new Error('configPath must not be empty');
+  }
+  if (options.model !== undefined && !options.model.trim()) {
+    throw new Error('--model must name a model profile ID');
+  }
+  if (options.configPath !== undefined && options.model !== undefined) {
+    throw new Error('--config and --model cannot be used together: use defaultModel in the config file, or select a directory model profile with --model');
   }
   if (options.maxTokens !== undefined && (!Number.isSafeInteger(options.maxTokens) || options.maxTokens < 0)) {
     throw new Error('maxTokens must be a nonnegative integer (0 = unlimited)');
@@ -153,7 +159,7 @@ export async function openBackend(options: BackendOptions): Promise<Backend> {
       if (problems.length) {
         throw new Error(
           `Model configuration check failed:\n  - ${problems.join('\n  - ')}\n`
-          + 'Set the required API key(s) in your environment or .env, or edit your model profile JSON.',
+          + 'Set the required API key(s) in the parent environment or user-global .env, approve the workspace with clawminions trust --allow before using its .env, or edit your model profile JSON.',
         );
       }
     }

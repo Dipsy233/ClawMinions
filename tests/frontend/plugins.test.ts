@@ -24,6 +24,7 @@ import {
   resolvePluginDirectoryEntry,
   resolveSkin,
   savePluginConfigLayer,
+  setWorkspaceTrust,
   validatePluginConfigValues,
   type ClawConfig,
   type ClawPlugin,
@@ -975,6 +976,9 @@ test('bridge plugin lifecycle: onState wiring, config update + live hook, scaffo
   let tagAfter = '';
   let scaffoldedId = '';
   let cardTitleAfter = '';
+  // Project scaffolds now require explicit local approval; authorize only this temporary workspace.
+  const approval = await setWorkspaceTrust(ws, true);
+  t.after(() => rm(approval.trustFile, { force: true }));
 
   const exitCode = await main(['--workspace', ws], {
     isTTY: true,

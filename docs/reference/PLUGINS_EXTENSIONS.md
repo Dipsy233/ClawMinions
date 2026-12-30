@@ -22,7 +22,7 @@
 
 ## 2. 插件加载、清单元数据与生命周期
 
-- **加载顺序**：双层目录扫描 `~/.clawminions/plugins/` 与 `<workspace>/.clawminions/plugins/`（同 `id` 项目覆盖全局；忽略 `*.d.ts` 与 `*.test.*`）→ `--config` 的 `plugins` 数组 → `--plugin <path>` → `mainOptions.plugins`。
+- **加载顺序**：双层目录扫描 `~/.clawminions/plugins/` 与 `<workspace>/.clawminions/plugins/`（工作区已显式授权时，同 `id` 项目覆盖全局；忽略 `*.d.ts` 与 `*.test.*`）→ `--config` 的 `plugins` 数组 → `--plugin <path>` → `mainOptions.plugins`。未授权项目插件保留发现记录但不导入，不遮蔽同名全局插件。
 - **目录插件入口与清单元数据**：入口按 `package.json` 的 `clawminions.plugin` → `package.json` 的 `main` → `index.{mjs,js,cjs,ts}` → `plugin.{mjs,js,cjs,ts}` 查找；同时从 `package.json`（优先 `clawminions` 块）或插件导出对象解析 `id`、`name`、`version`、`description`、`author`、`homepage`、`tags` 与声明式 `configSchema`。
 - **导出形式（向后兼容）**：`export default setup`、`export default { name, setup, ...manifest }` 或命名导出 `plugin` / `setup`。同名能力与命令后加载覆盖先加载。
 - **归属追踪与事务回滚**：`PluginRegistry` 为每项能力、命令、快照模式、钩子与 UI 贡献记录 `pluginId` 归属并输出 `PluginDescriptor`（含 `status`/`loadTimeMs`/`diagnostics`）。`setup()` 执行失败时自动**事务回滚**该插件已注册的所有槽位并记录结构化诊断，绝不污染其他插件。
@@ -30,6 +30,14 @@
 - **快照模式**：启动时只校验模式；每次创建会话时按该会话持有的注册表解析并初始化快照适配器。重载后若指定的自定义模式已不再注册，新会话报错，不会改用 `git-shadow`。
 - **热重载与双层开关**：`/reload` 或 `/plugins <id>` 重载后的插件与 MCP 工具供新会话使用；已有会话的 `onEvent`、`onState` 和插件工具继续使用创建时的同一份注册表。最后一个引用旧实例的会话被移除或进程退出时，宿主才关闭旧 MCP 连接、调用旧插件注册表的 `dispose()`（按注册逆序执行清理函数）。启用插件时同步清理 global 与 project `settings.json` 的禁用项。会话回收规则见 [CLI_CONFIG.md](CLI_CONFIG.md)。
 - **资源变更与关闭**：同一后端内，重载、开关、配置写入与插件命令按提交顺序串行执行；关闭资源协调器时拒绝新变更，取消在途 MCP 建连，等待已排队的操作和资源清理完成。
+
+### 项目扩展的显式信任
+
+- **默认拒绝执行**：自动发现的项目插件及项目 MCP（stdio 与 HTTP 均包括）在工作区获本机用户授权前不执行、不建连；启动与每次资源重载在执行边界复查。资源列表保留禁用状态和信任命令诊断；普通插件/MCP 开关、创建脚手架、项目配置中的 `trusted` 字段均不能授权。`globalDir` 是宿主主动选定的全局来源，即使其实际路径位于当前工作区内也维持全局行为；项目目录扫描仍受信任门禁。
+- **授权方式**：`clawminions trust` 只读状态；审核代码与 MCP 配置后使用 `clawminions trust --allow [--workspace PATH]`；`--revoke` 撤销。命令不启动会话、不加载项目 `.env` 或扩展、不要求模型配置。详细参数见 [CLI_CONFIG.md](CLI_CONFIG.md)。授权后重启后端或执行资源重载才加载扩展；撤销后也须重载/重启以停止后续加载。**已有会话仍持有原插件注册表与 MCP 连接**，需要关闭会话或重启后端才能回收。
+- **本机存储与身份**：批准记录位于固定 `~/.clawminions/workspace-trust/<sha256(realpath(workspace))>.json`，与项目配置、Git 内容及 `CLAWMINIONS_DIR` 无关；默认 home 在模块初始化时捕获。不存在、损坏、不匹配的记录均视为未授权；存储目录的实际路径位于工作区内时拒绝使用（如直接把 HOME 作为工作区），应选择实际项目目录，不放宽存储约束；这不影响宿主全局来源的加载。工作区别名共享授权，移动/重新克隆到其他实际路径需重新授权。记录授权整个路径下的未来项目扩展变更，**不是内容签名或代码沙箱**；已授权代码拥有宿主进程权限，须信任该路径的后续写入者。
+- **宿主 API**：SDK 导出 `getWorkspaceTrustDir`、`readWorkspaceTrust`、`setWorkspaceTrust` 与 `WorkspaceTrustOptions` / `WorkspaceTrustState`。宿主可显式指定项目外的 `trustDir`（如测试隔离），该选项不从项目配置或 `.env` 读取；不要将授权接口暴露给不可信项目代码或模型工具。生产初始化与重载统一经过 `loadTrustedDotEnvFiles`：`workspace/.env` 与 `cwd/.env` 各需其实际目录自身授权，实际文件按 realpath 去重；宿主主动选定的 `globalDir/.env` 是全局来源，即使与前两者是同一实际文件也优先按全局来源加载，但这只授权该 dotenv 文件、不升级整个工作区。未批准项目文件完全不读入宿主环境（而非仅拦截部分变量名），资源状态提供跳过警告。父进程环境和宿主主动选定的全局 `.env` 保持主动信任；显式 `--config` 不豁免本地 `.env` 信任，也不新增全局 `.env` 扫描。保留键过滤只是附加约束，完整规则见 [CLI_CONFIG.md](CLI_CONFIG.md)。公开 `loadDotEnvFile` 仍为调用方主动使用的低层 API，不能用于自动加载未可信项目文件；撤销授权不清除已进入 `process.env` 的值，须重启。
+- **范围**：显式 `--config`、`--plugin` 与 SDK 主动提供的插件/MCP 配置仍代表调用方授权，不受自动发现门禁影响；调用方需自行审核。Skill 文本发现、模型配置、普通插件配置数据并不因此成为隔离沙箱，此机制仅防止未批准项目扩展在启动/重载时自动执行。
 
 ---
 
@@ -93,13 +101,13 @@ export default {
 };
 ```
 
-测试参考 [`tests/runtime/mcp-and-skills-fixes.test.ts`](../../tests/runtime/mcp-and-skills-fixes.test.ts)（MCP 传输、手动技能、脚手架与重载关闭互斥）、[`tests/frontend/plugins.test.ts`](../../tests/frontend/plugins.test.ts)（注册事务、配置与脚手架、`setRunner` 显式睡眠与等待、监听器异常隔离、热重载）、[`tests/frontend/model-fetch.test.ts`](../../tests/frontend/model-fetch.test.ts)（传输链、SSE 与 CLI 禁用还原）与 [`desktop/bridge/plugins-bridge.test.mjs`](../../desktop/bridge/plugins-bridge.test.mjs)（扩展中心、LAN 脱敏与权限、桌面桥接与真实 SDK 端到端）。
+信任边界回归见 [`tests/config/workspace-trust.test.ts`](../../tests/config/workspace-trust.test.ts) 与 [`tests/cli/workspace-trust.test.ts`](../../tests/cli/workspace-trust.test.ts)（默认拒绝、realpath、项目内存储拒绝、全局同名保留、`.env` 来源批准/宿主主动全局来源/HOME 工作区/软链接去重/未知启动键、CLI 只读与执行/重载阻断）。其余测试参考 [`tests/runtime/mcp-and-skills-fixes.test.ts`](../../tests/runtime/mcp-and-skills-fixes.test.ts)（MCP 传输、手动技能、脚手架与重载关闭互斥）、[`tests/frontend/plugins.test.ts`](../../tests/frontend/plugins.test.ts)（注册事务、配置与脚手架、`setRunner` 显式睡眠与等待、监听器异常隔离、热重载）、[`tests/frontend/model-fetch.test.ts`](../../tests/frontend/model-fetch.test.ts)（传输链、SSE 与 CLI 禁用还原）与 [`desktop/bridge/plugins-bridge.test.mjs`](../../desktop/bridge/plugins-bridge.test.mjs)（扩展中心、LAN 脱敏与权限、桌面桥接与真实 SDK 端到端）。
 
 ---
 
 ## 6. MCP 与 `SKILL.md` 发现规则
 
-- **MCP**：扫描 `<dir>/mcp.json` 与 `<dir>/mcp/*.json(c)`（支持 `{ mcpServers }` 或单服务对象，支持 `${ENV}` 插值；`tolerant` 模式汇总离线错误不阻断启动）。默认按服务名归入 `bundle` 且 `deferred: true`。
+- **MCP**：扫描 `<dir>/mcp.json` 与 `<dir>/mcp/*.json(c)`（支持 `{ mcpServers }` 或单服务对象，支持 `${ENV}` 插值；`tolerant` 模式汇总离线错误不阻断启动）。项目服务须先获得上述工作区授权，未授权同名项目服务不遮蔽全局服务；获准后同名项目服务覆盖全局。默认按服务名归入 `bundle` 且 `deferred: true`。
 - **MCP 工具名冲突**：`mcp__<服务名>__<工具名>` 中，工具名除 ASCII 字母、数字、`_` 和 `-` 外的字符均替换为 `_`。同一服务所有分页统一查重（如 `a.b` 与 `a_b`）；不同服务因 `__` 分隔歧义重名时，按配置顺序保留先注册的服务。`tolerant` 模式关闭冲突服务并报告错误，不发布其任何工具；严格模式关闭全部连接并抛错。
 - **MCP 传输**：stdio 接收 NDJSON 或 `Content-Length` 字节分帧，关闭时回收进程树。Streamable HTTP 支持 JSON 及多行 SSE 事件；匹配请求 ID 的响应一到即停止读流，不等待连接断开。stdio 单帧、HTTP JSON 响应与 SSE 单事件数据上限均为 16 MiB。初始化、通知与工具发现可随建连取消。
 - **HTTP MCP 会话释放**：关闭时中止未完成的 HTTP 请求。仅当服务端返回过 `Mcp-Session-Id` 时，关闭连接才向原端点发送一次携带会话 ID 和配置请求头的 `DELETE`。超时取 `timeoutMs` 与 1 秒的较小值；服务端不支持（405）、超时或网络错误均不阻断清理。

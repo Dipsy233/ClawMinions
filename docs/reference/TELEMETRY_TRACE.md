@@ -14,7 +14,7 @@
 | `run.log` | 带时间戳的人类可读事件日志 |
 | `meta.json` | 极小热元信息（~500B：`runId`/`goal`/`status`/`createdAt`/`updatedAt`/`totalTokens`/`minionCount`/`lastPreview?`），同目录续跑保留原 `createdAt`，原子写入，供 `runs-index.json` 毫秒级列表展示 |
 | `state.json` | 紧凑单行 JSON 临时文件原子替换，供 `resume`/`hydrate` 恢复。`persistStateAsync` 先序列化状态和元信息并排队，再立即通知内存观察者；收到通知不代表已落盘。后端按监听器隔离插件和 UI 的事件与状态，回放和查询也返回独立副本，不与索引或会话缓存共享可变数据 |
-| `summary.json` | `finish()` 写入当前运行累计 `LedgerSummary`（续跑时以 `seedSummary` 合并历史计数；独立统计 `peakActiveMinions` 与 `peakInflightRequests` 并保留 `maxConcurrent` 兼容） |
+| `summary.json` | `finish()` 写入当前运行累计 `LedgerSummary`，含 `eventCount` 持久事件检查点；冷恢复先与完整事件流对账，再以 `seedSummary` 合并后续计数（独立统计 `peakActiveMinions` 与 `peakInflightRequests` 并保留 `maxConcurrent` 兼容） |
 | `.clawminions/runs-index.json` | 工作区轻量会话索引（按 `updatedAt` 倒序，原子写入，支持分页与关键词过滤；缺失/损坏时从 `meta.json` 或旧 `state.json` 自动重建） |
 | `.clawminions/latest.json` | `{ runId, directory }`，原子写入，指向最近一次 CLI 运行（含续跑聚焦的运行） |
 | `*.clawrun.json`（可选导入导出） | 由 `src/config/run-archive.ts`（`exportRunArchive` / `importRunArchive`，schema `clawminions.run-archive` v1，上限 50 MiB）打包 `meta`/`state`/`summary?`/`events` 用于跨机迁徙与备份；导入校验安全 `runId` 防路径穿越，独占创建 `.clawminions/runs/<runId>/`（同名冲突自动改用 `-import-<随机后缀>`，不会覆盖已有运行）并刷新 `runs-index.json` |
@@ -22,6 +22,10 @@
 恢复会话时只读扫描有效持久事件，以完整序列确定游标，仅在内存中保留末尾 4000 条。首次追加前若旧文件末尾缺少换行符，只检查最后一个 LF 后的字节：完整 JSON 补 LF，残缺 JSON 仅截去该尾段。不改动已换行的历史记录；较早的坏行恢复时跳过，`trace` 仍会报错。
 
 `state.json`、`meta.json`、`summary.json` 分别通过同目录唯一临时文件写入并原子替换。Windows 短暂占用时有限重试替换；失败则保留该文件旧版本并尝试清理临时文件，不降级为原位覆盖。三者不构成跨文件事务。
+
+冷恢复调用 `recoverLedgerSummary(directory, runId, prices?)`，只读流式扫描完整 `events.jsonl`，不受 UI 的 4000 条缓冲上限影响：有 `eventCount` 的摘要保留历史账本及计价，仅合并检查点之后的有效持久事件；旧版无检查点、缺失或损坏的摘要从全部有效事件重建，绝不把旧摘要或同目录 `state.usage` 再叠加一次。`eventCount` 是有效且非临时事件的条数，不是事件 `seq`；坏 JSON 行、残缺尾段及 `ephemeral` 事件不计入。已有日志只读恢复不改写，尾段修复仍只在真正追加时执行。
+
+外部带入的 `priorUsage` 与本目录事件用量保持分离；writer 的首条持久事件附加可选顶层 `ledgerPriorUsage`（原始带入量，而非滚动累计量），使摘要从未发布或丢失时也能恢复 `cumulativeUsage = priorUsage + usage`。旧日志既无此字段又无可用摘要时，无法推断外部带入量；只有摘要和有效事件均不存在时，未完成任务才沿用 `state.usage` 的旧版带入回退。检查点缺失时历史费用按当前配置重算，精确活跃墙钟和未持久化的并发峰值不能完整重建（可用旧摘要中的峰值保留）。事件尚未写入磁盘的进程崩溃不在可恢复范围内。
 
 > [!WARNING]
 > 运行产物包含目标原文、历史消息与工具输出，不是脱敏或防篡改审计日志。
@@ -49,5 +53,5 @@
 ## 3. `LedgerSummary` 与轨迹诊断（`trace`）
 
 - **`FileTelemetry` 计数规则**：构造 `new FileTelemetry(dir, prices?, observer?, { runId?, priorUsage?, seedSummary?, onPersistState?, syncEvents? })`（支持 `setPrices` 热更新）。`completed` 以本轮生命周期为准，仅 `runtime.complete` 置真；重新开始、恢复、提问、停止和持久化失败均置假，`trace` 使用同一状态规则。`usage` 仅累加带 `usage` 的 `model.complete`/`model.error`；同目录续跑传入 `seedSummary` 合并历史计数；跨进程传入 `priorUsage` 时额外输出 `cumulativeUsage`（后续恢复沿用原始 `priorUsage`，不重复计入；元数据、索引与归档按累计量展示）；`lastRequestUsage` 记录最近一次非错误且 `inputTokens > 0` 请求用于对比即时/累计缓存命中率。仅在涉及模型均设置 `inputCostPerMillion` 与 `outputCostPerMillion` 时计算 `estimatedCost`（否则为 `null`）；设置 `cachedInputCostPerMillion` 时计算 `savedCacheCost`。
-- **与 `Runtime` 预算差异**：`Runtime` 预算优先扣减 `model.complete`/`model.error` 中的 `usage`，仅当单次 wake 无模型事件时回退 `RunnerResult.usage`。自定义 Runner 若不发 `model.*` 事件，则 `FileTelemetry` Token 记为 `0`。
+- **与 `Runtime` 预算差异**：`Runtime` 预算优先扣减 `model.complete`/`model.error` 中的 `usage`，仅当单次 wake 无模型事件时回退 `RunnerResult.usage`。已完成阶段的追问重置本阶段预算；未完成任务恢复保留原预算。冷恢复只修复累计展示账本，不以重建结果覆盖这两种预算语义。自定义 Runner 若不发 `model.*` 事件，则 `FileTelemetry` Token 记为 `0`。
 - **`clawminions trace [runDir|latest] [--html report.html]`**：零依赖流式解析 `events.jsonl`（结合同目录 `summary.json` 计价），输出并发泳道、`speedup`（`modelMs / wallMs`）、Top 5 瓶颈步、KV 缓存骤降告警（上次 ≥1000 且本次 <80%），以及多成员 `team` 指标（`rootTokenSharePct`、`workspaceCallsBeforeFirstSpawn`、`readsBeforeFirstSpawn`、`sharedReadTargets`、`peerMessages`、`waitsSettled`）。

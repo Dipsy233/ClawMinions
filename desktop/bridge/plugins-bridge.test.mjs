@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { build } from '../tests/helpers/bundle.mjs';
 import React from 'react';
@@ -567,80 +568,87 @@ test('Real dist SDK end-to-end plugin scaffold, config update, command execution
   t.after(() => rm(scratch, { recursive: true, force: true }));
 
   const realCliEntry = resolve('dist/index.js');
-  const child = spawn(
-    process.execPath,
-    [resolve('desktop/bridge/server.mjs'), '--workspace', projectWs, '--cli-entry', realCliEntry],
-    {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, CLAWMINIONS_DIR: join(fakeHome, '.clawminions') },
-    },
-  );
-  t.after(() => child.kill());
+  const { setWorkspaceTrust } = await import(pathToFileURL(realCliEntry).href);
+  const trustOptions = { trustDir: join(fakeHome, '.clawminions', 'workspace-trust') };
+  await setWorkspaceTrust(projectWs, true, trustOptions);
+  try {
+    const child = spawn(
+      process.execPath,
+      [resolve('desktop/bridge/server.mjs'), '--workspace', projectWs, '--cli-entry', realCliEntry],
+      {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, CLAWMINIONS_DIR: join(fakeHome, '.clawminions') },
+      },
+    );
+    t.after(() => child.kill());
 
-  const lines = createInterface({ input: child.stdout });
-  t.after(() => lines.close());
-  const iterator = lines[Symbol.asyncIterator]();
+    const lines = createInterface({ input: child.stdout });
+    t.after(() => lines.close());
+    const iterator = lines[Symbol.asyncIterator]();
 
-  async function waitFor(predicate) {
-    for (;;) {
-      const { done, value } = await iterator.next();
-      assert.equal(done, false);
-      const frame = JSON.parse(value);
-      if (predicate(frame)) return frame;
+    async function waitFor(predicate) {
+      for (;;) {
+        const { done, value } = await iterator.next();
+        assert.equal(done, false);
+        const frame = JSON.parse(value);
+        if (predicate(frame)) return frame;
+      }
     }
+
+    await waitFor((f) => f.type === 'ready');
+
+    let seq = 0;
+    async function rpc(method, params = {}) {
+      const id = `e2e_${++seq}`;
+      child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
+      const frame = await waitFor((f) => f.type === 'response' && f.id === id);
+      assert.equal(frame.ok, true, JSON.stringify(frame));
+      return frame.result;
+    }
+
+    // Scaffold a real personalize plugin into the explicitly approved project workspace.
+    const scaffold = await rpc('createPluginScaffold', {
+      id: 'e2e-custom',
+      name: 'E2E Custom',
+      description: 'End-to-end test plugin',
+      scope: 'project',
+      template: 'personalize',
+    });
+    assert.equal(scaffold.created.id, 'e2e-custom');
+    const pl = scaffold.resources.plugins.find((p) => p.id === 'e2e-custom');
+    assert.ok(pl, 'scaffolded plugin should appear in resources');
+    assert.equal(pl.enabled, true);
+    assert.equal(pl.loaded, true);
+    assert.equal(pl.hasConfigSchema, true);
+    assert.ok((pl.uiContributions?.length ?? 0) > 0, 'personalize template should register UI contributions');
+
+    // Read config schema & update project config
+    const cfg = await rpc('getPluginConfig', { pluginId: 'e2e-custom' });
+    assert.equal(cfg.pluginId, 'e2e-custom');
+    assert.ok(Array.isArray(cfg.schema?.fields) && cfg.schema.fields.length > 0);
+    const firstStringField = cfg.schema.fields.find((f) => f.type === 'string');
+    assert.ok(firstStringField);
+    const updated = await rpc('updatePluginConfig', {
+      pluginId: 'e2e-custom',
+      scope: 'project',
+      values: { [firstStringField.key]: 'custom-value' },
+    });
+    assert.equal(updated.config.project[firstStringField.key], 'custom-value');
+    assert.equal(updated.config.effective[firstStringField.key], 'custom-value');
+
+    // Execute plugin's command if present
+    if (pl.commands && pl.commands.length > 0) {
+      const cmdRes = await rpc('runPluginCommand', { name: pl.commands[0].name, args: '' });
+      assert.equal(typeof cmdRes.output, 'string');
+      assert.ok(Array.isArray(cmdRes.notifications));
+    }
+
+    // Toggle disable & re-enable
+    const disabled = await rpc('toggleResource', { kind: 'plugin', id: 'e2e-custom', enabled: false });
+    assert.equal(disabled.enabled, false);
+    const reenabled = await rpc('toggleResource', { kind: 'plugin', id: 'e2e-custom', enabled: true });
+    assert.equal(reenabled.enabled, true);
+  } finally {
+    await setWorkspaceTrust(projectWs, false, trustOptions);
   }
-
-  await waitFor((f) => f.type === 'ready');
-
-  let seq = 0;
-  async function rpc(method, params = {}) {
-    const id = `e2e_${++seq}`;
-    child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
-    const frame = await waitFor((f) => f.type === 'response' && f.id === id);
-    assert.equal(frame.ok, true, JSON.stringify(frame));
-    return frame.result;
-  }
-
-  // Scaffold a real personalize plugin into project workspace
-  const scaffold = await rpc('createPluginScaffold', {
-    id: 'e2e-custom',
-    name: 'E2E Custom',
-    description: 'End-to-end test plugin',
-    scope: 'project',
-    template: 'personalize',
-  });
-  assert.equal(scaffold.created.id, 'e2e-custom');
-  const pl = scaffold.resources.plugins.find((p) => p.id === 'e2e-custom');
-  assert.ok(pl, 'scaffolded plugin should appear in resources');
-  assert.equal(pl.enabled, true);
-  assert.equal(pl.loaded, true);
-  assert.equal(pl.hasConfigSchema, true);
-  assert.ok((pl.uiContributions?.length ?? 0) > 0, 'personalize template should register UI contributions');
-
-  // Read config schema & update project config
-  const cfg = await rpc('getPluginConfig', { pluginId: 'e2e-custom' });
-  assert.equal(cfg.pluginId, 'e2e-custom');
-  assert.ok(Array.isArray(cfg.schema?.fields) && cfg.schema.fields.length > 0);
-  const firstStringField = cfg.schema.fields.find((f) => f.type === 'string');
-  assert.ok(firstStringField);
-  const updated = await rpc('updatePluginConfig', {
-    pluginId: 'e2e-custom',
-    scope: 'project',
-    values: { [firstStringField.key]: 'custom-value' },
-  });
-  assert.equal(updated.config.project[firstStringField.key], 'custom-value');
-  assert.equal(updated.config.effective[firstStringField.key], 'custom-value');
-
-  // Execute plugin's command if present
-  if (pl.commands && pl.commands.length > 0) {
-    const cmdRes = await rpc('runPluginCommand', { name: pl.commands[0].name, args: '' });
-    assert.equal(typeof cmdRes.output, 'string');
-    assert.ok(Array.isArray(cmdRes.notifications));
-  }
-
-  // Toggle disable & re-enable
-  const disabled = await rpc('toggleResource', { kind: 'plugin', id: 'e2e-custom', enabled: false });
-  assert.equal(disabled.enabled, false);
-  const reenabled = await rpc('toggleResource', { kind: 'plugin', id: 'e2e-custom', enabled: true });
-  assert.equal(reenabled.enabled, true);
 });

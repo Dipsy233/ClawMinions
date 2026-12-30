@@ -19,6 +19,9 @@ export function ArtifactsPanel({ view, initialPath, readFile, readDiff, listFile
   const [viewMode, setViewMode] = useState<'diff' | 'full'>('diff');
   const [wrapLines, setWrapLines] = useState(true);
   const [gitStats, setGitStats] = useState<Record<string, { op: string; additions?: number; deletions?: number }>>({});
+  const [listLoading, setListLoading] = useState(Boolean(listFiles));
+  const [listError, setListError] = useState('');
+  const [listRetry, setListRetry] = useState(0);
   const [selectedPath, setSelectedPath] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -27,19 +30,30 @@ export function ArtifactsPanel({ view, initialPath, readFile, readDiff, listFile
   useEffect(() => () => { ++reqId.current; }, []);
 
   useEffect(() => {
-    if (!listFiles) return;
+    if (!listFiles) {
+      setListLoading(false);
+      setListError('');
+      return;
+    }
     let alive = true;
+    setListLoading(true);
+    setListError('');
     void listFiles().then(rows => {
-      if (!alive || !Array.isArray(rows)) return;
+      if (!alive) return;
+      if (!Array.isArray(rows)) throw new Error('文件列表响应无效');
       const map: Record<string, { op: string; additions?: number; deletions?: number }> = {};
       for (const r of rows) {
         const p = r.path.replace(/\\/g, '/');
         map[p] = { op: r.op || r.status || 'M', additions: r.additions, deletions: r.deletions };
       }
       setGitStats(map);
-    }).catch(() => {});
+    }).catch(reason => {
+      if (alive) setListError((reason instanceof Error ? reason.message : String(reason)) || '未知错误');
+    }).finally(() => {
+      if (alive) setListLoading(false);
+    });
     return () => { alive = false; };
-  }, [listFiles, view.seq]);
+  }, [listFiles, view.seq, listRetry]);
 
   function closePreview() {
     ++reqId.current;
@@ -117,13 +131,23 @@ export function ArtifactsPanel({ view, initialPath, readFile, readDiff, listFile
       <div className="page-scroll artifacts-body">
         {!selectedPath ? (
           <>
-            {files.length === 0 ? (
+            {listLoading && <p className="sync-banner" role="status">正在加载文件列表…</p>}
+            {listError && (
+              <div className="alert-banner" role="alert">
+                <p>加载文件列表失败：{listError}</p>
+                <p>当前列表可能不完整，已保留已知文件。</p>
+                <button type="button" className="btn-ghost" onClick={() => setListRetry(value => value + 1)}>
+                  重试加载文件列表
+                </button>
+              </div>
+            )}
+            {files.length === 0 ? (!listLoading && !listError && (
               <div className="empty-card">
                 <Icon name="folder" className="empty-ico" />
                 <strong>暂无变更文件</strong>
                 <p>协作成员写入或修改工作区文件后会在此实时列出并支持 Diff 查看。</p>
               </div>
-            ) : (
+            )) : (
               <div className="list-group">
                 {files.map(file => {
                   const slash = file.lastIndexOf('/');

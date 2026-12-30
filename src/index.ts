@@ -160,6 +160,7 @@ export {
   exportRunArchive,
   getGlobalClawDir,
   getProjectClawDir,
+  getWorkspaceTrustDir,
   importRunArchive,
   listRecentRuns,
   loadAgentsInstructions,
@@ -175,6 +176,7 @@ export {
   parseModelProfileObject,
   pruneOldRuns,
   readModelProfileRaw,
+  readWorkspaceTrust,
   rebuildRunsIndex,
   removeRunIndexEntry,
   RUN_ARCHIVE_SCHEMA,
@@ -183,6 +185,7 @@ export {
   saveLimitsPatch,
   saveModelProfileFile,
   saveSettingsPatch,
+  setWorkspaceTrust,
   upsertRunIndexEntry,
   workspaceLatestFile,
   workspaceRunsDir,
@@ -206,6 +209,8 @@ export {
   type ModelProfile,
   type RecentRunSummary,
   type SaveModelProfileOptions,
+  type WorkspaceTrustOptions,
+  type WorkspaceTrustState,
 } from './config/index.js';
 export {
   analyzeRun,

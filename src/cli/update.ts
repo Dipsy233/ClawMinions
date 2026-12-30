@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, realpathSync } from 'node:fs';
 import { chmod, copyFile, mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -22,6 +23,8 @@ export interface CliUpdateOptions {
   currentVersion?: string;
   apiUrl?: string;
   installDir?: string;
+  /** Defaults to detecting a standard npm installation from the real CLI entry path. */
+  channel?: 'npm' | 'archive';
   fetchImpl?: typeof fetch;
   platform?: NodeJS.Platform;
   arch?: string;
@@ -76,6 +79,27 @@ export function resolveCliInstallDir(explicitDir?: string): string {
   }
 
   return globalBin;
+}
+
+export function resolveCliUpdateChannel(scriptPath = process.argv[1] ?? ''): 'npm' | 'archive' {
+  if (!scriptPath) return 'archive';
+  let entryPath = resolve(scriptPath);
+  try { entryPath = realpathSync(entryPath); } catch { /* The path may no longer exist. */ }
+  const normalized = entryPath.replace(/\\/g, '/');
+  return /(?:^|\/)node_modules\/clawminions\/dist\/(?:bundle\/clawminions\.mjs|cli\/index\.js)$/i.test(normalized)
+    ? 'npm' : 'archive';
+}
+
+/** Read exactly one checksum for this asset from the release's published sha256sum manifest. */
+export function parseReleaseChecksum(manifest: string, assetName: string): string {
+  const matches = manifest.split(/\r?\n/).flatMap(line => {
+    const match = /^([a-fA-F0-9]{64}) [ *](.+)$/.exec(line);
+    return match && (match[2] === assetName || match[2] === `./${assetName}`) ? [match[1]!.toLowerCase()] : [];
+  });
+  if (matches.length !== 1) {
+    throw new Error(`SHA256SUMS.txt must contain exactly one valid SHA-256 checksum for ${assetName}`);
+  }
+  return matches[0]!;
 }
 
 function escapePowerShellLiteral(value: string): string {
@@ -168,7 +192,7 @@ async function downloadAsset(
   destPath: string,
   fetchFn: typeof fetch,
   currentVersion: string,
-): Promise<number> {
+): Promise<Buffer> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 180_000);
   try {
@@ -189,7 +213,7 @@ async function downloadAsset(
       throw new Error(`Downloaded asset "${asset.name}" is empty`);
     }
     await writeFile(destPath, buf);
-    return buf.length;
+    return buf;
   } finally {
     clearTimeout(timer);
   }
@@ -209,6 +233,15 @@ export async function runCliUpdate(options: CliUpdateOptions = {}): Promise<numb
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
+  const channel = options.channel ?? resolveCliUpdateChannel();
+
+  if (channel === 'npm') {
+    out.write(`ClawMinions v${currentVersion} — 当前使用 npm 安装渠道；不会覆盖为免安装归档。\n`);
+    out.write('检查 npm 版本: npm view clawminions version\n');
+    out.write('全局安装请运行: npm install -g clawminions@latest\n');
+    out.write('项目本地安装请省略 -g；npx 用户可运行 npx clawminions@latest。\n');
+    return 0;
+  }
 
   out.write(`ClawMinions v${currentVersion} — 正在检查更新…\n`);
 
@@ -261,6 +294,13 @@ export async function runCliUpdate(options: CliUpdateOptions = {}): Promise<numb
     const { targetTag } = mapPlatformTag(platform, arch);
     errOut.write(`! 未在 v${latestVersion} 的 Release 资产中找到适用于 ${targetTag} 的 CLI 安装包。\n`);
     errOut.write(`  请前往发布页手动下载: ${check.releaseUrl}\n`);
+    errOut.write('  或另选 npm 渠道: npm install -g clawminions@latest（本命令不会自动切换渠道）。\n');
+    return 1;
+  }
+
+  const checksumAsset = check.assets.find(candidate => candidate.name === 'SHA256SUMS.txt');
+  if (!checksumAsset) {
+    errOut.write(`✗ Release 缺少 SHA256SUMS.txt，拒绝安装未校验的归档。请访问: ${check.releaseUrl}\n`);
     return 1;
   }
 
@@ -271,9 +311,15 @@ export async function runCliUpdate(options: CliUpdateOptions = {}): Promise<numb
     const extractDir = join(workDir, 'extracted');
 
     const sizeHint = asset.size > 0 ? ` (${formatBytes(asset.size)})` : '';
+    const checksumBytes = await downloadAsset(checksumAsset, join(workDir, 'SHA256SUMS.txt'), fetchFn, currentVersion);
+    const expectedChecksum = parseReleaseChecksum(checksumBytes.toString('utf8'), asset.name);
     out.write(`↓ 正在下载 ${asset.name}${sizeHint}…\n`);
-    const downloadedBytes = await downloadAsset(asset, archivePath, fetchFn, currentVersion);
-    out.write(`✓ 下载完成 (${formatBytes(downloadedBytes)})，正在解压安装到 ${installDir}…\n`);
+    const archiveBytes = await downloadAsset(asset, archivePath, fetchFn, currentVersion);
+    const actualChecksum = createHash('sha256').update(archiveBytes).digest('hex');
+    if (actualChecksum !== expectedChecksum) {
+      throw new Error(`SHA-256 checksum mismatch for ${asset.name}; refusing to install`);
+    }
+    out.write(`✓ SHA-256 校验通过 (${formatBytes(archiveBytes.length)})，正在解压安装到 ${installDir}…\n`);
 
     await extractArchive(archivePath, extractDir, platform);
     const extractedRoot = await resolveExtractedRoot(extractDir);

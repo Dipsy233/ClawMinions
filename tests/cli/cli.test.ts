@@ -5,6 +5,7 @@ import { once } from 'node:events';
 import { spawn, execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, writeFile, rm, access } from 'node:fs/promises';
 import { chatEndpoint, reply, tool } from '../helpers/chat-endpoint.js';
+import { setWorkspaceTrust } from '../../src/config/index.js';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -64,7 +65,7 @@ test('CLI checks every alias credential before creating run files', { timeout: 2
   await assert.rejects(access(join(dir, '.clawminions')), 'no run directory before a passing preflight');
 });
 
-test('CLI supports --opt=value, "--" end-of-options for goals containing flags, and automatic .env loading without overriding env', { timeout: 25000 }, async t => {
+test('CLI supports --opt=value, "--" end-of-options for goals containing flags, and approved workspace .env loading without overriding env', { timeout: 25000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'claw-cli-dotenv-')); t.after(() => rm(dir, { recursive: true, force: true }));
   let seenAuth = '';
   let seenGoal = '';
@@ -99,20 +100,25 @@ test('CLI supports --opt=value, "--" end-of-options for goals containing flags, 
 
   const env = { ...process.env, [overrideVar]: 'explicit-env-wins' };
   delete env[dotenvVar];
-  const child = spawn(
-    process.execPath,
-    [resolve('dist/cli/index.js'), `--config=${configPath}`, `--workspace=${dir}`, '--max-tokens=80000', '--', 'Explain', '--help', 'and', '--verbose', 'behavior'],
-    { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] },
-  );
-  let stdout = '', stderr = '';
-  child.stdout.on('data', d => stdout += d);
-  child.stderr.on('data', d => stderr += d);
-  const [code] = await once(child, 'exit');
-  assert.equal(code, 0, `stdout=${stdout}\nstderr=${stderr}`);
-  assert.equal(stderr, '', '--verbose after "--" must not enable verbose stderr logging');
-  assert.match(stdout, /Flag goal delivered\./);
-  assert.equal(seenAuth, 'Bearer from-dotenv-secret', '.env must populate unset apiKeyEnv automatically');
-  assert.match(seenGoal, /Explain --help and --verbose behavior/, 'flags after "--" must pass through into goal');
+  await setWorkspaceTrust(dir, true);
+  try {
+    const child = spawn(
+      process.execPath,
+      [resolve('dist/cli/index.js'), `--config=${configPath}`, `--workspace=${dir}`, '--max-tokens=80000', '--', 'Explain', '--help', 'and', '--verbose', 'behavior'],
+      { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    let stdout = '', stderr = '';
+    child.stdout.on('data', d => stdout += d);
+    child.stderr.on('data', d => stderr += d);
+    const [code] = await once(child, 'exit');
+    assert.equal(code, 0, `stdout=${stdout}\nstderr=${stderr}`);
+    assert.equal(stderr, '', '--verbose after "--" must not enable verbose stderr logging');
+    assert.match(stdout, /Flag goal delivered\./);
+    assert.equal(seenAuth, 'Bearer from-dotenv-secret', 'approved .env must populate unset apiKeyEnv automatically');
+    assert.match(seenGoal, /Explain --help and --verbose behavior/, 'flags after "--" must pass through into goal');
+  } finally {
+    await setWorkspaceTrust(dir, false);
+  }
 });
 
 test('CLI TUI bridge replays frame-0 events after async UI init, supports continueRun after send + sleep, and honours --plain / --plugin', { timeout: 30000 }, async t => {

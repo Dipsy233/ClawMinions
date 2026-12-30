@@ -192,6 +192,7 @@ export class OpenAIAdapter implements ModelAdapter {
     const url = resolveProtocolEndpoint(protocol, config.baseUrl, config.model, useStream);
     let encoded: ReturnType<typeof encodeRequest> | undefined;
     for (let attempt = 1; ; attempt++) {
+      let dispatched = false;
       try {
         let wasQueued = false;
         const release = await this.requestQueue.acquire(request.signal, info => {
@@ -202,11 +203,15 @@ export class OpenAIAdapter implements ModelAdapter {
         try {
           if (wasQueued) request.onAcquired?.();
           request.signal?.throwIfAborted();
+          request.checkDispatch?.();
+          request.signal?.throwIfAborted();
+          // The gate runs every attempt; the preflight hook and encoded wire remain one-shot.
           if (!encoded) {
             request.beforeDispatch?.();
             request.signal?.throwIfAborted();
             encoded = encodeRequest(protocol, config, request, useStream);
           }
+          dispatched = true;
           sent = await this.send(url, headers, encoded.wire, protocol, request.signal, key, request.onDelta);
         } finally {
           release();
@@ -221,7 +226,7 @@ export class OpenAIAdapter implements ModelAdapter {
         };
       } catch (error) {
         // Caller cancellation and non-transient failures (credentials, 4xx, invalid payloads) end immediately.
-        if (!encoded || request.signal?.aborted || !(error instanceof ModelRequestError)) throw error;
+        if (!dispatched || !encoded || request.signal?.aborted || !(error instanceof ModelRequestError)) throw error;
         const { requestBytes } = encoded;
         const final = (message: string): ModelRequestError =>
           new ModelRequestError(

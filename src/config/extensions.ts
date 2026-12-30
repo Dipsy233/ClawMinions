@@ -1,11 +1,12 @@
 import { existsSync } from 'node:fs';
-import { readFile, readdir, stat } from 'node:fs/promises';
-import { basename, extname, join, resolve } from 'node:path';
+import { readFile, readdir } from 'node:fs/promises';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import type { McpServerConfig } from '../capabilities/mcp/index.js';
 import { parseJsonc } from '../shared/jsonc.js';
 import { resolvePluginDirectoryEntry } from '../shared/plugin-entry.js';
 import { isJsonConfigFile, isRecord, stripJsonConfigExt } from './paths.js';
 import { validateMcpServerEntry } from './schema.js';
+import { readWorkspaceTrust, type WorkspaceTrustOptions } from './workspace-trust.js';
 
 export interface DiscoveredPlugin {
   id: string;
@@ -13,6 +14,8 @@ export interface DiscoveredPlugin {
   entryPath: string;
   source: 'global' | 'project';
   enabled: boolean;
+  /** Project execution is blocked until the local user approves this workspace. */
+  requiresWorkspaceTrust?: boolean;
   version?: string;
   description?: string;
   author?: string;
@@ -27,6 +30,8 @@ export interface DiscoveredMcpEntry {
   source: 'global' | 'project';
   filePath: string;
   enabled: boolean;
+  /** Project execution is blocked until the local user approves this workspace. */
+  requiresWorkspaceTrust?: boolean;
 }
 
 const PLUGIN_EXTS = new Set(['.mjs', '.js', '.cjs', '.ts']);
@@ -73,15 +78,21 @@ export async function discoverPlugins(options: {
   globalDir: string;
   projectDir?: string;
   disabledPlugins?: Iterable<string>;
+  workspaceTrust?: WorkspaceTrustOptions;
 }): Promise<DiscoveredPlugin[]> {
   const disabled = new Set(options.disabledPlugins ?? []);
   const byId = new Map<string, DiscoveredPlugin>();
+  const trusted = options.projectDir
+    ? (await readWorkspaceTrust(dirname(options.projectDir), options.workspaceTrust)).trusted : false;
+  // globalDir is a host-selected authority, including when the workspace is HOME.
   for (const p of await scanPluginsDir(join(options.globalDir, 'plugins'), 'global', disabled)) {
     byId.set(p.id, p);
   }
   if (options.projectDir && resolve(options.projectDir) !== resolve(options.globalDir)) {
     for (const p of await scanPluginsDir(join(options.projectDir, 'plugins'), 'project', disabled)) {
-      byId.set(p.id, p);
+      // An unapproved repository must not replace an intentional user-level resource.
+      if (!trusted && byId.has(p.id)) continue;
+      byId.set(p.id, trusted ? p : { ...p, enabled: false, requiresWorkspaceTrust: true });
     }
   }
   return [...byId.values()];
@@ -170,6 +181,7 @@ export async function discoverMcpServers(options: {
   globalDir: string;
   projectDir?: string;
   disabledMcp?: Iterable<string>;
+  workspaceTrust?: WorkspaceTrustOptions;
   env?: NodeJS.ProcessEnv;
 }): Promise<{ servers: DiscoveredMcpEntry[]; warnings: string[] }> {
   const disabled = new Set(options.disabledMcp ?? []);
@@ -177,6 +189,12 @@ export async function discoverMcpServers(options: {
   const byName = new Map<string, DiscoveredMcpEntry>();
   const warnings: string[] = [];
 
+  const approval = options.projectDir
+    ? await readWorkspaceTrust(dirname(options.projectDir), options.workspaceTrust) : undefined;
+  const trusted = approval?.trusted ?? false;
+  const approvalHint = approval?.trustFile
+    ? 'clawminions trust --allow'
+    : 'select the actual project directory; local approval storage must remain outside the workspace';
   const g = await scanMcpLocation(options.globalDir, 'global', disabled, env);
   warnings.push(...g.warnings);
   for (const s of g.entries) byName.set(s.name, s);
@@ -184,7 +202,13 @@ export async function discoverMcpServers(options: {
   if (options.projectDir && resolve(options.projectDir) !== resolve(options.globalDir)) {
     const pr = await scanMcpLocation(options.projectDir, 'project', disabled, env);
     warnings.push(...pr.warnings);
-    for (const s of pr.entries) byName.set(s.name, s);
+    if (!trusted && pr.entries.length) warnings.push(`Project MCP servers require local workspace approval: ${approvalHint}`);
+    for (const s of pr.entries) {
+      if (!trusted && byName.has(s.name)) continue;
+      byName.set(s.name, trusted ? s : {
+        ...s, enabled: false, config: { ...s.config, enabled: false }, requiresWorkspaceTrust: true,
+      });
+    }
   }
   return { servers: [...byName.values()], warnings };
 }

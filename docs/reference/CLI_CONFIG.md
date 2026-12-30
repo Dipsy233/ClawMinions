@@ -33,9 +33,12 @@
 - `clawminions resume [runDir|state.json|latest] [options] [--] ["answer/follow-up"]`：恢复 `waiting`/`stopped`/`completed` 运行（可配合 `--attach` 追加图片引用）
 - `clawminions watch [runDir|latest|mock] [--speed N] [...]`：只读旁路观察或离线演示（不调 `preflight`）；`--speed` 须为有限正数，离线演示默认 `1` 倍，低于 `0.1` 按 `0.1` 倍播放。
 - `clawminions trace [runDir|latest] [--html report.html]`：并发泳道与 KV 缓存诊断
-- `clawminions update [--check] [--force]`：检测 GitHub Releases (`Dipsy233/ClawMinions`) 最新版本并自动下载解压更新（`--check` 仅检测、`--force` 强制重装；设 `CLAWMINIONS_NO_UPDATE_CHECK=1` 可关闭启动自动检测）
+- `clawminions update [--check] [--force]`：免安装归档渠道检测 GitHub Releases (`Dipsy233/ClawMinions`) 并校验下载后安装（`--check` 仅检测、`--force` 强制重装但不跳过校验）；标准 npm 安装只显示 npm 检查/更新命令，不覆盖为归档。设 `CLAWMINIONS_NO_UPDATE_CHECK=1` 可关闭启动自动检测。
+- `clawminions trust [--allow|--revoke] [--workspace <path>]`：默认只读查看工作区信任状态；`--allow` 显式批准该工作区真实路径下的项目插件、项目 MCP 与本地 `.env`，`--revoke` 撤销。记录存于固定 `~/.clawminions/workspace-trust/<sha256(realpath)>.json`，不从环境、项目配置或 `CLAWMINIONS_DIR` 取得授权；撤销影响后续加载/重载，既有会话资源需结束会话或重启释放。全局扩展与显式 `--config`/`--plugin`/SDK 资源仍按主动调用处理；详见 [插件与扩展参考](PLUGINS_EXTENSIONS.md)。
 
 常用参数（支持 `--opt val`、`--opt=val` 与 `--` 截断）：`--model <profile>`、`--config <path>`（相对进程 cwd，跳过目录扫描）、`--workspace <path>`、`--snapshot noop|git-shadow|<mode>`、`--max-tokens <N>`、`--attach <path>`（可重复，工作区内图片零拷贝引用、外部图片暂存至 `.clawminions/attachments/`）、`--skin`、`--avatar`、`--dashboard`、`--ascii`/`--unicode`、`--no-bell`、`--plugin <path>`、`--log <path>`、`--plain`、`--verbose`、`--version`、`-h/--help`。
+
+`--model` 指 `models/<ID>.json(c)` 的**模型组 ID**，不是组内 `models.<alias>` 的模型别名；显式 ID 不存在或为空时报错，不回落到默认组。匹配忽略大小写与首尾空白。未显式指定时仍按已保存选择/就绪组回退。`--config` 与 `--model` 互斥；单文件模式请在文件内设置 `defaultModel`。
 
 `--workspace`、`--config`、`--log`、`--html` 的相对路径均独立基于 `parseCliArgs` 的 `cwd`（默认进程工作目录）解析。`--max-tokens` 须为非负安全整数，`0` 表示不限；它和 `--speed` 均不接受纯空白值。启动时显式指定的上限（包括 `0`）优先于配置文件，重载资源或分层保存其他字段不会丢失它。临时调整仅作用于内存。目录模式下，显式设置或清除分层上限、重置整层后改用文件值；`/budget save` 则把当前生效的完整预算（包括警戒值）写入目标文件。
 
@@ -53,15 +56,19 @@
 
 配置与运行索引经 `writeFileAtomic` 保存时，先写同目录独占临时文件，再重命名替换目标。Windows 上遇到 `EPERM`、`EACCES` 或 `EBUSY` 最多重试 4 次；替换仍失败则保留原文件并向调用方报错，不退回原位覆写。
 
-1. **默认双层目录模式（未传 `--config`）**：自动加载 `<workspace>/.env`、cwd `.env` 与 `~/.clawminions/.env`（不覆盖已有环境变量），扫描 `~/.clawminions/`（`CLAWMINIONS_DIR` 可覆盖）与 `<workspace>/.clawminions/`（项目级覆盖全局）：
+自动 `.env` 先按来源信任隔离：`<workspace>/.env` 与 cwd `.env` 分别需要各自目录的显式信任（同一实际文件仅处理一次），`--config` 不豁免。全局目录来自启动父环境或默认宿主配置，按用户主动配置加载其 `.env`；显式 `CLAWMINIONS_DIR` 即使位于仓库内也保留该边界，不按路径子树降级为项目信任。未批准的本地候选不会阻止同一实际文件通过全局来源加载；单文件模式不加载全局 `.env`。未批准的本地 `.env` 跳过并提示，可改用全局配置、父进程环境或显式 `trust --allow`。已载入 `process.env` 的值不会因撤销信任自动清除，需重启进程。
+
+来源检查通过后，自动 `.env` 仍只加载业务/API 等非宿主控制变量且不覆盖已有环境。`CLAWMINIONS_DIR`、`HOME`/`USERPROFILE`、`PATH` 等宿主路径与启动变量必须由父进程显式设置（完整保留键以实现为准）；过滤是附加约束，不替代来源信任，项目不能通过 `.env` 改变全局扩展来源或信任根。
+
+1. **默认双层目录模式（未传 `--config`）**：按上述来源信任与过滤规则加载 `<workspace>/.env`、cwd `.env` 与 `~/.clawminions/.env`，扫描 `~/.clawminions/`（`CLAWMINIONS_DIR` 可覆盖）与 `<workspace>/.clawminions/`（项目级覆盖全局）：
    - `models/*.json(c)`：模型组配置，支持顶层全局字段（`model`/`protocol`/`baseUrl`/`apiKey`/`apiKeyEnv`/`headers`/`contextWindowTokens`/`maxTokens`/`stream`/`thinkingLevel`/`thinkingField`/`requestOptions`/单价）被 `models.<alias>` 继承；仅一个别名时可省 `defaultModel`。首次启动若 `models/` 为空且存在 `claw.config.local.json`，自动迁移至 `models/default.json` 与 `limits.json`。
    - `limits.json`：共享预算与运行参数（与下表一致）。`updateLimitsConfig(patch, {persist:true, scope})` 仅合并到目标层（含 `limits` 子字段），不固化其他层或会话临时值；`scope:'project', reset:true` 删除项目文件并立即重算生效配置。某层设置 `limits.maxTokens` 且同层省略 `warnTokens` 时，合并时按 80% 向下取整，不把派生值写进该层；清空上限即可一起恢复继承。文件中已有的 `warnTokens`（包括禁用提醒的 `0`）视为显式配置，需独立清空。
    - `compact.json`：自动压缩配置（见 [COMPACT.md](../design/COMPACT.md)）。
    - `settings.json`：记录 `activeModelProfile`、`promptFile` 与资源开关。项目 `enabledPlugins`/`enabledMcp`/`enabledSkills` 可逐项覆盖全局禁用，同层 `disabledPlugins`/`disabledMcp`/`disabledSkills` 优先。`switchModelProfile`、`toggleResource` 显式选择 `global` 或 `project` 只写对应层；`inherit` 仅删除项目选择或该资源的项目记录。修改全局选择不覆盖项目选择。模型文件同 ID 时项目优先；跨层保存保留源文件，删除项目文件恢复同 ID 全局文件。重命名或删除时，仅同步同层指向该文件的选择。
-   - `plugins/`、`mcp/`（`mcp.json` 或 `mcp/*.json(c)`）、`skills/`（`skills/<name>/SKILL.md`）。
+   - `plugins/`、`mcp/`（`mcp.json` 或 `mcp/*.json(c)`）、`skills/`（`skills/<name>/SKILL.md`）。自动发现的项目插件/MCP 默认不执行，需先 `clawminions trust --allow --workspace <path>`；资源开关仅控制启用状态，不构成信任授权。
    - `AGENTS.md`：可选全局与项目指令（依次读取 `~/.clawminions/AGENTS.md`、`<workspace>/.clawminions/AGENTS.md` 与 `<workspace>/AGENTS.md`，默认留空；非空时注入所有成员共享的系统提示词前缀）。
    - **统一项目目录 `<workspace>/.clawminions/`**：配置项位于根目录，运行时产物位于同目录的 `runs/<runId>/`、`snapshots/`、`attachments/<sha2>/`、`latest.json`、`ui.json` 与 `.style-tip`；旧版 `.claw/` 在 `run`/`resume` 启动时自动无损迁移（冲突备份到 `.clawminions/.legacy/`），只读命令与桌面端对未迁移目录保留读取回退。
-2. **显式单文件模式（`--config <path>`）**：仅加载指定文件（参考 [claw.config.example.json](../../claw.config.example.json)）与 `--plugin`，不扫描全局目录，确保黑盒脚本确定性。
+2. **显式单文件模式（`--config <path>`）**：模型与扩展仅加载指定文件（参考 [claw.config.example.json](../../claw.config.example.json)）与 `--plugin`，不扫描全局目录；本地 `.env` 仍须满足上述来源信任要求，确保黑盒脚本确定性。
 
 | 配置项 | 默认值 | 说明 |
 | :--- | :--- | :--- |
@@ -78,3 +85,13 @@
 多模型别名混编、`protocol` 归一化与单价规则见 [MODELS.md](MODELS.md)；`listRecentRuns(workspace, options?)` 通过 `.clawminions/runs-index.json`（缺失/损坏时从 `meta.json` 或旧 `state.json` 自动重建；工作区搬迁后按当前运行目录修正旧路径；同一进程内按工作区串行协调索引修复与更新）按 `updatedAt` 倒序毫秒级返回并支持分页与过滤。`src/backend/resource-coordinator.ts` 负责插件/MCP/技能/配置/适配器链与 limits 热重载协调。`maxSteps`、`maxStalledSteps` 对已驻留的会话同步生效。会话持有创建时的插件和 MCP 工具实例；重载供新会话使用，旧实例在最后一个引用它的会话移除或进程退出时释放。`src/backend/runtime-bridge.ts` 构造共享的 `CliRuntimeBridge`，`src/cli/headless-runner.ts` 承载 `--plain`/`--verbose` 非交互执行，`src/backend/session-manager.ts` 管理多会话温缓存 LRU/TTL 回收（受理、执行、手动压缩和等待输入期间不驱逐会话）与工作区共享 `WorkspaceTracker` CAS；模型配置 CRUD 统一收口在 `src/config/profiles.ts`（`saveModelProfileFile` / `deleteModelProfileFile` / `readModelProfileRaw`），运行归档导入导出收口在 `src/config/run-archive.ts`。`resume`/追问复用原 `runs/<runId>/` 目录并累计账本，不再为每次续跑新建时间戳目录。桥接 `sendFromUser` 要求存在活动会话；待命或仅加载历史快照时明确报错，由调用方通过 `continueRun` 恢复会话后再发送，避免把未投递输入确认成成功。
 
 同一桥接实例并发冷恢复同一 `runId` 时共享 Runtime。活跃 turn 的定向消息用 `sendFromUser`，不接受 `targetId` / `targetIds` 追问。`submitContinuation`（含启动）、`submitAnswer` 和 `retryMinion` 受理后才 ACK，预检失败直接拒绝；提交成功不代表完成。前两者是可选接口，返回的 `completion` 才是结算结果；`continueRun` 和 `replyQuestion` 仍等待整个 turn。运行列表在账本结算后才通知空闲。`compact` 的 `resumed` 由 Runtime 判断。
+
+---
+
+## 4. 发布链与更新渠道
+
+- 先 `npm run version:set -- <ver>` 并提交，再创建对应的规范 `v<ver>` 标签。Release 工作流接受标签推送或手动指定**已有标签**，不从当前分支推测版本，也不在 CI 中改写版本。`scripts/package/release-metadata.mjs` 验证标签、提交内 `package.json`、检出的 HEAD 与调用方 SHA 一致，`version:check` 校验各端版本；标签推送固定事件 `github.sha`，手动入口解析指定标签，构建与 GitHub Release 固定已验证 SHA。写入 Release 前重新获取远端标签，若已移动或删除则停止。
+- 非草稿 GitHub Release 完成后显式调用可复用 `publish.yml`，不依赖 `GITHUB_TOKEN` 创建 Release 再触发 `release.published`。npm 工作流也允许手动指定已有已发布 Release 标签，用于补发/发布已转正的草稿；拒绝草稿、版本/SHA 或 prerelease 标记不一致。稳定版使用 npm `latest`，预发布版使用 `next`；OIDC Trusted Publishing 或 `NPM_TOKEN` 仍需仓库外配置。并发组按标签串行；不自动重发已经存在的 npm 版本。
+- CI 除原有跨平台验证外，只有一个 Linux Chromium 作业，安装浏览器系统依赖并运行桌面/移动浏览器回归；失败时保留 Playwright 诊断产物。
+- 标准 npm 安装（含解析后的 npm 启动符号链接）运行 `clawminions update` 时仅提示 `npm view clawminions version` 与 `npm install -g clawminions@latest`；本地依赖省略 `-g`，npx 可用 `npx clawminions@latest`。该命令不把 GitHub 版本误当作 npm 已发布版本，也不写入归档安装目录。
+- 免安装归档更新要求同一 Release 含适配本机的 CLI 归档和 `SHA256SUMS.txt`，清单中该文件必须有且只有一个合法 SHA-256；下载后、解压/写入安装目录前比对。缺清单、缺条目、重复条目、下载失败或摘要不符均拒绝安装；`--force` 不绕过校验。`--check` 不下载归档或清单。清单验证提供发行内容完整性，不替代独立签名或发布账户安全。缺平台归档时提示发布页与另选 npm 渠道，不自动切换。

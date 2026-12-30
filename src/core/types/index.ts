@@ -486,6 +486,8 @@ export interface ModelRequest {
   replayFrom?: number;
   /** After acquiring a slot, before first serialization. May append to messages or throw to cancel without retry. */
   beforeDispatch?(): void;
+  /** Synchronous cancellation/budget gate after queue acquisition, before every HTTP attempt (including retries). Must not mutate the request. */
+  checkDispatch?(): void;
   /** Called if the request waits in the global FIFO concurrency queue before starting HTTP transmission. */
   onQueued?(info: ModelQueueInfo): void;
   /** Called once a concurrency slot is acquired and HTTP transmission is starting (after queueing). */

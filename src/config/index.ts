@@ -6,6 +6,7 @@ export * from './profiles.js';
 export * from './scaffold.js';
 export * from './settings.js';
 export * from './extensions.js';
+export * from './workspace-trust.js';
 export * from './environment.js';
 export * from './runs-index.js';
 export * from './run-archive.js';

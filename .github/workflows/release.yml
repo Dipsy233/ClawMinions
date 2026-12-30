@@ -3,13 +3,12 @@ name: Release
 on:
   push:
     tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+'
-      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+      - 'v*'
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build (e.g. v0.2.0; defaults to package.json version)'
-        required: false
+        description: 'Existing version-matching tag to build (e.g. v0.4.0)'
+        required: true
         type: string
       draft:
         description: 'Create GitHub Release as draft'
@@ -17,8 +16,11 @@ on:
         default: false
         type: boolean
 
+permissions:
+  contents: read
+
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -28,8 +30,12 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      sha: ${{ steps.meta.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'push' && github.sha || format('refs/tags/{0}', inputs.tag) }}
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -38,36 +44,16 @@ jobs:
             package-lock.json
             desktop/package-lock.json
 
-      - name: Resolve release version from tag
+      - name: Verify release tag, committed version and SHA
         id: meta
-        shell: bash
         env:
-          RAW_TAG: ${{ inputs.tag }}
-        run: |
-          if [ -z "$RAW_TAG" ] && [ "$GITHUB_REF_TYPE" = "tag" ]; then
-            RAW_TAG="$GITHUB_REF_NAME"
-          fi
-          if [ -z "$RAW_TAG" ]; then
-            RAW_TAG="v$(node -p "require('./package.json').version")"
-          fi
-          VERSION="${RAW_TAG#v}"
-          VERSION="${VERSION#V}"
-          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "Invalid SemVer tag/version: $RAW_TAG" >&2
-            exit 1
-          fi
-          TAG="v${VERSION}"
-          PRERELEASE="false"
-          if [[ "$VERSION" == *-* ]]; then
-            PRERELEASE="true"
-          fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_SHA: ${{ github.event_name == 'push' && github.sha || '' }}
+        run: node scripts/package/release-metadata.mjs
 
       - run: npm ci
       - run: npm --prefix desktop ci
-      - run: node scripts/package/set-version.mjs "${{ steps.meta.outputs.version }}"
+      - run: npm run version:check
       - run: npm run check
       - run: npm run build
       - run: npm --prefix desktop run build
@@ -79,6 +65,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -94,7 +82,7 @@ jobs:
       - run: npm ci
       - run: npm --prefix desktop ci
       - run: npm --prefix mobile ci
-      - run: node scripts/package/set-version.mjs "${{ needs.verify.outputs.version }}"
+      - run: npm run version:check
       - run: npm run dist -- --skip-check
       - run: npm run pack -- --target=desktop --installer
 
@@ -112,6 +100,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -127,7 +117,7 @@ jobs:
       - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
       - run: npm ci
       - run: npm --prefix mobile ci
-      - run: node scripts/package/set-version.mjs "${{ needs.verify.outputs.version }}"
+      - run: npm run version:check
       - run: npm --prefix mobile test
       - run: chmod +x mobile/android/gradlew
       - name: Build and verify signed Android release
@@ -159,6 +149,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
       - uses: actions/download-artifact@v4
         with:
           pattern: '*-release'
@@ -205,11 +197,22 @@ jobs:
         env:
           VERSION: ${{ needs.verify.outputs.version }}
 
+      - name: Reject a moved or deleted release tag before publishing
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          RELEASE_SHA: ${{ needs.verify.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --force origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+          node scripts/package/release-metadata.mjs
+
       - name: Publish GitHub Release (with CHANGELOG notes)
         if: steps.notes.outputs.has_notes == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.verify.outputs.tag }}
+          target_commitish: ${{ needs.verify.outputs.sha }}
           name: ClawMinions ${{ needs.verify.outputs.tag }}
           body_path: ${{ runner.temp }}/release-notes.md
           prerelease: ${{ needs.verify.outputs.prerelease == 'true' }}
@@ -221,8 +224,21 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.verify.outputs.tag }}
+          target_commitish: ${{ needs.verify.outputs.sha }}
           name: ClawMinions ${{ needs.verify.outputs.tag }}
           generate_release_notes: true
           prerelease: ${{ needs.verify.outputs.prerelease == 'true' }}
           draft: ${{ inputs.draft == true }}
           files: release-artifacts/*
+
+  publish-npm:
+    needs: [verify, release]
+    if: ${{ inputs.draft != true }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      tag: ${{ needs.verify.outputs.tag }}
+      sha: ${{ needs.verify.outputs.sha }}
+    secrets: inherit

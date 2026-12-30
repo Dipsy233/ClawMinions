@@ -100,17 +100,20 @@ export async function summarize(plan: NonNullable<ReturnType<typeof planCompact>
   const stream = createModelStream(emit, model, data);
   let response;
   let pendingYield: string | undefined;
+  const checkDispatch = () => {
+    signal.throwIfAborted();
+    pendingYield = yieldRequested?.();
+    if (pendingYield) throw new Error(pendingYield);
+  };
   try {
     response = await adapter.complete({
       model, messages: plan.messages, summaryTokens: plan.summaryTokens, capabilities: [], signal,
-      beforeDispatch: () => {
-        pendingYield = yieldRequested?.();
-        if (pendingYield) throw new Error(pendingYield);
-      },
+      beforeDispatch: checkDispatch,
+      checkDispatch,
       onQueued: stream.onQueued,
       onAcquired: stream.onAcquired,
       onDelta: stream.onDelta,
-      onRetry: info => emit({ type: 'model.retry', model, data: { ...info, purpose: 'compact' } }),
+      onRetry: stream.onRetry,
     });
   } catch (error) {
     stream.flush();

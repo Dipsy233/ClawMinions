@@ -13,6 +13,7 @@ import { hasHelpOrVersion, parseCliArgs } from './args.js';
 import { help } from './help.js';
 import { runHeadlessCli } from './headless-runner.js';
 import { runCliUpdate } from './update.js';
+import { runCliTrust } from './trust.js';
 
 export { DEFAULT_PRIME_PROMPT, buildModelHints, loadDotEnvFile } from '../backend/index.js';
 export { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory };
@@ -31,6 +32,7 @@ export interface MainOptions {
 const CLI_VERSION = APP_VERSION;
 
 export async function main(args = process.argv.slice(2), mainOptions: MainOptions = {}): Promise<number> {
+  if (args[0] === 'trust') return runCliTrust(args.slice(1));
   const earlyExit = hasHelpOrVersion(args);
   if (earlyExit === 'help') { stdout.write(help); return 0; }
   if (earlyExit === 'version') { stdout.write(`clawminions v${CLI_VERSION}\n`); return 0; }

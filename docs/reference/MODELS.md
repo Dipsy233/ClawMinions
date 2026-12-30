@@ -12,7 +12,9 @@
 
 内置适配器按每次 HTTP 尝试占用全局槽：429 先登记共享冷却，再释放槽；退避期间不占槽，重试重新通过冷却闸和同一 FIFO 队列，取槽后复查冷却。不同上游可在退避期间继续发请求。普通插件未暴露尝试边界，仍按整次 `complete()` 限流。
 
-`ModelRequest.beforeDispatch?()` 在最内层并发槽取得后、首次序列化前同步调用一次，允许 Runner 就地刷新本次 `messages` 数组，例如补入排队期间的新信；插件适配器由并发装饰器代调。钩子抛错或取消时不发请求，传输重试复用首次序列化的请求体，不再次领取消息。
+`ModelRequest.beforeDispatch?()` 在最内层并发槽取得后、首次序列化前同步调用一次，允许 Runner 就地刷新本次 `messages` 数组，例如补入排队期间的新信；插件适配器由并发装饰器代调。钩子抛错、取消或首次编码失败时不发请求，也不进入传输重试；重试复用首次序列化的请求体与缓存键，不再次领取消息。
+
+独立的 `ModelRequest.checkDispatch?()` 是同步、不得改写请求的派发门禁：内置适配器在**每次 HTTP attempt**（包括退避、冷却及重新排队后的重试）取得最内层槽后检查取消和实时预算，早于首次 `beforeDispatch` 与编码。门禁拒绝直接结束，不因抛出的错误带可重试标记而重试。普通与 Compact Runner 均提供该检查，防止其他并发请求在退避期间耗尽预算后仍继续发请求。普通插件由并发装饰器在调用 `complete()` 前代检并移除两个钩子；插件内部未公开的 HTTP 重试边界无法由装饰器逐次检查，须由插件自身负责。已发出的并发请求不因此抢占取消，预算仍是软上限。
 
 ### 1.1 四大原生协议与配置规则
 
@@ -55,6 +57,7 @@
    - 仅本人可在该次响应中显式调用 [`send({ to, useDraft:true })`](ORG_CAPABILITIES.md) 原样转发上一条正文。首次尝试即消耗草稿，失败后可用 `content` 改写。该次响应未使用的草稿随即失效，压缩和收取新信不会提前消耗它。仍可按授权继续使用工具或休眠。若再次仅回复正文，按 `stalled` 暂停并记录 `detail: unresolved_text`，成功执行工具后才可再次提醒。
 4. **流式与自愈保护**：
    - 发 `ephemeral: true` 的 `model.start` / `model.delta`（普通与 Compact 请求共用 75ms / 240 字符节流）、`tool.start`、`tool.complete`/`tool.error`/`tool.skipped`。
+   - 部分流失败进入重试时，共享流处理器取消节流计时器并丢弃待发增量；`model.retry` 携带原请求的 `requestId`（Compact 保留 `purpose`，不重复请求字符统计）。共享视图清空该成员正文、推理、工具预览，并移除该请求尚未完成的推理项；下一尝试从空预览重新累计，不混入失败尝试。此前确已观察到的输出仍可计入吞吐观测，不会作为成功响应或工具批次返回。
    - 原生 `JSON.parse` 失败先由 `repairJsonArguments` 修复；非取消异常返回 `{ history, usage, text?, error }` 而非抛出；单次 `length` 截断先注一次分块重试自愈提示；单结果超 `32,000` 字符取头尾各 `16,000`；连续无工具进展（包括纯文本或空响应未调用工具、重复调用且结果不变）达 `maxStalledSteps` 报 `runner.yield('stalled')`，不产生正常 `sleep`；`0` 关闭该限制；连续全报错达 `maxConsecutiveErrorSteps`（默认 `max(maxStalledSteps + 1, 4)`）报 `error_loop`；合作式取消后仍补全未执行工具的 `tool.skipped` 与错误 tool result 保持历史合法配对。
 
 事件字段与用量单计规则见 [TELEMETRY_TRACE.md](TELEMETRY_TRACE.md)；测试覆盖见 [TESTING.md](TESTING.md)。

@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { FileTelemetry, type LedgerSummary } from '../adapters/telemetry/index.js';
+import { FileTelemetry, recoverLedgerSummary, type LedgerSummary } from '../adapters/telemetry/index.js';
 import { buildWorkspaceOverview, WorkspaceTracker, type WorkspaceTrackerPort } from '../capabilities/workspace/index.js';
 import type { AttachmentResolver, Capability, JsonObject, ModelAdapter, ModelConfig, RuntimeEvent, Usage } from '../core/types/index.js';
 import { Runtime } from '../core/runtime/index.js';
@@ -42,17 +41,6 @@ export interface RunSessionInitHost {
   register?(session: LiveSession): void;
 }
 
-async function loadSeedSummary(runDirectory: string, runId: string): Promise<LedgerSummary | undefined> {
-  try {
-    const parsed = JSON.parse(await readFile(join(runDirectory, 'summary.json'), 'utf8')) as LedgerSummary;
-    if (!parsed || typeof parsed !== 'object') return undefined;
-    if (parsed.runId && parsed.runId !== runId) return undefined;
-    return parsed;
-  } catch {
-    return undefined;
-  }
-}
-
 /** Create a fresh (or hydrated) LiveSession with telemetry, workspace tracker, runner, runtime, and observers. */
 export async function createRunSession(
   host: RunSessionInitHost,
@@ -68,7 +56,7 @@ export async function createRunSession(
   const nextStateDir = resumeDir ?? join(clawDirectory, 'runs', nextRunId);
   const [seedSummary, priorEvents] = resumeDir
     ? await Promise.all([
-        loadSeedSummary(nextStateDir, nextRunId),
+        recoverLedgerSummary(nextStateDir, nextRunId, host.modelConfigs),
         readEventsFromDisk(nextStateDir, nextRunId, 4000),
       ])
     : [undefined, { events: [], lastSeq: 0 }];
