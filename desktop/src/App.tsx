@@ -759,7 +759,6 @@ export function App() {
   return (
     <WorkspaceSessionContext.Provider value={session}>
     <div
-      data-crew={preferences.crewStyle}
       className={`app-shell ${sessionsOpen ? 'with-sessions' : ''} ${panelOpen ? 'with-panel' : ''} ${tauriAvailable && !windowMaximized ? 'frameless-bordered' : ''}`}
       onPointerDownCapture={(event) => {
         if (sessionsOverlay && !(event.target as Element).closest('.session-rail, .session-toggle, .pane-shade')) {

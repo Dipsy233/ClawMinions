@@ -46,16 +46,19 @@ test('mobile settings normalize invalid input and persist cleanly', () => {
   assert.equal(DEFAULT_MOBILE_SETTINGS.resetDirectedTargetAfterSend, true);
 });
 
-test('mobile settings ignore retired wordStyle without losing other stored preferences', () => {
+test('mobile settings ignore retired style fields without losing other stored preferences', () => {
   const storage = memoryStorage();
-  const legacy = { ...custom, wordStyle: 'ship' };
-  storage.setItem('clawminions.mobile.settings.v1', JSON.stringify(legacy));
-  const loaded = loadMobileSettings(storage);
-  assert.deepEqual(loaded, custom);
-  assert.equal(Object.hasOwn(loaded, 'wordStyle'), false);
+  for (const crewStyle of ['stack', 'inline', 'compact']) {
+    const legacy = { ...custom, wordStyle: 'ship', crewStyle };
+    storage.setItem('clawminions.mobile.settings.v1', JSON.stringify(legacy));
+    const loaded = loadMobileSettings(storage);
+    assert.deepEqual(loaded, custom);
+    assert.equal(Object.hasOwn(loaded, 'wordStyle'), false);
+    assert.equal(Object.hasOwn(loaded, 'crewStyle'), false);
 
-  saveMobileSettings(legacy, storage);
-  assert.deepEqual(JSON.parse(storage.getItem('clawminions.mobile.settings.v1')!), custom);
+    saveMobileSettings(legacy, storage);
+    assert.deepEqual(JSON.parse(storage.getItem('clawminions.mobile.settings.v1')!), custom);
+  }
 });
 
 test('mobile settings retire old accent and avatar values with safe defaults', () => {

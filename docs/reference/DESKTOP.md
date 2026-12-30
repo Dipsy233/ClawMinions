@@ -83,7 +83,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 **状态与用量**：成员角标仅 `running`、`retry` 为空心旋转高光环，减少动态效果时不旋转；完成、等待、排队等用实心点。底栏使用自绘 SVG：闪电表示 `getTeamThroughput` 的输出速率，入库图标旁显示累计缓存命中率，最近一次留在悬停提示中。
 
-**上下文占用**：顶部成员栏通过 `styles/crew.css` 和 `crewStyle` 偏好切换 `stack`（默认）、`inline`、`compact` 三种布局。头像圆环及悬停/聚焦详情使用最近一次模型请求的 `inputTokens`（`usage.lastInput`）展示占用。配置成员所用模型别名的 `contextWindowTokens` 后显示百分比；缺少窗口配置时仍直接显示已知输入 token 数，不借用其他默认模型的窗口。没有输入用量且没有窗口时显示 `--`。历史运行依赖事件回放恢复最近输入用量，仅有累计用量快照不能推算当前上下文。回归：`node --test desktop/bridge/context-display.test.mjs`，通过真实 reducer 和 LeftRail SSR 覆盖。
+**上下文占用**：顶部成员栏通过 `styles/crew.css` 固定使用图文布局，不提供布局样式切换。头像圆环及悬停/聚焦详情使用最近一次模型请求的 `inputTokens`（`usage.lastInput`）展示占用。配置成员所用模型别名的 `contextWindowTokens` 后显示百分比；缺少窗口配置时仍直接显示已知输入 token 数，不借用其他默认模型的窗口。没有输入用量且没有窗口时显示 `--`。历史运行依赖事件回放恢复最近输入用量，仅有累计用量快照不能推算当前上下文。回归：`node --test desktop/bridge/context-display.test.mjs`，通过真实 reducer 和 LeftRail SSR 覆盖。
 
 **连接状态机与重连契约**：`lib/bridgeSession.ts` 通过显式 `BridgePhase`（`booting` / `ready` / `switching_workspace` / `reconnecting` / `error`）区分连接加载态与业务空配置态，未到 `ready` 时绝不触发“缺模型配置 / 0 条历史”的空态引导，避免冷启动闪屏。断连或切换工作区时关闭发送门禁；重连前记录当前 runId 并清空旧视图，收到新桥 `ready` 后通过 `getRunSnapshot` + `subscribeRun(runId, lastSeq)` 恢复原会话并补齐增量事件，严格按 `activeRunId` 隔离后台会话帧（空画布绝不被后台 `state`/`events_batch` 强切焦点）。失败时保留待恢复 runId，显示错误并允许再次重连。历史 `running` 快照在 CLI 中作为 `stopped` 展示，下一条输入通过 `continueRun` 恢复执行；没有活动会话时 `sendFromUser` 必须明确失败。发送分流读取当前 `viewRef`，避免 React 批量渲染尚未刷新时误启动新运行。
 

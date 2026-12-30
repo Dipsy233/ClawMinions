@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { activateMockRun, mockBridge } from './mockBridge';
 
 test('appearance persists and system appearance follows media changes', async ({ page }) => {
   await page.goto('/');
@@ -17,29 +18,64 @@ test('appearance persists and system appearance follows media changes', async ({
   await page.emulateMedia({ colorScheme: 'light' }); await expect(page.locator('html')).toHaveAttribute('data-appearance', 'light');
 });
 
-test('crew layout choices update the room strip and persist across reloads', async ({ page }) => {
+test('removed crew preferences are ignored and the default avatar-over-name strip survives reloads', async ({ page }) => {
+  await page.addInitScript(() => {
+    const globalKey = 'clawminions.desktop.preferences.v1';
+    const projectKey = `${globalKey}.project:C:/qa-workspace`;
+    if (!localStorage.getItem(globalKey)) localStorage.setItem(globalKey, JSON.stringify({
+      crewStyle: 'inline', uiFontScale: 'comfortable', resetDirectedTargetAfterSend: false,
+    }));
+    if (!localStorage.getItem(projectKey)) localStorage.setItem(projectKey, JSON.stringify({
+      crewStyle: 'compact', codeFontScale: 'comfortable', dmSoundEnabled: false,
+    }));
+  });
+  await mockBridge(page);
   await page.goto('/');
-  const shell = page.locator('.app-shell');
-  await expect(shell).toHaveAttribute('data-crew', 'stack');
-  await page.getByRole('button', { name: '偏好与提示音' }).click();
-  await page.getByRole('button', { name: '对话与通知' }).click();
-  const choices = page.getByRole('radiogroup', { name: '成员栏样式' });
-  await expect(choices.getByRole('radio', { name: '图文' })).toBeChecked();
-  for (const [label, style] of [['并排', 'inline'], ['图文', 'stack'], ['精简', 'compact']]) {
-    const choice = choices.getByRole('radio', { name: label, exact: true });
-    await choice.click();
-    await expect(choice).toBeChecked();
-    await expect(shell).toHaveAttribute('data-crew', style);
-  }
-  await page.reload();
-  await expect(shell).toHaveAttribute('data-crew', 'compact');
+  await activateMockRun(page);
   const bar = page.locator('.team-bar');
-  await bar.locator('[data-room="team"]').click();
-  await expect(bar.locator('[data-room="team"] .nm')).toBeVisible();
   const inbox = bar.locator('[data-room="dm"]');
-  await expect(inbox.locator('.nm')).toBeHidden();
+  const root = bar.locator('[data-room="root"]');
+  const expectDefaultLayout = async () => {
+    await expect(page.getByTitle('切换工作区 (C:/qa-workspace)')).toBeVisible();
+    expect(await page.locator('.app-shell').getAttribute('data-crew')).toBeNull();
+    await expect(bar).toHaveCSS('height', '80px');
+    await expect(inbox).toHaveCSS('flex-direction', 'column');
+    await expect(inbox).toHaveCSS('width', '68px');
+    await expect(inbox).toHaveCSS('height', '70px');
+    await expect(inbox.locator('.nm')).toBeVisible();
+    await expect(root.locator('.nm')).toBeVisible();
+    await expect(page.locator('html')).toHaveCSS('--ui-font-size', '15px');
+  };
+  await expectDefaultLayout();
+  await root.click();
+  await expect(inbox.locator('.nm')).toBeVisible();
   await inbox.focus();
   await expect(inbox.getByRole('tooltip')).toContainText('我的消息');
+
+  await page.getByRole('button', { name: '偏好与提示音', exact: true }).click();
+  const prefs = page.getByRole('dialog', { name: '偏好设置' });
+  await expect(prefs.getByRole('button', { name: '当前项目', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(prefs.getByRole('radio', { name: '舒适 15px', exact: true })).toBeChecked();
+  await expect(prefs.getByRole('radio', { name: '舒适 14px', exact: true })).toBeChecked();
+  await prefs.getByRole('radio', { name: '标准 13px', exact: true }).click();
+  await prefs.getByRole('button', { name: '对话与通知', exact: true }).click();
+  await expect(prefs.getByRole('radiogroup', { name: '成员栏样式' })).toHaveCount(0);
+  await expect(prefs.getByRole('radio', { name: /^(图文|并排|精简)$/ })).toHaveCount(0);
+  await expect(prefs.getByRole('switch', { name: '消息提示音', exact: true })).not.toBeChecked();
+  await expect(prefs.getByRole('switch', { name: '发送后恢复默认收件人', exact: true })).not.toBeChecked();
+  await prefs.getByRole('button', { name: '全局默认', exact: true }).click();
+  await prefs.getByRole('switch', { name: '默认回复最近发信的成员', exact: true }).uncheck();
+  await prefs.getByRole('button', { name: '完成', exact: true }).click();
+  const saved = await page.evaluate(() => ({
+    global: JSON.parse(localStorage.getItem('clawminions.desktop.preferences.v1')!),
+    project: JSON.parse(localStorage.getItem('clawminions.desktop.preferences.v1.project:C:/qa-workspace')!),
+  }));
+  expect(saved.global).not.toHaveProperty('crewStyle');
+  expect(saved.global).toMatchObject({ uiFontScale: 'comfortable', resetDirectedTargetAfterSend: false, autoFollowDmTarget: false });
+  expect(saved.project).toEqual({ codeFontScale: 'standard', dmSoundEnabled: false });
+  await page.reload();
+  await activateMockRun(page);
+  await expectDefaultLayout();
 });
 
 test('session separator keyboard width persists and double click resets', async ({ page }) => {

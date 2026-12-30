@@ -1,4 +1,4 @@
-/* One room strip for all three arrangements. Only the room list scrolls. */
+/* Avatar-over-name room strip. Only the room list scrolls. */
 .team-bar {
   display: flex;
   align-items: center;
@@ -63,22 +63,6 @@
 .crew-room.on .nm { font-weight: 600; }
 .crew-room .avw { position: relative; flex: none; display: flex; }
 .crew-room .av { --avatar-size: 36px; border-radius: var(--ui-radius); }
-
-/* Keep hit targets fixed while inspecting another room in compact mode. */
-.app-shell:is([data-crew="inline"], [data-crew="compact"]) .team-bar { height: 64px; }
-.app-shell:is([data-crew="inline"], [data-crew="compact"]) .crew-room {
-  flex-direction: row;
-  width: auto;
-  height: 54px;
-  gap: 11px;
-  padding: 0 12px 0 10px;
-}
-.app-shell:is([data-crew="inline"], [data-crew="compact"]) .crew-room .nm {
-  max-width: 9em;
-  font-size: var(--text-sm);
-}
-.app-shell[data-crew="compact"] .crew-room:not(.on) { padding-inline: 9px; }
-.app-shell[data-crew="compact"] .crew-room:not(.on) .nm { display: none; }
 
 /* Context tracks follow the avatar outline rather than taking up a line of text. */
 .crew-room .ctx-ring {
@@ -243,7 +227,4 @@
 .crew-room:not(:focus-visible) .crew-tip:not([hidden]) {
   animation-delay: 80ms;
   animation-fill-mode: backwards;
-}
-.app-shell[data-crew="compact"] .crew-room.on .nm {
-  animation: roomIn var(--t-fast) var(--ease-out);
 }

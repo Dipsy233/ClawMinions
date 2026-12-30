@@ -38,6 +38,7 @@ const {
   getUserPreferences,
   applyTypographyPreferences,
   saveUserPreferences,
+  updateUserPreferences,
 } = await import('data:text/javascript;base64,' + Buffer.from(prefResult.outputFiles[0].text).toString('base64'));
 
 test('reconnect blocks sends until restoration completes and retains a failed run for retry', async () => {
@@ -149,16 +150,19 @@ test('obsolete preference fields and values are ignored without discarding unrel
   const normalized = normalizeUserPreferences(raw);
   assert.deepEqual(normalized, { ...DEFAULT_USER_PREFERENCES, language: 'en',
     dmSoundEnabled: false, resetDirectedTargetAfterSend: false, uiFontScale: 'comfortable' });
-  for (const avatarPreset of ['claw', 'minimal']) {
-    const oldPreferences = { ...raw, avatarPreset };
-    assert.deepEqual(normalizeUserPreferences(oldPreferences), normalized);
-    const store = new Map([['clawminions.desktop.preferences.v1', JSON.stringify(oldPreferences)]]);
-    const storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
-    assert.deepEqual(loadUserPreferences(storage), normalized);
-    saveUserPreferences(normalized, storage);
-    const saved = JSON.parse(store.get('clawminions.desktop.preferences.v1'));
-    assert.equal(saved.avatarPreset, 'kaomoji');
-    assert.equal('wordStyle' in saved, false);
+  for (const crewStyle of ['stack', 'inline', 'compact']) {
+    for (const avatarPreset of ['claw', 'minimal']) {
+      const oldPreferences = { ...raw, avatarPreset, crewStyle };
+      assert.deepEqual(normalizeUserPreferences(oldPreferences), normalized);
+      const store = new Map([['clawminions.desktop.preferences.v1', JSON.stringify(oldPreferences)]]);
+      const storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
+      assert.deepEqual(loadUserPreferences(storage), normalized);
+      saveUserPreferences(normalized, storage);
+      const saved = JSON.parse(store.get('clawminions.desktop.preferences.v1'));
+      assert.equal(saved.avatarPreset, 'kaomoji');
+      assert.equal('wordStyle' in saved, false);
+      assert.equal('crewStyle' in saved, false);
+    }
   }
   assert.equal(normalizeUserPreferences({ theme: 'orange' }).theme, 'orange');
   assert.equal(normalizeUserPreferences({ theme: 'reef' }, { ...DEFAULT_USER_PREFERENCES, theme: 'pink' }).theme, 'pink');
@@ -168,14 +172,25 @@ test('project preferences ignore removed fields and typography does not write ob
   const previousWindow = globalThis.window;
   const previousDocument = globalThis.document;
   const raw = { wordStyle: 'ship', theme: 'reef', avatarPreset: 'minimal', codeFontScale: 'comfortable', dmSoundEnabled: false };
-  globalThis.window = { localStorage: { getItem: () => JSON.stringify(raw) } };
+  const store = new Map();
+  globalThis.window = { localStorage: { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) } };
   t.after(() => { globalThis.document = previousDocument; selectPreferenceProject(''); globalThis.window = previousWindow; });
-  selectPreferenceProject('/legacy-ui-settings');
-  assert.equal(getUserPreferences().codeFontScale, 'comfortable');
-  assert.equal(getUserPreferences().dmSoundEnabled, false);
-  assert.equal(getUserPreferences().theme, 'yellow');
-  assert.equal(getUserPreferences().avatarPreset, 'kaomoji');
-  assert.equal('wordStyle' in getUserPreferences(), false);
+  for (const crewStyle of ['stack', 'inline', 'compact']) {
+    const workspace = `/legacy-ui-settings-${crewStyle}`;
+    const key = `clawminions.desktop.preferences.v1.project:${workspace}`;
+    store.set(key, JSON.stringify({ ...raw, crewStyle }));
+    selectPreferenceProject(workspace);
+    assert.equal(getUserPreferences().codeFontScale, 'comfortable');
+    assert.equal(getUserPreferences().dmSoundEnabled, false);
+    assert.equal(getUserPreferences().theme, 'yellow');
+    assert.equal(getUserPreferences().avatarPreset, 'kaomoji');
+    assert.equal('wordStyle' in getUserPreferences(), false);
+    assert.equal('crewStyle' in getUserPreferences(), false);
+    updateUserPreferences({ autoFollowDmTarget: false }, 'project');
+    assert.deepEqual(JSON.parse(store.get(key)), {
+      codeFontScale: 'comfortable', dmSoundEnabled: false, autoFollowDmTarget: false,
+    });
+  }
   const values = {};
   const dataset = {};
   globalThis.document = { documentElement: { dataset, style: { setProperty: (key, value) => { values[key] = value; } } } };
