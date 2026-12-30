@@ -157,24 +157,76 @@ test('shell truncates stdout/stderr, enforces timeout and accepts abort', async 
   catch (error) { assert.match(String(error), /abort|signal|kill/i); }
 });
 
+test('shell pre-launch cancellation rejects its reason without starting the command', async t => {
+  const dir = await fixture(t);
+  const shell = createWorkspaceCapabilities().find(c => c.name === 'shell')!;
+  await writeFile(join(dir, 'marker.cjs'), "require('node:fs').writeFileSync('started', '')");
+  for (const beforeInvoke of [true, false]) {
+    const controller = new AbortController();
+    const reason = new Error(`Cancelled ${beforeInvoke ? 'before invocation' : 'during baseline'}`);
+    if (beforeInvoke) controller.abort(reason);
+    const pending = shell.execute({ command: 'node marker.cjs' }, ctx(dir, controller.signal));
+    // snapshotShellFiles first awaits realpath, so this cancels before runShell starts.
+    if (!beforeInvoke) controller.abort(reason);
+    await assert.rejects(pending, error => error === reason);
+    await assert.rejects(access(join(dir, 'started')), { code: 'ENOENT' });
+  }
+});
+
 test('shell timeout and in-flight abort reap the command and its worker before returning', async t => {
   const dir = await fixture(t);
   const shell = createWorkspaceCapabilities().find(c => c.name === 'shell')!;
   // Even if cleanup regresses, the fixture processes have finite lifetimes.
   await writeFile(join(dir, 'parent.cjs'), `
-    const worker = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 8000)']);
-    console.log(process.pid, worker.pid);
+    const worker = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 20000)']);
+    const pids = process.pid + ' ' + worker.pid;
+    process.stdout.write(pids + '\\n', () => require('node:fs').writeFileSync(process.argv[2], pids));
   `);
   for (const abort of [false, true]) {
     const controller = new AbortController();
-    const timer = abort ? setTimeout(() => controller.abort(), 1200) : undefined;
-    const result = await shell.execute({ command: 'node parent.cjs', timeoutMs: abort ? 6000 : 1200 }, ctx(dir, controller.signal)) as { timedOut: boolean; aborted: boolean; stdout: string };
-    clearTimeout(timer);
-    assert.equal(result.aborted, abort);
-    assert.equal(result.timedOut, !abort);
-    assert.match(result.stdout.trim(), /^\d+ \d+$/);
-    for (const pid of result.stdout.trim().split(' ').map(Number)) {
-      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `PID ${pid} survived cancellation`);
+    const readyFile = `ready-${abort}.txt`;
+    // Only advance the timeout after both real OS processes have started.
+    if (!abort) t.mock.timers.enable({ apis: ['setTimeout'] });
+    const pending = shell.execute({ command: `node parent.cjs ${readyFile}`, timeoutMs: abort ? 6000 : 1200 }, ctx(dir, controller.signal));
+    void pending.catch(() => {}); // Readiness may fail before the result is awaited.
+    let poll: NodeJS.Timeout | undefined;
+    try {
+      const started = Date.now();
+      const ready = new Promise<string>((resolve, reject) => {
+        // setInterval and Date are real, independently bounding the readiness wait.
+        poll = setInterval(() => {
+          if (Date.now() - started >= 6000) return reject(new Error('Command and worker did not become ready'));
+          void readFile(join(dir, readyFile), 'utf8').then(pids => {
+            if (/^\d+ \d+$/.test(pids)) resolve(pids);
+          }, error => {
+            if (error.code !== 'ENOENT') reject(error);
+          });
+        }, 20);
+      });
+      const pids = await Promise.race([ready, pending.then(() => { throw new Error('Command exited before becoming ready'); })]);
+      clearInterval(poll);
+      assert.match(pids, /^\d+ \d+$/);
+      for (const pid of pids.split(' ').map(Number)) assert.doesNotThrow(() => process.kill(pid, 0), `PID ${pid} was not running before cancellation`);
+      const cancelledAt = Date.now();
+      if (abort) controller.abort();
+      else {
+        t.mock.timers.tick(1200);
+        // killProcessTree completion and its pipe-cleanup fallback need real timers.
+        t.mock.timers.reset();
+      }
+      const result = await pending as { timedOut: boolean; aborted: boolean; stdout: string };
+      assert.ok(Date.now() - cancelledAt < 5000, 'cancellation must reap processes before their natural exit');
+      assert.equal(result.aborted, abort);
+      assert.equal(result.timedOut, !abort);
+      assert.equal(result.stdout.trim(), pids);
+      for (const pid of pids.split(' ').map(Number)) {
+        assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `PID ${pid} survived cancellation`);
+      }
+    } finally {
+      clearInterval(poll);
+      if (!abort) t.mock.timers.reset();
+      controller.abort();
+      await pending.catch(() => {});
     }
   }
 });
