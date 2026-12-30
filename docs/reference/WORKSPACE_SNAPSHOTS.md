@@ -2,6 +2,8 @@
 
 实现：[`src/capabilities/workspace/index.ts`](../../src/capabilities/workspace/index.ts)、[`src/adapters/attachments/index.ts`](../../src/adapters/attachments/index.ts)、[`src/adapters/snapshot/index.ts`](../../src/adapters/snapshot/index.ts)。工作区工具与内容寻址图片附件仓只依赖 Node 内置库（零第三方图像处理依赖），是编排防踩踏软边界而非 OS 安全沙箱。
 
+共用工作区领域入口是 [`src/workspace/index.ts`](../../src/workspace/index.ts)：[`path-policy.ts`](../../src/workspace/path-policy.ts) 承载相对路径、保留目录与符号链接策略；[`file-errors.ts`](../../src/workspace/file-errors.ts) 承载工具与附件读取共用的面向模型文件错误说明。后者包含缺失文件时的协作提示，属于工作区语义，不放入业务无关的 `shared` 或 Node 平台层。
+
 ---
 
 ## 1. 路径边界、受控附件仓、写域与 CAS

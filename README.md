@@ -28,3 +28,7 @@ On first launch, copy the generated `~/.clawminions/models/example.json` to `def
 ```bash
 clawminions --model default "Build a searchable documentation homepage for this project"
 ```
+
+## Development
+
+Start with the [development documentation](docs/README.md) for the source map, module references, and validation commands.

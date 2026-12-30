@@ -9,7 +9,10 @@
 1. **内核极薄**：[`src/core/`](../src/core/runtime/index.ts) 只保留纯调度、能力授权与邮箱原语，**严禁**导入模型 SDK、文件系统、子进程或 Git。
 2. **端口倒置**：外部效应全部通过 [`src/core/types/index.ts`](../src/core/types/index.ts) 声明的接口（`Runner`、`ModelAdapter`、`Telemetry`、`SnapshotAdapter`）注入；Runner 通过 `context.invoke` 调用能力，由 `CapabilityRegistry` 鉴权；能力拿到的 `RuntimePort` 绑定本轮调用成员，不能代其他成员执行组织操作或使用宿主 `sendFromUser`。
 3. **UI 与模型层隔离**：共享展示词包、终端、桌面端与移动端的界面文案、配色、头像和品牌标识仅作用于前端显示，绝不进入模型上下文或 `.clawminions` 账本，也不影响调度行为。
-4. **前端无关数据层**：[`src/shared/view/`](../src/shared/view/index.ts) 是运行时事件与所有展示界面之间**唯一**的稳定边界。它不导入 `src/tui/`、`src/cli/`、`src/adapters/`、`src/capabilities/`，也不包含终端转义码或 DOM；`src/tui/` 与 `desktop/` 均只从其 barrel 导入（桌面端经 `@claw-view` 别名）。详见 [SHARED.md](reference/SHARED.md)。
+4. **前端无关视图边界**：[`src/presentation/view/index.ts`](../src/presentation/view/index.ts) 是运行时事件到各端视图投影的稳定公开入口。`view/` 与 [`copy/`](../src/presentation/copy/index.ts) 是自包含的纯数据/词包层，不包含 DOM、终端转义码或渲染逻辑；[`web/`](../src/presentation/web/) 是纯 Web 原语，不导入 Tauri/Capacitor 平台 API。各端只消费公开入口；桌面/移动端经 `@claw-view` 与 `@claw-web/components/*`、`lib/*`、CSS 等公开子路径消费。Web 层可复用 `shared/model-protocol.ts` 纯协议工具，不反向依赖后端或终端实现。详见 [PRESENTATION.md](reference/PRESENTATION.md)。
+5. **生产组合根与入口分离**：[`src/backend/index.ts`](../src/backend/index.ts) 的 `openBackend` 组合资源、会话与控制桥接；后端不依赖 CLI、TUI 或桌面端。CLI、Debug 与桌面 Worker 复用 `openBackend` 组合逻辑；参数、传输、展示及后端实例的创建/清理在入口适配。插件与宿主控制端口定义在公开纯类型叶 [`backend/contracts.ts`](../src/backend/contracts.ts)；`BackendBridge` 是主名称，`CliRuntimeBridge` 保留为兼容类型别名，契约不依赖后端组合根。
+6. **配置与应用聚合分离**：[`src/config/index.ts`](../src/config/index.ts) 只承担配置发现、读取、校验与持久化，不反向依赖 `plugins/`、`backend/` 或 `runs/`；双层环境与插件/MCP/技能资源聚合归 `backend/resources/`。[`plugins/index.ts`](../src/plugins/index.ts) 负责插件管理，[`plugins/manifest.ts`](../src/plugins/manifest.ts) 是可独立使用的公开清单叶入口。控制契约与插件类型之间仅有 type-only 引用，不构成运行时互依。
+7. **基础能力与持久档案归属**：[`platform/index.ts`](../src/platform/index.ts) 只放业务无关的 Node I/O 与进程原语；[`workspace/index.ts`](../src/workspace/index.ts) 负责目录布局、迁移和路径策略；`shared/` 仅保留无业务副作用的纯工具公开叶。上述低层模块不反依赖业务编排或展示层。[`runs/index.ts`](../src/runs/index.ts) 管档案发现、索引、交换与清理，不代替 Runtime 或 telemetry writer；[`trace/index.ts`](../src/trace/index.ts) 只做离线分析与报告。
 
 ---
 

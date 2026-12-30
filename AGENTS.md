@@ -74,7 +74,7 @@
 
 ## 4. 工程红线
 
-1. **模块边界**：模块间只走公开接口（`src/core/types/index.ts`、`src/host/index.ts`、各模块 `index.ts`），不穿透内部文件，不共享可变状态，不在核心调度里堆特例。
+1. **模块边界**：模块间只走公开接口（各模块 `index.ts`，以及显式公开叶 `src/backend/contracts.ts`、`src/plugins/manifest.ts`、`src/shared/` 纯工具与 `@claw-web` 公开子路径），不穿透内部文件，不共享可变状态，不在核心调度里堆特例。
 2. **内核极薄**：`src/core/` 只做调度、鉴权和邮箱，不导入模型 SDK、文件系统、子进程或 Git。
 3. **统一鉴权**：工具调用经 `context.invoke()`，不开旁路。
 4. **提示词极简零偏置**：遵守第 2 节“模型优先”，不写岗位模板、业务举例或针对测试题的技巧。
@@ -92,7 +92,7 @@
 | 成员怎么交流（改 `send`/`sleep`/`wait`/提醒前必读） | [docs/交流逻辑.md](docs/交流逻辑.md) |
 | 初次上手：源码地图、调用链、系统边界 | [docs/DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md) |
 | 跨模块硬边界、授权/预算/取消不变量 | [docs/IMPLEMENTATION_CONTRACT.md](docs/IMPLEMENTATION_CONTRACT.md) |
-| 共享工具与视图数据层 | [docs/reference/SHARED.md](docs/reference/SHARED.md) |
+| 跨端视图投影、展示词包与 Web 原语 | [docs/reference/PRESENTATION.md](docs/reference/PRESENTATION.md) |
 | 核心调度、邮箱、等待拓扑、预算与 `hydrate` | [docs/reference/CORE.md](docs/reference/CORE.md) |
 | 组织工具（`hire`/`configure`/`send`/`wait`/`sleep`） | [docs/reference/ORG_CAPABILITIES.md](docs/reference/ORG_CAPABILITIES.md) |
 | 模型适配器（4 协议 SSE）、`LlmRunner`、KV 缓存保活 | [docs/reference/MODELS.md](docs/reference/MODELS.md) |
@@ -100,10 +100,10 @@
 | 成员级上下文压缩（Compact） | [docs/design/COMPACT.md](docs/design/COMPACT.md) |
 | 终端界面（`inline`/`dashboard`）、`/` 命令、配色与头像 | [docs/reference/TUI.md](docs/reference/TUI.md) |
 | 桌面端（Tauri v2）代码结构、NDJSON 协议、前端分层 | [docs/reference/DESKTOP.md](docs/reference/DESKTOP.md) |
-| CLI 参数/退出码、双层配置与构建脚本 | [docs/reference/CLI_CONFIG.md](docs/reference/CLI_CONFIG.md) |
-| `.clawminions/runs/` 事件目录、`LedgerSummary`、`trace` | [docs/reference/TELEMETRY_TRACE.md](docs/reference/TELEMETRY_TRACE.md) |
+| CLI 参数/退出码、配置、后端组合与构建更新 | [docs/reference/CLI_CONFIG.md](docs/reference/CLI_CONFIG.md) |
+| 运行档案与索引、事件账本、离线 `trace` | [docs/reference/TELEMETRY_TRACE.md](docs/reference/TELEMETRY_TRACE.md) |
 | `ClawPluginAPI`、MCP 桥接、`SKILL.md` 扩展 | [docs/reference/PLUGINS_EXTENSIONS.md](docs/reference/PLUGINS_EXTENSIONS.md) |
-| 测试覆盖清单（按类别与验证命令见测试参考） | [docs/reference/TESTING.md](docs/reference/TESTING.md) |
+| 测试职责归属、执行入口与证据边界 | [docs/reference/TESTING.md](docs/reference/TESTING.md) |
 | Tauri v2 + React 19 桌面端使用与打包 | [desktop/README.md](desktop/README.md) |
 | Capacitor 7 + React 19 局域网移动端结构与构建 | [mobile/README.md](mobile/README.md) |
 
@@ -117,8 +117,8 @@
 
 ```powershell
 npm run check                                           # tsc 类型检查（src/）+ 单元测试
-npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
+npm run build                                           # 编译 dist/、打单文件 bundle
 npm run pack -- --target=cli                            # 统一打包入口（cli / release / desktop / all）
-node --import tsx scripts/dev/test.mjs desktop/bridge    # 桌面桥接与组件回归（改 desktop/ 或 runtime 时必跑）
+node --import tsx scripts/dev/test.mjs desktop/tests     # 桌面 Node 回归（改 desktop/ 或 runtime 时必跑）
 npm --prefix mobile test                                # 移动端单测回归（改 mobile/ 或 LAN 桥接时必跑）
 ```

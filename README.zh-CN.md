@@ -28,3 +28,7 @@ clawminions
 ```bash
 clawminions --model default "给这个项目做一个带搜索功能的文档首页"
 ```
+
+## 开发
+
+源码地图、模块参考与验证命令见[开发文档导航](docs/README.md)。

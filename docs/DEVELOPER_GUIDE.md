@@ -6,47 +6,47 @@
 
 ## 1. 源码地图
 
-按公开入口定位模块；终端与跨端展示层的逐文件索引见 [TUI 参考](reference/TUI.md) 与 [共享层参考](reference/SHARED.md)。
+按职责和公开入口定位模块；接口细则与内部文件索引留在对应单点参考，不在此重复。
 
-| 文件 | 核心导出 | 职责 |
+| 模块 / 公开入口 | 职责 | 单点参考 |
 | :--- | :--- | :--- |
-| [`src/index.ts`](../src/index.ts) | 根 SDK barrel | 聚合导出类型、Runtime、Runner、Adapter、能力、宿主与 TUI API |
-| [`src/core/types/index.ts`](../src/core/types/index.ts) | 边界类型、默认值与端口 | 共享类型与 `RuntimePort`/`Runner`/`ModelAdapter`/`Telemetry`/`SnapshotAdapter` |
-| [`src/core/capability/index.ts`](../src/core/capability/index.ts) | `CapabilityRegistry` | 注册、别名归一、`bundle:<name>` 展开、延迟激活与授权校验 |
-| [`src/core/mailbox/index.ts`](../src/core/mailbox/index.ts) | `Mailboxes` | 双向联系拓扑、FIFO 队列、批量消费与清理 |
-| [`src/core/runtime/index.ts`](../src/core/runtime/index.ts) | `Runtime` | 调度、成员控制、等待拓扑、预算与恢复；见 [CORE.md](reference/CORE.md) |
-| [`src/runners/llm-loop/index.ts`](../src/runners/llm-loop/index.ts) | `LlmRunner`, `buildSystemPrompt` | 对外 barrel；实现分为 `runner.ts`（循环）/`tool-batch.ts`（并发批执行与错误分类）/`prompt.ts`（提示词）/`wire.ts`（参数修复与历史折叠）/`compact.ts`（压缩）/`stream.ts`（流式节流） |
-| [`src/runners/llm-loop/compact.ts`](../src/runners/llm-loop/compact.ts) | 成员级压缩规划与摘要 | 窗口/次数触发检查、完整工具组切分、增量摘要与 SHA-256 校验 |
-| [`src/adapters/llm/index.ts`](../src/adapters/llm/index.ts) | `OpenAIAdapter` (`MultiProtocolAdapter`) | `fetch` 传输、指数退避重试、SSE 空闲超时、凭据掩码与 `preflight`；SSE 读取与响应工具在 `transport.ts` |
-| [`src/adapters/llm/protocols/`](../src/adapters/llm/protocols/index.ts) | 四协议编解码器 | `index.ts` 统一分发 + `shared.ts` 公共编解码辅助 + `openai-chat`/`responses`/`anthropic`/`gemini` 四协议子模块 |
-| [`src/adapters/snapshot/index.ts`](../src/adapters/snapshot/index.ts) | `createSnapshotAdapter` | 对外入口；`local.ts` 快照/恢复/GC、`git.ts` 私有 index 与 blob 读写、`files.ts` 遍历/哈希/排除、`types.ts` 清单类型 |
-| [`src/adapters/telemetry/index.ts`](../src/adapters/telemetry/index.ts) | `FileTelemetry`, `LedgerSummary` | JSONL 事件（过滤 `ephemeral`）、原子状态落盘、费用与缓存汇总 |
-| [`src/capabilities/org/index.ts`](../src/capabilities/org/index.ts) | `createOrgCapabilities` 等 | 对外 barrel；`schemas.ts` 参数 Schema、`seed.ts` 授权/seedFiles 归一、`tools.ts` 组织/快照/发现/通知工具 |
-| [`src/capabilities/workspace/index.ts`](../src/capabilities/workspace/index.ts) | `createWorkspaceCapabilities`, `WorkspaceTracker` | 对外 barrel；`tools.ts` 工具装配、`text.ts` 有界输出、`fs.ts` 路径/原子写/队列、`snapshot.ts` Git 统计、`read.ts` 切片读取、`edit.ts` 编辑算法、`shell.ts` 执行、`tracker.ts` CAS、`path-scope.ts` 写域 |
-| [`src/capabilities/mcp/index.ts`](../src/capabilities/mcp/index.ts) | `connectMcpCapabilities` | 能力包装与错误隔离；`transport.ts` 承载 `stdio` / Streamable HTTP 客户端，`types.ts` 配置与状态类型（默认 `deferred`） |
-| [`src/capabilities/skills/index.ts`](../src/capabilities/skills/index.ts) | `discoverSkills`, `createSkillCapability` | `SKILL.md` 扫描、按需 `skill` 工具与 `/skill:<name>` 展开 |
-| [`src/host/index.ts`](../src/host/index.ts) | `PluginRegistry`, `CliRuntimeBridge`, `CliTuiHost`, `createPluginScaffold` 等 | 扩展宿主 barrel；拆分 `host/plugin-types.ts`（插件契约）、`host/types.ts`（宿主接口）、`host/plugins.ts`（归属追踪/事务回滚/UI 槽位/隔离派发）、`host/plugin-config.ts`（双层 Schema 校验与持久化）、`host/plugin-scaffold.ts`（脚手架生成） |
-| [`src/config/`](../src/config/index.ts) | `loadConfig`, `loadClawEnvironment`, `listRecentRuns`, `exportRunArchive`, `importRunArchive` 等 | 配置域模块：`types`/`schema` 校验、`paths`、`limits`、`profiles`、`scaffold`、`settings`、`agents-md`、`extensions`（插件/MCP 发现）、`environment`、`runs-index`、`run-archive`、`workspace-state` |
-| [`src/backend/index.ts`](../src/backend/index.ts) | `openBackend`, `DEFAULT_PRIME_PROMPT`, `analyzeRun` 等 | 共享后端：`resource-coordinator.ts`（插件/MCP/技能/配置与热重载）、`runtime-bridge.ts`（`CliRuntimeBridge`）、`session-*.ts`（多会话生命周期）、`prompt.ts`、`event-log.ts`、`profiles-view.ts`、`resource-status.ts`、`resume.ts` 与 `trace*.ts`（轨迹分析与报告） |
-| [`src/cli/index.ts`](../src/cli/index.ts) | `main` | CLI 入口（`run`/`resume`/`watch`/`trace`/`update`/待命）、参数与终端交互；`headless-runner.ts` 负责非交互执行与展示 |
-| [`src/debug/index.ts`](../src/debug/index.ts) | `openDebugSession` | [后端黑盒调试](reference/TESTING.md#debug)：进程内启动、续跑与事件观察，不经 CLI |
-| [`src/prompts/prime.txt`](../src/prompts/prime.txt) | 初始编排提示词 | 极简领域中性的 `orchestrator` 启动指引 |
-| [`src/shared/`](../src/shared/view/index.ts) | `parseJsonc`, `workspace*Dir`, `resolveLatestRunDir`, `APP_VERSION`, `RunView`, `reduce`, `Store` | 跨模块公共工具、前端无关视图 `view/`、展示词包 `ui-copy/` 与 Web 组件 `web/`；见 [SHARED.md](reference/SHARED.md) |
-| [`src/tui/`](../src/tui/index.ts) | `launchCliTui`, `watchRunTui`, `createTuiPlugin` | `inline` / `dashboard` 终端前端、配色与头像、多语言文案包与数据源 |
+| [`src/index.ts`](../src/index.ts) | 根 SDK 聚合出口；实现归属以下各模块 | — |
+| [`src/core/types/index.ts`](../src/core/types/index.ts) | 共享边界类型、默认值与可替换端口 | [CORE.md](reference/CORE.md) |
+| [`src/core/runtime/index.ts`](../src/core/runtime/index.ts)、[`capability/index.ts`](../src/core/capability/index.ts)、[`mailbox/index.ts`](../src/core/mailbox/index.ts) | 纯调度、成员与等待拓扑、预算恢复、能力鉴权和异步邮箱 | [CORE.md](reference/CORE.md) |
+| [`src/runners/llm-loop/index.ts`](../src/runners/llm-loop/index.ts) | `LlmRunner`、提示词组装、工具批执行、历史折叠与成员级压缩 | [MODELS.md](reference/MODELS.md)、[COMPACT.md](design/COMPACT.md) |
+| [`src/adapters/llm/index.ts`](../src/adapters/llm/index.ts) | 模型传输、四协议编解码、SSE、重试与请求并发 | [MODELS.md](reference/MODELS.md) |
+| [`src/adapters/attachments/index.ts`](../src/adapters/attachments/index.ts)、[`snapshot/index.ts`](../src/adapters/snapshot/index.ts) | 附件存取与惰性图片引用、工作区快照与恢复 | [WORKSPACE_SNAPSHOTS.md](reference/WORKSPACE_SNAPSHOTS.md) |
+| [`src/adapters/telemetry/index.ts`](../src/adapters/telemetry/index.ts) | `FileTelemetry` 事件与状态落盘、费用和缓存账本；不负责档案发现 | [TELEMETRY_TRACE.md](reference/TELEMETRY_TRACE.md) |
+| [`src/capabilities/org/index.ts`](../src/capabilities/org/index.ts) | 组织、显式通信、发现、通知与快照工具 | [ORG_CAPABILITIES.md](reference/ORG_CAPABILITIES.md) |
+| [`src/capabilities/workspace/index.ts`](../src/capabilities/workspace/index.ts) | 文件与 Shell 工具装配、CAS 和写域检查 | [WORKSPACE_SNAPSHOTS.md](reference/WORKSPACE_SNAPSHOTS.md) |
+| [`src/capabilities/mcp/index.ts`](../src/capabilities/mcp/index.ts)、[`skills/index.ts`](../src/capabilities/skills/index.ts) | MCP 传输与能力包装、技能发现与按需加载 | [PLUGINS_EXTENSIONS.md](reference/PLUGINS_EXTENSIONS.md) |
+| [`src/plugins/index.ts`](../src/plugins/index.ts)、[`plugins/manifest.ts`](../src/plugins/manifest.ts) | 插件清单与发现、加载注册、生命周期、插件配置和脚手架 | [PLUGINS_EXTENSIONS.md](reference/PLUGINS_EXTENSIONS.md) |
+| [`src/config/index.ts`](../src/config/index.ts) | 配置读取、校验与持久化，模型组、预算、偏好、信任与 dotenv；不做应用资源聚合 | [CLI_CONFIG.md](reference/CLI_CONFIG.md) |
+| [`src/backend/index.ts`](../src/backend/index.ts)、[`backend/contracts.ts`](../src/backend/contracts.ts) | 生产组合根 `openBackend`；`resources/` 聚合环境与资源生命周期，`sessions/` 创建/保活/恢复会话，`bridge/` 提供多会话控制；`contracts.ts` 是纯类型控制端口。内置领队指令在 `orchestrator-instructions.ts` | [CLI_CONFIG.md](reference/CLI_CONFIG.md)、[实现契约](IMPLEMENTATION_CONTRACT.md) |
+| [`src/runs/index.ts`](../src/runs/index.ts) | 持久运行档案的历史发现、索引、归档交换与清理；不负责 Runtime 调度或 telemetry 写入 | [TELEMETRY_TRACE.md](reference/TELEMETRY_TRACE.md) |
+| [`src/workspace/index.ts`](../src/workspace/index.ts) | 工作区目录布局、旧目录迁移、保留路径与文件错误处理策略 | [CLI_CONFIG.md](reference/CLI_CONFIG.md)、[WORKSPACE_SNAPSHOTS.md](reference/WORKSPACE_SNAPSHOTS.md) |
+| [`src/trace/index.ts`](../src/trace/index.ts) | 离线读取运行记录、分析与文本/HTML 报告；不启动后端会话 | [TELEMETRY_TRACE.md](reference/TELEMETRY_TRACE.md) |
+| [`src/platform/index.ts`](../src/platform/index.ts) | 业务无关的 Node 文件原子写入、JSON 读取、进程树终止与图片路径判定 | [实现契约](IMPLEMENTATION_CONTRACT.md) |
+| [`src/shared/`](../src/shared/) | 无业务副作用的纯工具公开叶：`abort`、`guards`、`jsonc`、`image-ext`、`model-protocol`；没有聚合 barrel | [实现契约](IMPLEMENTATION_CONTRACT.md) |
+| [`src/updates/index.ts`](../src/updates/index.ts) | 版本常量、SemVer、发布更新检测与平台资产匹配 | [CLI_CONFIG.md](reference/CLI_CONFIG.md#4-发布链与更新渠道) |
+| [`src/presentation/view/index.ts`](../src/presentation/view/index.ts)、[`copy/index.ts`](../src/presentation/copy/index.ts)、[`web/`](../src/presentation/web/) | 跨端纯视图投影、展示词包和 Web 原语；逻辑入口为 `@claw-view` 与 `@claw-web` 公开子路径 | [PRESENTATION.md](reference/PRESENTATION.md) |
+| [`src/cli/index.ts`](../src/cli/index.ts) | CLI 参数与命令、终端交互与非交互展示 | [CLI_CONFIG.md](reference/CLI_CONFIG.md) |
+| [`src/debug/index.ts`](../src/debug/index.ts) | 进程内后端黑盒调试，跳过 CLI 与展示层 | [TESTING.md](reference/TESTING.md#debug) |
+| [`src/tui/index.ts`](../src/tui/index.ts) | `inline` / `dashboard` 终端前端、配色、头像与数据源 | [TUI.md](reference/TUI.md) |
 
 配套工程目录：
-- `tests/`：按 `src/` 分层组织（含 `core/`、`capabilities/`、`runtime/`、`runners/`、`frontend/`、`cli/`、`debug/`、`config/`），覆盖清单见 [TESTING.md](reference/TESTING.md)。
-- `scripts/`：按用途分组 —— `build/`（`copy-assets.mjs`、`build-bundle.mjs`）、`package/`（`pack.mjs` 统一入口、`dist.mjs`、`build-release.mjs`、`set-version.mjs`、`build.ps1`）、`install/`（`install.ps1`/`install.sh`）、`dev/`（`bench-scale.mjs`、`test.mjs`、`debug.ts`）。统一入口：`npm run pack -- --target=cli|release|desktop|all`。
-- `desktop/`：独立 **Tauri v2 + React 19** 桌面端（通过 [`desktop/bridge/server.mjs`](../desktop/bridge/server.mjs) NDJSON 桥接 `CliTuiHost`）；代码结构见 [DESKTOP.md](reference/DESKTOP.md)，使用与打包见 [desktop/README.md](../desktop/README.md)。
-- `mobile/`：独立 **Capacitor 7 + React 19** 局域网移动端（对接桌面端 LAN 网关）；结构与构建见 [mobile/README.md](../mobile/README.md)。
+- `tests/`：按主要被测职责归类；跨模块用例放 `integration/`，边界规则放 `architecture/`，入口和覆盖摘要见 [TESTING.md](reference/TESTING.md)。
+- `scripts/`：`build/` 构建，`package/` 打包与版本链，`install/` 安装，`dev/` 测试、调试与基准。统一打包入口为 `npm run pack -- --target=cli|release|desktop|all`。
+- `desktop/`：独立 **Tauri v2 + React 19** 桌面端；[`desktop/bridge/server.mjs`](../desktop/bridge/server.mjs) 通过 NDJSON 提供宿主桥接与 LAN 网关，前端按功能组织。结构与边界见 [DESKTOP.md](reference/DESKTOP.md)，使用与打包见 [desktop/README.md](../desktop/README.md)。
+- `mobile/`：独立 **Capacitor 7 + React 19** LAN 客户端，负责移动交互与本地草稿/偏好，不持有运行内核；见 [mobile/README.md](../mobile/README.md)。
 
 ---
 
 ## 2. 端到端运行链路
 
-1. **入口与共享后端**：CLI 解析参数后在 `run`/`resume` 调用 `openBackend`；Debug 直接调用它，跳过 CLI、TTY 与展示层。后端先将旧 `<workspace>/.claw` 运行数据尽力迁移至 `.clawminions/`（冲突项转存 `.clawminions/.legacy/`，失败则保留原状/告警并兼容回退读取）。加载 `.env`；未传 `--config` 时由 `loadClawEnvironment` 合并全局 `~/.clawminions/` 与项目 `.clawminions/`（触发 `onModelSwitch`），传 `--config` 时走确定性单文件模式。
+1. **入口与共享后端**：CLI 解析参数后在 `run`/`resume` 调用 `openBackend`；Debug 直接调用它，跳过 CLI、TTY 与展示层；桌面单工作区 Worker 从公开 SDK 调用它，复用相同组合逻辑，再向长期 Host 转发 NDJSON 帧。后端先将旧 `<workspace>/.claw` 运行数据尽力迁移至 `.clawminions/`（冲突项转存 `.clawminions/.legacy/`，失败则保留原状/告警并兼容回退读取）。加载 `.env`；未传 `--config` 时由 `loadClawEnvironment` 合并全局 `~/.clawminions/` 与项目 `.clawminions/`（触发 `onModelSwitch`），传 `--config` 时走确定性单文件模式。
 2. **适配器预检与目录创建**：构建 `OpenAIAdapter`。有目标启动时先对激活模型组执行静态 `preflight()`，通过后才创建 `.clawminions/runs/<runId>/` 与 `FileTelemetry`（无目标交互待命时先挂载 TUI，提交首条目标再建运行目录）。
-3. **宿主挂载与启动**：共享后端构建 `CliRuntimeBridge`。CLI 在 TTY 且无 `--plain`/`--verbose` 时挂载 `launchCliTui`（支持 `/new`、`/resume`、`/model`、`/budget` 等多会话保活与热切换）。无论从哪个入口提交，后端均以 `name: 'orchestrator'`、全部可转授能力及连通 `"user"` 联系端点调用 `Runtime.start()`（`resume` 走 `Runtime.hydrate` 并复用原运行目录追加事件/日志/累计账本）。
+3. **宿主挂载与启动**：共享后端构建 `BackendBridge` 控制端口（保留 `CliRuntimeBridge` 兼容类型名）。CLI 在 TTY 且无 `--plain`/`--verbose` 时挂载 `launchCliTui`（支持 `/new`、`/resume`、`/model`、`/budget` 等多会话保活与热切换）。无论从哪个入口提交，后端均以 `name: 'orchestrator'`、全部可转授能力及连通 `"user"` 联系端点调用 `Runtime.start()`（`resume` 走 `Runtime.hydrate` 并复用原运行目录追加事件/日志/累计账本）。
 4. **邮箱调度与工具循环**（`Runtime` + `LlmRunner`）：同一成员绝不重入，工具批次结束后、下一模型请求前收取新消息。普通文本留在成员自身历史，显式 `sleep` 才正常结束本轮。`LlmRunner` 保持 `messages[0]` 静态前缀保活云端 KV 缓存，尾部按需注入增量状态，流式发出 `ephemeral` `model.start`/`model.delta`，连续只读工具并发执行，写/组织工具作为顺序屏障。
 5. **协作与自然收敛**：成员通过 `hire({ members })` 动态组队、`writablePaths` 隔离写域、`WorkspaceTracker` CAS 防踩踏、`wait`/`waitFor` 等待目标正常结束本轮。用 `send` 显式向成员或 `"user"` 发送内容，发送不代表完成。调度器独立判断运行是否[自然收敛](reference/CORE.md)，不从最后一条消息推断交付人。后续追问由 `continueRun` 默认投递给根成员，也可指定 `targetId` 或 `targetIds`。
 

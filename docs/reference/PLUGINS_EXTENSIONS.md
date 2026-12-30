@@ -102,7 +102,7 @@ export default {
 };
 ```
 
-信任边界回归见 [`tests/config/workspace-trust.test.ts`](../../tests/config/workspace-trust.test.ts) 与 [`tests/cli/workspace-trust.test.ts`](../../tests/cli/workspace-trust.test.ts)（默认拒绝、realpath、项目内存储拒绝、全局同名保留、`.env` 来源批准/宿主主动全局来源/HOME 工作区/软链接去重/未知启动键、CLI 只读与执行/重载阻断）。其余测试参考 [`tests/integration/mcp-and-skills-fixes.test.ts`](../../tests/integration/mcp-and-skills-fixes.test.ts)（MCP 传输、手动技能、脚手架与重载关闭互斥）、[`tests/plugins/plugins.test.ts`](../../tests/plugins/plugins.test.ts)（注册事务、配置与脚手架、`setRunner` 显式睡眠与等待、监听器异常隔离、热重载）、[`tests/plugins/model-fetch.test.ts`](../../tests/plugins/model-fetch.test.ts)（传输链、SSE 与 CLI 禁用还原）与 [`desktop/bridge/plugins-bridge.test.mjs`](../../desktop/bridge/plugins-bridge.test.mjs)（扩展中心、LAN 脱敏与权限、桌面桥接与真实 SDK 端到端）。
+信任边界回归见 [`tests/config/workspace-trust.test.ts`](../../tests/config/workspace-trust.test.ts) 与 [`tests/cli/workspace-trust.test.ts`](../../tests/cli/workspace-trust.test.ts)（默认拒绝、realpath、项目内存储拒绝、全局同名保留、`.env` 来源批准/宿主主动全局来源/HOME 工作区/软链接去重/未知启动键、CLI 只读与执行/重载阻断）。其余测试参考 [`tests/integration/mcp-and-skills-fixes.test.ts`](../../tests/integration/mcp-and-skills-fixes.test.ts)（MCP 传输、手动技能、脚手架与重载关闭互斥）、[`tests/plugins/plugins.test.ts`](../../tests/plugins/plugins.test.ts)（注册事务、配置与脚手架、`setRunner` 显式睡眠与等待、监听器异常隔离、热重载）、[`tests/plugins/model-fetch.test.ts`](../../tests/plugins/model-fetch.test.ts)（传输链、SSE 与 CLI 禁用还原）与 [`desktop/tests/integration/plugins-bridge.test.mjs`](../../desktop/tests/integration/plugins-bridge.test.mjs)（扩展中心、LAN 脱敏与权限、桌面桥接与真实 SDK 端到端）。
 
 ---
 

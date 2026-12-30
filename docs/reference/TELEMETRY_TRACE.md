@@ -1,6 +1,6 @@
 # 事件流、账本与轨迹诊断参考
 
-实现：[`src/adapters/telemetry/index.ts`](../../src/adapters/telemetry/index.ts)、[`src/backend/trace.ts`](../../src/backend/trace.ts)。
+实现：[`src/adapters/telemetry/index.ts`](../../src/adapters/telemetry/index.ts)（事件与账本写入）、[`src/trace/index.ts`](../../src/trace/index.ts)（只读轨迹诊断）、[`src/runs/index.ts`](../../src/runs/index.ts)（运行档案的发现、索引、归档交换与保留策略）。工作区目录布局与旧目录迁移由 [`src/workspace/index.ts`](../../src/workspace/index.ts) 提供。
 
 ---
 
@@ -17,7 +17,7 @@
 | `summary.json` | `finish()` 写入当前运行累计 `LedgerSummary`，含 `eventCount` 持久事件检查点；冷恢复先与完整事件流对账，再以 `seedSummary` 合并后续计数（独立统计 `peakActiveMinions` 与 `peakInflightRequests` 并保留 `maxConcurrent` 兼容） |
 | `.clawminions/runs-index.json` | 工作区轻量会话索引（按 `updatedAt` 倒序，原子写入，支持分页与关键词过滤；缺失/损坏时从 `meta.json` 或旧 `state.json` 自动重建） |
 | `.clawminions/latest.json` | `{ runId, directory }`，原子写入，指向最近一次 CLI 运行（含续跑聚焦的运行） |
-| `*.clawrun.json`（可选导入导出） | 由 `src/config/run-archive.ts`（`exportRunArchive` / `importRunArchive`，schema `clawminions.run-archive` v1，上限 50 MiB）打包 `meta`/`state`/`summary?`/`events` 用于跨机迁徙与备份；导入校验安全 `runId` 防路径穿越，独占创建 `.clawminions/runs/<runId>/`（同名冲突自动改用 `-import-<随机后缀>`，不会覆盖已有运行）并刷新 `runs-index.json` |
+| `*.clawrun.json`（可选导入导出） | 由 `src/runs/archive.ts`（`exportRunArchive` / `importRunArchive`，schema `clawminions.run-archive` v1，上限 50 MiB）打包 `meta`/`state`/`summary?`/`events` 用于跨机迁徙与备份；导入校验安全 `runId` 防路径穿越，独占创建 `.clawminions/runs/<runId>/`（同名冲突自动改用 `-import-<随机后缀>`，不会覆盖已有运行）并刷新 `runs-index.json` |
 
 恢复会话时只读扫描有效持久事件，以完整序列确定游标，仅在内存中保留末尾 4000 条。首次追加前若旧文件末尾缺少换行符，只检查最后一个 LF 后的字节：完整 JSON 补 LF，残缺 JSON 仅截去该尾段。不改动已换行的历史记录；较早的坏行恢复时跳过，`trace` 仍会报错。
 

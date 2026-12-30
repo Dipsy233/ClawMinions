@@ -4,7 +4,7 @@
  *
  * Stages:
  *   1. Typecheck + unit tests (`npm run check`, skippable with --skip-check)
- *   2. Clean + TypeScript compile (`dist/`) + prompt assets + single-file bundle (`dist/bundle/clawminions.mjs`)
+ *   2. Clean + TypeScript compile (`dist/`) + single-file bundle (`dist/bundle/clawminions.mjs`)
  *   3. Standalone platform release staging & archive (`release/clawminions-<platform>-<arch>` + `.zip`/`.tar.gz`)
  *   4. Smoke verification of built bundle & staged executable (`--version`, `--help`)
  *   5. SHA-256 manifest (`release/SHA256SUMS.txt`) + optional local install (`--install` -> `~/.clawminions/bin`)

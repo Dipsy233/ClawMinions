@@ -1,6 +1,6 @@
 # ClawMinions Desktop (Tauri v2)
 
-ClawMinions 桌面端前端，基于 **Tauri v2 + React 19 + TypeScript + Vite 6**，采用高对比度深黑多色系（默认黑黄 `琥珀黄`，支持在偏好设置中实时切换 `活力橙` / `霓虹粉` / `翡翠绿`）、左侧 IM 竖向导航坞、无边框自定义标题栏与多色颜文字头像，内置图形化模型配置中心（本机目录扫描、拉取上游 `/models`、可搜索下拉选择与批量勾选导入、高级参数折叠）、按目录分组的多会话侧栏、`/` 斜杠命令以及实时多成员 IM 协同界面；底层通过 [`bridge/server.mjs`](bridge/server.mjs) 挂载 `CliTuiHost` 与生产 CLI 通信。
+ClawMinions 桌面端前端，基于 **Tauri v2 + React 19 + TypeScript + Vite 6**，采用高对比度深黑多色系（默认黑黄 `琥珀黄`，支持在偏好设置中实时切换 `活力橙` / `霓虹粉` / `翡翠绿`）、左侧 IM 竖向导航坞、无边框自定义标题栏与多色颜文字头像，内置图形化模型配置中心（本机目录扫描、拉取上游 `/models`、可搜索下拉选择与批量勾选导入、高级参数折叠）、按目录分组的多会话侧栏、`/` 斜杠命令以及实时多成员 IM 协同界面；底层由 [`bridge/server.mjs`](bridge/server.mjs) 长期 Host 管理工作区 Worker，Worker 通过公共 SDK 的 `openBackend` 直接连接共享后端，不经过 CLI。
 
 ---
 
@@ -95,3 +95,5 @@ npm run dev
 普通浏览器不连接本机桥接，只显示空工作台与「桥接不可用」提示；可预览界面和修改本地偏好，运行任务请打开桌面端。
 
 浏览器自动回归在仓库根目录执行 `npm --prefix desktop run test:e2e`，或在 `desktop/` 执行 `npm run test:e2e`（首次安装 Chromium：`npx playwright install chromium`；可用 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指向本机已有的 Chromium），包含模拟 IPC 的连接恢复场景。它不替代原生窗口、系统文件选择器、真实后台子进程与模型请求的人工验收。
+
+开发时可用旧名 `--cli-entry <path>` / `CLAW_CLI_ENTRY` 或 `CLAWMINIONS_SDK_PATH` 指定 SDK 模块；该 ESM 模块必须导出 `openBackend`，仅导出 CLI `main` 的入口不再支持。完整加载顺序与 Worker 生命周期见[桌面参考](../docs/reference/DESKTOP.md#worker-sdk-与生命周期契约)。
