@@ -8,7 +8,6 @@ import { resolveMemberVisual } from '../../lib/avatars';
 import { findIdentityById, getViewIdentities, makeIdentity, type MemberIdentity } from '../../lib/mentions';
 import { IdentityTag } from '../Mentions';
 import {
-  getAskerIds,
   getAskerLabel,
   canAnswerInRoom,
   questionKey,
@@ -104,7 +103,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     tauriAvailable, disconnected, bridgePhase, autoFollowDmTarget = true,
     onSelectRoom, onOpenLiveFile, onReplyLiveQuestion,
     onRetryMinion,
-    onOpenModal, onSwitchMode,
+    onOpenModal,
   } = props;
   const attachmentRouting = (activeSessionKey || activeWorkspaceKey)
     ? {
@@ -402,7 +401,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     } else if (safeLiveRoom === 'team') {
       if (item.to) {
         recipientIds = [item.to];
-      } else if (item.kind === 'ask' || item.kind === 'deliver' || item.kind === 'notify') {
+      } else if (item.kind === 'ask' || item.kind === 'notify') {
         recipientIds = ['user'];
       }
     } else if (isPeerInMemberRoom && item.to) {
@@ -411,40 +410,26 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     const rcptList = recipientIds.map((id) => resolveRecipient(id));
     const rcpt = rcptList[0] ?? {};
 
-    const variant: 'default' | 'ask' | 'deliver' | 'notify' | 'warn' | 'err' | 'peer' | 'private' =
+    const variant =
       item.kind === 'private'
         ? 'private'
-        : item.kind === 'ask'
-          ? pending && (!askerIds.length || !!fromId && askerIds.includes(fromId))
-            ? 'ask'
-            : 'default'
-        : item.kind === 'deliver'
-          ? 'deliver'
-          : item.kind === 'notify'
-            ? 'notify'
-            : item.kind === 'err'
-              ? 'err'
-              : item.kind === 'warn'
-                ? 'warn'
-                : isPeerInMemberRoom
-                  ? 'peer'
-                  : 'default';
+        : item.kind === 'err'
+          ? 'err'
+          : item.kind === 'warn'
+            ? 'warn'
+            : isPeerInMemberRoom
+              ? 'peer'
+              : 'default';
 
     const isErr = item.kind === 'err';
     const badge =
       item.kind === 'private'
         ? '私有草稿 · 未发送'
-        : item.kind === 'ask'
-          ? uiTerm('ask')
-        : item.kind === 'deliver'
-          ? uiTerm('deliver')
-          : item.kind === 'notify'
-              ? '进展'
-            : isErr
-              ? (fromId ? actorLabel(view, fromId) : undefined)
-              : item.kind === 'warn'
-                ? '提醒'
-                : undefined;
+        : isErr
+          ? (fromId ? actorLabel(view, fromId) : undefined)
+          : item.kind === 'warn'
+            ? '警告'
+            : undefined;
 
     const canClickSender = Boolean(!isErr && senderRoom && senderRoom !== safeLiveRoom);
     const canMention = Boolean(
@@ -554,7 +539,6 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
 
   const workers = members.filter((m) => m.working);
   const pending = view.status === 'waiting' ? view.question : undefined;
-  const askerIds = getAskerIds(view);
   const asker = pending && (getAskerLabel(view) || actorLabel(view, rId));
   const answering = canAnswerInRoom(view, safeLiveRoom);
   const member = currentMemberObj;
@@ -565,17 +549,15 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
   for (const entry of liveFeedEntries) {
     if (entry.kind !== 'item') continue;
     const it = entry.item;
-    if (it.kind !== 'user' && it.kind !== 'ask' && it.kind !== 'deliver' && !(it.kind === 'msg' && it.to === 'user')) continue;
+    if (it.kind !== 'user' && it.kind !== 'ask' && !(it.kind === 'msg' && it.to === 'user')) continue;
     const parsed = parseLeadingReplyQuote(it.text || '');
     const snippet = (parsed.body || renderPhrase(view, it.phrase)).replace(/\s+/g, ' ').trim().slice(0, 42);
     const prefix = it.kind === 'user'
       ? `${uiTerm('you')}：`
-      : it.kind === 'ask'
-        ? `${actorLabel(view, it.from)} ${uiTerm('ask')}：`
-        : `${actorLabel(view, it.from)} → ${uiTerm('you')}：`;
+      : `${actorLabel(view, it.from)} → ${uiTerm('you')}：`;
     milestones.push({
       key: `it_${it.seq}`,
-      kind: it.kind,
+      kind: it.kind === 'user' ? 'user' : 'msg',
       tip: `${clock.format(it.at)} · ${prefix}${snippet || (it.attachments?.length ? '[图片]' : '记录')}`,
     });
   }
@@ -587,7 +569,6 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     workers,
     member,
     pending,
-    asker,
     liveFeedEntries,
   });
   const retryTargetId = focus?.retryMemberId;
@@ -628,11 +609,12 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         <>
           <h2>{view.runId ? '暂无消息' : '开启新对话'}</h2>
           {needsModel && <p>配置模型后，即可在下方输入任务。</p>}
-          {!tauriAvailable && <p>运行真实任务请打开桌面端。</p>}
-          <div className="standby-actions">
-            {needsModel && <button onClick={() => onOpenModal('models')}>模型配置</button>}
-            <button onClick={() => onSwitchMode('demo')}>体验演示</button>
-          </div>
+          {!tauriAvailable && <p>当前浏览器无法连接本机桥接，请打开桌面端运行任务。</p>}
+          {needsModel && (
+            <div className="standby-actions">
+              <button onClick={() => onOpenModal('models')}>模型配置</button>
+            </div>
+          )}
         </>
       )}
     </div>
@@ -643,6 +625,17 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     : (member?.id ?? rId ?? '__root__');
 
   function liveComposer() {
+    if (activeRoom.startsWith('member:') && (activeMember?.status === 'retired' || !tauriAvailable)) {
+      return (
+        <div className="inbar-ro">
+          <span>{activeMember?.status === 'retired' ? `${activeMember.name} 已离开团队` : '当前仅可浏览历史记录'}</span>
+          <button onClick={() => onSelectRoom('dm')}>返回我的消息</button>
+        </div>
+      );
+    }
+    if (!tauriAvailable) {
+      return messageComposer(defaultInboxTarget, '当前浏览器无法连接本机桥接，请打开桌面端运行任务…');
+    }
     if (disconnected) {
       return messageComposer(
         defaultInboxTarget,
@@ -688,16 +681,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     if (view.status === 'waiting') {
       return <div className="inbar-ro">正在等待问题详情，暂不能发送</div>;
     }
-    if (activeRoom.startsWith('member:') && (activeMember?.status === 'retired' || !tauriAvailable)) {
-      return (
-        <div className="inbar-ro">
-          <span>{activeMember?.status === 'retired' ? `${activeMember.name} 已离开团队` : '当前仅可浏览历史记录'}</span>
-          <button onClick={() => onSelectRoom('dm')}>返回我的消息</button>
-        </div>
-      );
-    }
-    const placeholder = !tauriAvailable ? '输入 / 使用命令，或切换至演示'
-      : view.status === 'idle' ? '输入任务目标，或输入 / 使用命令'
+    const placeholder = view.status === 'idle' ? '输入任务目标，或输入 / 使用命令'
         : member ? `发消息给 ${actorLabel(view, member.id)}`
           : undefined;
     const pauseNotice = retryByComposer && retryTargetId && onRetryMinion ? (

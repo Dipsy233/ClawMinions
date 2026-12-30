@@ -75,15 +75,13 @@ export function renderExitReceipt(
       ` │ ${t(skin, 'rc.tok', { tok: totalTok.toLocaleString('en-US'), h: hitPct !== '-' ? st.fg('done', hitPct) : st.dim('-') })}` +
       ` │ ${costPart}${savedPart}`,
     );
-    if (options.sourceLabel !== 'mock') {
-      const target = v.runId ?? 'latest';
-      if (v.status === 'waiting') {
-        lines.push(st.fg('waiting', `  ${t(skin, 'rc.resumeWait', { cmd: `clawminions resume "${options.sourceLabel}" ${t(skin, 'rc.answerPh')}` })}`));
-      } else if (v.status === 'completed') {
-        lines.push(st.dim(`  ${t(skin, 'rc.again', { cmd: `clawminions resume ${target} ${t(skin, 'rc.nextPh')}` })}`));
-      }
-      lines.push(st.dim(`  ${t(skin, 'rc.report', { cmd: `clawminions trace ${target} --html report.html` })}`));
+    const target = v.runId ?? 'latest';
+    if (v.status === 'waiting') {
+      lines.push(st.fg('waiting', `  ${t(skin, 'rc.resumeWait', { cmd: `clawminions resume "${options.sourceLabel}" ${t(skin, 'rc.answerPh')}` })}`));
+    } else if (v.status === 'completed') {
+      lines.push(st.dim(`  ${t(skin, 'rc.again', { cmd: `clawminions resume ${target} ${t(skin, 'rc.nextPh')}` })}`));
     }
+    lines.push(st.dim(`  ${t(skin, 'rc.report', { cmd: `clawminions trace ${target} --html report.html` })}`));
     lines.push('');
   }
 

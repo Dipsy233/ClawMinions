@@ -54,7 +54,6 @@
 .scroll-bottom-pill,
 .slash-btn,
 .mention-pill,
-.preview-btn,
 .send-pill,
 .stop-pill,
 .answer-send,
@@ -91,7 +90,6 @@
 .team-chip:hover,
 .slash-btn:hover,
 .mention-pill:hover,
-.preview-btn:hover,
 .choice:hover {
   background: var(--elev);
   color: var(--fg);
@@ -308,11 +306,7 @@
   background: color-mix(in srgb, var(--accent) 65%, var(--dim));
 }
 
-.turn-nav-dot.is-ask {
-  background: var(--y);
-}
-
-.turn-nav-dot.is-deliver {
+.turn-nav-dot.is-message {
   background: var(--g);
 }
 
@@ -331,8 +325,7 @@
 .sys-pill-link,
 .profile-files button,
 .team-chip-dm,
-.inbar-ro button,
-.preview-btn {
+.inbar-ro button {
   color: var(--accent);
   font-weight: 550;
 }
@@ -788,12 +781,6 @@
 
 .answer-lead strong {
   font-weight: 650;
-}
-
-.preview-btn {
-  margin-left: auto;
-  height: 26px;
-  font-size: 12px;
 }
 
 .choices {

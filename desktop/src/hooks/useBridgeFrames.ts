@@ -9,7 +9,7 @@ import {
 } from '../lib/bridgeSession';
 import { transport } from '../lib/transport';
 import { playDmChime } from '../lib/sound';
-import { actorLabel, uiTerm } from '../lib/format';
+import { actorLabel } from '../lib/format';
 import { useBridgeConnection } from './useBridgeConnection';
 import type {
   BridgeFrame,
@@ -25,7 +25,6 @@ import type {
 
 const isIncomingDmAlert = (item: ConvItem): boolean =>
   item.kind === 'ask' ||
-  item.kind === 'deliver' ||
   item.kind === 'notify' ||
   (item.kind === 'msg' && item.to === 'user');
 
@@ -43,12 +42,7 @@ function maybeNotifyBackgroundAlert(view: RunView, newItems: ConvItem[]): void {
   );
   if (!important) return;
   const sender = actorLabel(view, important.from);
-  const title =
-    important.kind === 'ask'
-      ? `${sender} · ${uiTerm('ask')}`
-      : important.kind !== 'err'
-        ? `${sender} · 新消息`
-        : 'ClawMinions 运行异常';
+  const title = important.kind === 'err' ? 'ClawMinions 运行异常' : sender;
   const body = (important.text || '').replace(/\s+/g, ' ').trim().slice(0, 120) || '点击返回工作台查看详情';
   try {
     new Notification(title, { body, tag: `claw-${view.runId || 'live'}-${important.kind}` });

@@ -6,16 +6,14 @@ import { resolveMemberVisual } from '../lib/avatars';
 import { buildRoomFeed, countRoomUnread, resolveRoomMemberId, type MessageFilter } from '../lib/chatModel';
 import { ChatComposer, type ComposerHandle, type Draft, type Recipient } from './ChatComposer';
 import { actorLabel, memberStatusText, uiTerm } from '../lib/format';
-import { DEMO_CREW } from '../lib/demoData';
-import { buildDemoConversation } from './chat/DemoRoom';
 import { buildLiveConversation } from './chat/LiveRoom';
 import { RoomShell } from './chat/RoomShell';
 import { FrozenFeedChunk, LiveTailChunk } from './chat/FeedChunks';
 import { getActiveWordConfig } from '../lib/format';
-import { type ChatPaneProps, type DemoFollowUp } from './chat/types';
+import { type ChatPaneProps } from './chat/types';
 import { useRoomHistory, type RoomHistory } from '../hooks/useRoomHistory';
 
-export type { ChatPaneProps, DemoFollowUp };
+export type { ChatPaneProps };
 
 export function ChatPane(props: ChatPaneProps) {
   const [answerDrafts] = useState(() => new Map<string, Draft>());
@@ -39,10 +37,10 @@ function ChatRoom(
   },
 ) {
   const {
-    mode, view, room, revision, disconnected, switchingSession, resetDirectedTargetAfterSend = true,
+    view, room, revision, disconnected, switchingSession, resetDirectedTargetAfterSend = true,
     workspacePath, activeSessionKey, activeWorkspaceKey, onErrorToast,
     profiles = [], recentRuns = [], limits = {}, resources = null, pluginCommands = [], touchedFiles = [],
-    tauriAvailable, demoStep, onSelectRoom, onSubmitDemoFollowUp, onSubmitLiveInput, onRunSlashCommand,
+    tauriAvailable, onSelectRoom, onSubmitLiveInput, onRunSlashCommand,
     onStopLiveRun, seenSeq, onRead, roomDrafts, answerDrafts, saved,
   } = props;
 
@@ -83,11 +81,7 @@ function ChatRoom(
     room === 'dm' || room === 'team' || room === 'root' || (room.startsWith('member:') && activeMember)
       ? room
       : 'dm';
-  const safeDemoRoom =
-    room === 'dm' || room === 'root' || (demoStep >= 1 && ['team', '1', '2', '3'].includes(room))
-      ? room
-      : 'dm';
-  const activeRoom = mode === 'demo' ? safeDemoRoom : safeLiveRoom;
+  const activeRoom = safeLiveRoom;
   const inbox = activeRoom === 'dm';
   const group = activeRoom === 'team';
 
@@ -106,20 +100,6 @@ function ChatRoom(
 
   const allMentionOptions: Recipient[] = useMemo(() => {
     const leaderTerm = uiTerm('root');
-    if (mode === 'demo') {
-      return (demoStep >= 1 ? DEMO_CREW : [DEMO_CREW[0]!]).map((m) => ({
-        id: String(m.id),
-        label: m.name,
-        color: m.color,
-        face: m.face,
-        cls: m.cls,
-        desc: m.role,
-        isLeader: m.id === 0,
-        canDirectReply: m.id === 0 || m.id === 2,
-        modelName: m.model,
-        aliases: m.id === 0 ? [leaderTerm, '领队', 'orchestrator', 'root', '0'] : [m.name, String(m.id)],
-      }));
-    }
     const members = view.order
       .map((id) => view.members[id])
       .filter((m): m is Member => Boolean(m && m.status !== 'retired'));
@@ -128,7 +108,7 @@ function ChatRoom(
         id: '__root__',
         label: leaderTerm,
         ...resolveMemberVisual(view, undefined, true),
-        desc: '统筹协调与交付',
+        desc: '开始新任务',
         isLeader: true,
         canDirectReply: true,
         modelName: resolveMemberActualModel('default'),
@@ -150,21 +130,19 @@ function ChatRoom(
         aliases: [m.name, m.id, ...(isLeader ? [leaderTerm, '领队', 'root', 'orchestrator'] : [])],
       };
     });
-  }, [mode, demoStep, view, revision, rId, activeProfile]);
+  }, [view, revision, rId, activeProfile]);
 
   const liveFeedEntries = useMemo(
     () =>
-      mode !== 'live'
-        ? []
-        : buildRoomFeed(view, safeLiveRoom, {
-            showTraces: !inbox && showTraces,
-            showSystem: inbox ? Boolean(searchQuery.trim()) : showSystem,
-            memberFilter: teamMemberFilter,
-            pairFilter: group ? pairFilter : null,
-            searchQuery,
-            typeFilter,
-          }),
-    [mode, view, revision, safeLiveRoom, inbox, group, showTraces, showSystem, teamMemberFilter, pairFilter, searchQuery, typeFilter],
+      buildRoomFeed(view, safeLiveRoom, {
+        showTraces: !inbox && showTraces,
+        showSystem: inbox ? Boolean(searchQuery.trim()) : showSystem,
+        memberFilter: teamMemberFilter,
+        pairFilter: group ? pairFilter : null,
+        searchQuery,
+        typeFilter,
+      }),
+    [view, revision, safeLiveRoom, inbox, group, showTraces, showSystem, teamMemberFilter, pairFilter, searchQuery, typeFilter],
   );
 
   const toggleTrace = (traceKey: string) =>
@@ -204,18 +182,13 @@ function ChatRoom(
         disconnected={disconnected}
         busy={switchingSession}
         resetDirectedTargetAfterSend={resetDirectedTargetAfterSend}
-        commandsOnly={mode === 'live' && !tauriAvailable}
+        commandsOnly={!tauriAvailable}
         onCommand={onRunSlashCommand}
         onSend={async (text, targets, attachments) => {
           scrollToBottom();
-          if (mode === 'demo') {
-            const message = text || (attachments?.length ? `[已附加 ${attachments.length} 张图片]` : '');
-            for (const id of targets) onSubmitDemoFollowUp(message, activeRoom, Number(id));
-            return true;
-          }
           return onSubmitLiveInput(text, targets[0] === '__root__' ? undefined : targets, attachments);
         }}
-        onStop={mode === 'live' && view.status === 'running' && !disconnected ? onStopLiveRun : undefined}
+        onStop={view.status === 'running' && !disconnected ? onStopLiveRun : undefined}
       />
     </>
   );
@@ -234,23 +207,21 @@ function ChatRoom(
     props, inbox, group, searchQuery, teamMemberFilter, typeFilter, tracesEnabled, expandedTraces,
     toggleTrace, scrollToBottom, messageComposer, composerRef, activeRoom,
   };
-  const conversation = mode === 'demo'
-    ? buildDemoConversation({ ...common, safeDemoRoom, showTraces })
-    : buildLiveConversation({
-        ...common,
-        safeLiveRoom,
-        pairFilter: group ? pairFilter : null,
-        onTogglePairFilter: group ? handleTogglePairFilter : undefined,
-        onJumpToEntry: (entryKey) => jumpRef.current(entryKey),
-        answerDrafts,
-        liveFeedEntries,
-        activeMember,
-        baseline,
-        unreadBaseline,
-      });
+  const conversation = buildLiveConversation({
+    ...common,
+    safeLiveRoom,
+    pairFilter: group ? pairFilter : null,
+    onTogglePairFilter: group ? handleTogglePairFilter : undefined,
+    onJumpToEntry: (entryKey) => jumpRef.current(entryKey),
+    answerDrafts,
+    liveFeedEntries,
+    activeMember,
+    baseline,
+    unreadBaseline,
+  });
 
   const historyRender = conversation.renderPage;
-  const firstActive = mode === 'live' ? liveFeedEntries.findIndex(entry => entry.kind === 'item' && entry.item.status === 'running') : -1;
+  const firstActive = liveFeedEntries.findIndex(entry => entry.kind === 'item' && entry.item.status === 'running');
   const frozenEnd = firstActive < 0 ? liveFeedEntries.length : firstActive;
   const frozenLast = frozenEnd > 0 ? liveFeedEntries[frozenEnd - 1] : undefined;
   const frozenStamp = frozenLast?.kind === 'item'
@@ -258,7 +229,7 @@ function ChatRoom(
     : frozenLast?.key;
   const decoration = JSON.stringify([expandedTraces, getActiveWordConfig(), allMentionOptions.map(member => [member.id, member.label, member.canDirectReply]), pairFilter, searchQuery, typeFilter, unreadBaseline]);
   const frozenRevision = useMemo(() => ({}), [frozenEnd, frozenStamp, decoration]);
-  if (mode === 'live' && historyRender) {
+  if (historyRender) {
     conversation.renderPage = (start, end) => <>
       <FrozenFeedChunk start={start} end={Math.min(end, frozenEnd)} revision={frozenRevision} decoration={decoration} render={historyRender} />
       <LiveTailChunk>{end > frozenEnd ? historyRender(Math.max(start, frozenEnd), end) : null}</LiveTailChunk>
@@ -267,7 +238,7 @@ function ChatRoom(
   const filterKey = `${teamMemberFilter}:${tracesEnabled}:${typeFilter}:${pairFilter ? `${pairFilter[0]}-${pairFilter[1]}` : ''}`;
   const history = useRoomHistory(saved, conversation.keys, searchQuery.trim(), filterKey, revision);
   const latestSeq = view.items.at(-1)?.seq ?? -1;
-  const canMarkRead = mode === 'live' && room === activeRoom && !disconnected && !switchingSession &&
+  const canMarkRead = room === activeRoom && !disconnected && !switchingSession &&
     !history.away && !searchQuery.trim() && !teamMemberFilter && !typeFilter && !pairFilter;
   useEffect(() => {
     if (!canMarkRead || latestSeq <= seenSeq) return;
@@ -357,7 +328,7 @@ function ChatRoom(
       onScroll={history.handleScroll}
       scrollToBottom={scrollToBottom}
       away={history.away}
-      unread={mode === 'live' && history.away ? countRoomUnread(view, activeRoom, seenSeq) : history.unread}
+      unread={history.away ? countRoomUnread(view, activeRoom, seenSeq) : history.unread}
       start={history.start}
       end={history.end}
       onLoadOlder={history.loadOlder}

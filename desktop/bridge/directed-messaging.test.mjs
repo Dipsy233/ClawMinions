@@ -63,11 +63,10 @@ function memberRoom(status, memberStatus = 'idle', tauriAvailable = true) {
     name: 'worker', parentId: 'minion-0', status: memberStatus,
   });
   return renderToStaticMarkup(createElement(ChatPane, {
-    mode: 'live', view, room: 'member:minion-1', touchedFiles: [], frame: 0,
-    roomDrafts: createDraftSessions()('live', 'workspace', view.runId),
+    view, room: 'member:minion-1', touchedFiles: [], frame: 0,
+    roomDrafts: createDraftSessions()('workspace', view.runId),
     nowMs: Date.now(), workspacePath: 'workspace', profiles: [], recentRuns: [],
     limits: {}, resources: null, pluginCommands: [], tauriAvailable,
-    demoFollowUps: [], demoStep: 0,
   }));
 }
 

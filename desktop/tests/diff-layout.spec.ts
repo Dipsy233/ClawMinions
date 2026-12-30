@@ -29,7 +29,7 @@ async function checkDiff(pre: Locator) {
 }
 
 for (const [appearance, width] of [['light', 820], ['dark', 1600]] as const) {
-  test(`inline and drawer diffs keep one visual row per source line (${appearance}, ${width}px)`, async ({ page }) => {
+  test(`inline and drawer diffs keep one visual row per source line (${appearance}, ${width}px)`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 800 });
     await mockBridge(page);
     await page.goto('/');
@@ -69,7 +69,7 @@ for (const [appearance, width] of [['light', 820], ['dark', 1600]] as const) {
       const diff = (await code.boundingBox())!;
       expect(files.x + files.width).toBeLessThanOrEqual(diff.x + 1);
     }
-    await page.screenshot({ path: `test-results/reading-diff-${width}.png` });
+    await page.screenshot({ path: info.outputPath(`reading-diff-${width}.png`) });
     await work.getByRole('button', { name: '收起文件列表' }).click();
     await expect(list).toBeHidden();
     await work.getByRole('button', { name: '还原侧栏' }).click();
@@ -87,7 +87,7 @@ for (const [appearance, width] of [['light', 820], ['dark', 1600]] as const) {
     await work.getByRole('button', { name: '专注阅读' }).click();
     await expect(work.getByRole('combobox', { name: '选择预览文件' })).toHaveValue(path);
     expect(await source.evaluate(el => el.scrollTop)).toBe(350);
-    await page.screenshot({ path: `test-results/reading-preview-${width}.png` });
+    await page.screenshot({ path: info.outputPath(`reading-preview-${width}.png`) });
     await page.keyboard.press('Escape');
     await expect(work.getByRole('button', { name: '专注阅读' })).toBeFocused();
     expect(await source.evaluate(el => el.scrollTop)).toBe(350);

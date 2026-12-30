@@ -7,7 +7,6 @@ import { PaneGrip } from './components/PaneGrip';
 import { WorkspaceSessionContext, useWorkspaceSessionState } from './hooks/WorkspaceSessionContext';
 import { useWorkbenchLayout } from './hooks/useWorkbenchLayout';
 import { useWorkspaceFiles } from './hooks/useWorkspaceFiles';
-import { useDemoPlayback } from './hooks/useDemoPlayback';
 import { useBridgeFrames } from './hooks/useBridgeFrames';
 import { useSessionManager } from './hooks/useSessionManager';
 import { useChatActions } from './hooks/useChatActions';
@@ -39,10 +38,8 @@ import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { selectPreferenceProject, useUserPreferences } from './lib/preferences';
 import { countRoomUnread, getDedupedViewItems, memberToRoomId } from './lib/chatModel';
 import { actorLabel, collectTouchedFiles, memberActivity, uiTerm } from './lib/format';
-import { DEMO_CREW } from './lib/demoData';
 import { checkDesktopUpdates, DESKTOP_APP_VERSION, GITHUB_REPO_URL } from './lib/updateCheck';
 import type {
-  AppMode,
   BridgeReadyPayload,
   DrawerTab,
   LanStatus,
@@ -68,9 +65,6 @@ const DEFAULT_DESKTOP_LIMITS: LimitsConfig = {
 };
 export function App() {
   const tauriAvailable = useMemo(() => isTauriRuntime(), []);
-
-  // Live vs Demo mode: start Live inside Tauri, Demo in standalone browser preview
-  const [mode, setMode] = useState<AppMode>(tauriAvailable ? 'live' : 'demo');
 
   const { narrow, sessionsOverlay, closeSessionsOverlay, panelOpen, setPanelOpen,
     sessionsOpen, setSessionsOpen, drawerTab, setDrawerTab, palette, setPalette,
@@ -111,13 +105,12 @@ export function App() {
   // Per-room read tracking for authentic IM unread badges
   const [seenSeqByRoom, setSeenSeqByRoom] = useState<Record<string, number>>({});
   const [replayFloorSeq, setReplayFloorSeq] = useState<number>(-1);
-  const [seenDemoStepByRoom, setSeenDemoStepByRoom] = useState<Record<string, number>>({ dm: 3 });
 
   const { preferences, updatePreferences } = useUserPreferences();
   const [bridgePhase, setBridgePhase] = useState<BridgePhase>(() =>
-    tauriAvailable ? { kind: 'booting', stage: 'ipc' } : { kind: 'ready' },
+    tauriAvailable ? { kind: 'booting', stage: 'ipc' } : { kind: 'error', message: '当前浏览器无法连接本机桥接，请打开桌面端运行任务。', pendingRunId: null },
   );
-  const bridgeConnected = !tauriAvailable || isBridgeReady(bridgePhase);
+  const bridgeConnected = tauriAvailable && isBridgeReady(bridgePhase);
   const bridgeError = bridgePhase.kind === 'error' ? bridgePhase.message : null;
   const [switchingSession, setSwitchingSession] = useState(false);
   const session = useWorkspaceSessionState();
@@ -173,34 +166,6 @@ export function App() {
     loadLivePreviewFile,
   } = useWorkspaceFiles(tauriAvailable, showToast, getActiveRouting);
 
-  const demo = useDemoPlayback({ mode, room, setRoom });
-  const {
-    demoStep,
-    demoOption,
-    demoOpted,
-    demoAnswerText,
-    demoDraft,
-    setDemoDraft,
-    demoFileIdx,
-    setDemoFileIdx,
-    demoOld,
-    setDemoOld,
-    demoWide,
-    setDemoWide,
-    demoDay,
-    setDemoDay,
-    demoMenu,
-    setDemoMenu,
-    demoPlaying,
-    setDemoPlaying,
-    demoFollowUps,
-    goDemoStep,
-    toggleDemoPlay,
-    selectDemoOption,
-    submitDemoAnswer,
-    submitDemoFollowUp,
-    computeDemoUnread,
-  } = demo;
   const applyWorkspaceReadyPayload = useCallback(
     (p: BridgeReadyPayload) => {
       setWorkspacePath(p.workspace);
@@ -469,8 +434,6 @@ export function App() {
     setSeenSeqByRoom(prev => (prev[id] ?? -1) >= seq ? prev : { ...prev, [id]: seq });
   }, [chatCovered]);
   const unreadByRoom = useMemo<Record<string, number>>(() => {
-    if (mode === 'demo') return computeDemoUnread();
-
     const deduped = getDedupedViewItems(view);
     const rId = rootId(view);
     const out: Record<string, number> = {};
@@ -487,13 +450,13 @@ export function App() {
       if (n > 0) out[r] = n;
     }
     return out;
-  }, [mode, room, view, viewTick, seenSeqByRoom, replayFloorSeq, computeDemoUnread]);
+  }, [room, view, viewTick, seenSeqByRoom, replayFloorSeq]);
 
-  const disconnected = mode === 'live' && tauriAvailable && !bridgeConnected;
+  const disconnected = !bridgeConnected;
   const [draftsFor] = useState(createDraftSessions);
-  const roomDrafts = draftsFor(mode, workspacePath, view.runId, disconnected);
-  const canControlMembers = mode === 'live' && tauriAvailable && !disconnected && !switchingSession;
-  const active = !disconnected && mode === 'live' && view.status === 'running';
+  const roomDrafts = draftsFor(workspacePath, view.runId, disconnected);
+  const canControlMembers = tauriAvailable && !disconnected && !switchingSession;
+  const active = !disconnected && view.status === 'running';
   const touchedFiles = useMemo(() => collectTouchedFiles(view, gitFiles), [view, gitFiles, viewTick]);
   const previewableFiles = useMemo(
     () => touchedFiles.filter(f => /\.(html?|svg|md|markdown|json|css|tsx?|jsx?|txt)$/i.test(f.path)),
@@ -501,19 +464,6 @@ export function App() {
   );
 
   const paletteMembers = useMemo<CommandPaletteMemberItem[]>(() => {
-    if (mode === 'demo') {
-      const crew = demoStep >= 1 ? DEMO_CREW : [DEMO_CREW[0]!];
-      return [
-        { id: 'dm', label: uiTerm('inbox'), room: 'dm', detail: '与成员直连往来' },
-        ...(demoStep >= 1 ? [{ id: 'team', label: uiTerm('group'), room: 'team', detail: '全队点对点协同流' }] : []),
-        ...crew.map((c) => ({
-          id: String(c.id),
-          label: c.name,
-          room: c.id === 0 ? 'root' : String(c.id),
-          detail: c.role,
-        })),
-      ];
-    }
     const rId = rootId(view);
     const items: CommandPaletteMemberItem[] = [
       { id: 'dm', label: uiTerm('inbox'), room: 'dm', detail: '收件箱 · 直连交互' },
@@ -533,7 +483,7 @@ export function App() {
       });
     }
     return items;
-  }, [mode, demoStep, view, viewTick, preferences.language]);
+  }, [view, viewTick, preferences.language]);
 
   const focusCrew = useCallback(() => {
     revealChat();
@@ -562,7 +512,7 @@ export function App() {
           revealChat();
           requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('#reply textarea')?.focus());
         }
-        else if (key === 'n' && mode === 'live') void handleNewSession();
+        else if (key === 'n') void handleNewSession();
         else return;
         e.preventDefault();
         return;
@@ -572,7 +522,7 @@ export function App() {
         return;
       }
 
-      // Alt+1..9 quick room switching: 1=我的消息, 2=团队群聊, 3=领队, 4..9=其他成员
+      // Alt+1..9: 1=我的消息, 2=团队群聊, 3..9=当前真实成员
       if (e.altKey && !e.ctrlKey && !e.metaKey && /^[1-9]$/.test(e.key)) {
         const num = Number(e.key);
         if (num === 1) {
@@ -581,31 +531,20 @@ export function App() {
           return;
         }
         if (num === 2) {
-          if (mode === 'demo' ? demoStep >= 1 : viewRef.current.order.length > 1) {
+          if (viewRef.current.order.length > 1) {
             e.preventDefault();
             setRoom('team');
           }
           return;
         }
-        if (num === 3) {
-          e.preventDefault();
-          setRoom('root');
-          return;
-        }
-        const peerIdx = num - 4;
-        if (mode === 'demo') {
-          if (demoStep >= 1 && peerIdx >= 0 && peerIdx < 3) {
-            e.preventDefault();
-            setRoom(String(peerIdx + 1));
-          }
-          return;
-        }
-        const rId = rootId(viewRef.current);
-        const peers = viewRef.current.order.filter((id) => id !== rId);
-        const targetId = peers[peerIdx];
+        const current = viewRef.current;
+        const rId = rootId(current);
+        const memberIds = [rId, ...current.order.filter(id => id !== rId)]
+          .filter((id): id is string => Boolean(id && current.members[id]));
+        const targetId = memberIds[num - 3];
         if (targetId) {
           e.preventDefault();
-          setRoom(`member:${targetId}`);
+          setRoom(memberToRoomId(targetId, rId) ?? 'root');
         }
         return;
       }
@@ -629,21 +568,6 @@ export function App() {
         else if (room !== 'dm') setRoom('dm');
         return;
       }
-
-      if (isInput || modal || target?.closest('#work')) return;
-
-      if (mode === 'demo') {
-        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-          e.preventDefault();
-          const next = Math.min(5, Math.max(0, demoStep + (e.key === 'ArrowLeft' ? -1 : 1)));
-          goDemoStep(next);
-        } else if (demoStep === 3 && /^[ab]$/i.test(e.key)) {
-          const idx = Number(e.key.toLowerCase() === 'b');
-          selectDemoOption(idx, () => {
-            if (panelOpen) setDrawerTab('preview');
-          });
-        }
-      }
   });
 
   const autoPickLivePreviewFile = useCallback(() => {
@@ -659,16 +583,8 @@ export function App() {
     setSessionsOpen(!sessionsOpen);
   }, [sessionsOpen, tauriAvailable, refreshWorkspaceGroups, setSessionsOpen]);
 
-  const handleSwitchMode = useCallback((nextMode: AppMode) => {
-    if (nextMode !== 'demo') setDemoPlaying(false);
-    setMode(nextMode);
-    setRoom('dm');
-    setDrawerTab(nextMode === 'demo' ? 'preview' : 'diff');
-  }, [setDemoPlaying]);
-
   const chatActions = useChatActions({
     tauriAvailable,
-    mode,
     room,
     limits,
     pluginCommands,
@@ -702,7 +618,6 @@ export function App() {
     handlePickWorkspace,
     handleToggleSessions,
     focusCrew,
-    handleSwitchMode,
     loadLiveFileDiff,
     autoPickLivePreviewFile,
     runUpdateCheck,
@@ -738,23 +653,14 @@ export function App() {
     void loadLiveFileDiff(path);
   };
 
-  const handleOpenDemoFile = (idx: number) => {
-    if (!panelOpen) rememberPaneTrigger();
-    setDemoFileIdx(idx);
-    setDrawerTab('diff');
-    setPanelOpen(true);
-  };
-
   function togglePanel() {
     if (panelOpen) { closePanes(); return; }
     rememberPaneTrigger();
-    if (mode === 'live') {
-      if (drawerTab === 'diff' && !selectedFilePath && touchedFiles[0]) void loadLiveFileDiff(touchedFiles[0].path);
-      if (drawerTab === 'preview') autoPickLivePreviewFile();
-    }
+    if (drawerTab === 'diff' && !selectedFilePath && touchedFiles[0]) void loadLiveFileDiff(touchedFiles[0].path);
+    if (drawerTab === 'preview') autoPickLivePreviewFile();
     setPanelOpen(true);
   }
-  const hasFiles = mode === 'demo' ? demoStep >= 2 : touchedFiles.length > 0;
+  const hasFiles = touchedFiles.length > 0;
 
   return (
     <WorkspaceSessionContext.Provider value={session}>
@@ -767,8 +673,6 @@ export function App() {
       }}
     >
       <NavDock
-        mode={mode}
-        tauriAvailable={tauriAvailable}
         sessionsOpen={sessionsOpen}
         preferencesOpen={modal === 'preferences'}
         appVersion={appVersion}
@@ -777,15 +681,11 @@ export function App() {
         aboutOpen={modal === 'about'}
         onToggleSessions={handleToggleSessions}
         onOpenModal={(k) => setModal(k)}
-        onSwitchMode={handleSwitchMode}
       />
-
       <TopBar
-        mode={mode}
         projectName={projectName}
         workspacePath={workspacePath}
         view={view}
-        demoStep={demoStep}
         panelOpen={panelOpen}
         hasFiles={hasFiles}
         tauriAvailable={tauriAvailable}
@@ -800,17 +700,17 @@ export function App() {
         onJumpToAsker={() => setRoom('dm')}
         onMaximizedChange={setWindowMaximized}
       />
-
       <div className="workbench">
-        {disconnected && bridgeError ? <div className="connection-bar failed" role="status">
+        {!tauriAvailable && <div className="connection-bar" role="status">当前浏览器无法连接本机桥接，请打开桌面端运行任务。</div>}
+        {tauriAvailable && disconnected && bridgeError ? <div className="connection-bar failed" role="status">
           <span title={bridgeError}>{bridgeError}</span>
           {bridgeSession.current.pendingRun && <button onClick={() => void handleReconnectBridge(true)}>返回工作区</button>}
           <button onClick={() => void handleReconnectBridge()} aria-label="重新连接">重启服务</button>
-        </div> : mode === 'live' && taskError && <div className="connection-bar failed" role="alert">
+        </div> : taskError && <div className="connection-bar failed" role="alert">
           <span title={taskError}>执行失败：{taskError}</span><button onClick={() => setTaskError('')}>关闭</button>
         </div>}
-      {onboarding && (!tauriAvailable || bridgeConnected) && <div className="connection-bar onboarding-bar" role="region" aria-label="首次使用引导">
-        <span>{tauriAvailable ? '欢迎使用工作台：确认工作区与模型后，即可在下方直接输入任务目标。' : '欢迎体验工作台：当前为离线交互演示，运行真实任务请打开桌面端。'}</span>
+      {onboarding && tauriAvailable && bridgeConnected && <div className="connection-bar onboarding-bar" role="region" aria-label="首次使用引导">
+        <span>欢迎使用工作台：确认工作区与模型后，即可在下方直接输入任务目标。</span>
         {tauriAvailable && <button onClick={() => void handlePickWorkspace()}>选择工作区</button>}
         <button onClick={dismissOnboarding} aria-label="关闭首次使用引导">知道了</button>
       </div>}
@@ -818,7 +718,6 @@ export function App() {
         {(sessionsOverlay || (narrow && panelOpen)) && <button className="pane-shade" aria-label="收起面板" onClick={closePanes} />}
         <SessionRail
           overlay={sessionsOverlay}
-          mode={mode}
           view={view}
           activeWorkspace={{ workspace: workspacePath, workspaceKey: activeWorkspaceKey }}
           activeSessionKey={activeSessionKey}
@@ -843,32 +742,24 @@ export function App() {
           onRefreshGroups={() => void refreshWorkspaceGroups()}
           onLoadMore={sessionMgr.loadMoreHistory}
         />
-
         {sessionsOpen && !narrow && <PaneGrip side="rail" />}
         <div className="chat-lane">
           <LeftRail
             actions={<div className="pane-head-actions" ref={setRoomActionsHost} />}
-            key={`${mode}:${activeSessionKey || activeWorkspaceKey || ''}:${activeRunId || view.runId || ''}`}
-            demoFollowUps={demoFollowUps}
-            mode={mode}
+            key={`${activeSessionKey || activeWorkspaceKey || ''}:${activeRunId || view.runId || ''}`}
             view={view}
             profiles={profiles}
             room={room}
             unreadByRoom={unreadByRoom}
             roomDrafts={roomDrafts}
-            demoStep={demoStep}
-            demoAnswerText={demoAnswerText}
-            demoOpted={demoOpted}
             onSelectRoom={setRoom}
             onStopMinion={canControlMembers ? handleStopMinion : undefined}
             onRetryMinion={canControlMembers ? handleRetryMinion : undefined}
           />
-
           <ScopedErrorBoundary scope="对话面板">
           <ChatPane
             actionsHost={roomActionsHost}
             roomDrafts={roomDrafts}
-            mode={mode}
             view={view}
             revision={viewTick}
             room={room}
@@ -893,42 +784,17 @@ export function App() {
             resources={resources}
             pluginCommands={pluginCommands}
             tauriAvailable={tauriAvailable}
-            demoStep={demoStep}
-            demoOption={demoOption}
-            demoOpted={demoOpted}
-            demoDraft={demoDraft}
-            demoAnswerText={demoAnswerText}
-            demoFollowUps={demoFollowUps}
             onSelectRoom={setRoom}
             onOpenLiveFile={handleOpenLiveFile}
-            onOpenDemoFile={handleOpenDemoFile}
-            onOpenPreview={() => {
-              if (!panelOpen) rememberPaneTrigger();
-              setDrawerTab('preview');
-              setPanelOpen(true);
-              setDemoMenu(demoStep === 3 && Boolean(demoOption));
-              setDemoOld(false);
-              setDemoWide(false);
-            }}
-            onSelectDemoOption={(idx) => {
-              selectDemoOption(idx, () => {
-                if (panelOpen) setDrawerTab('preview');
-              });
-            }}
-            onChangeDemoDraft={setDemoDraft}
-            onSubmitDemoAnswer={submitDemoAnswer}
-            onSubmitDemoFollowUp={submitDemoFollowUp}
             onSubmitLiveInput={handleSubmitLiveInput}
             onRunSlashCommand={handleRunSlashCommand}
             onReplyLiveQuestion={handleReplyLiveQuestion}
             onStopLiveRun={handleStopLiveRun}
             onRetryMinion={canControlMembers ? handleRetryMinion : undefined}
             onOpenModal={(k) => setModal(k)}
-            onSwitchMode={handleSwitchMode}
           />
           </ScopedErrorBoundary>
         </div>
-
         {panelOpen && <ScopedErrorBoundary scope="工作区抽屉"><WorkDrawer
           key={workspacePath}
           reading={reading}
@@ -938,7 +804,6 @@ export function App() {
             const rId = rootId(view);
             setRoom(memberToRoomId(memberId, rId) ?? 'dm');
           }}
-          mode={mode}
           view={view}
           revision={viewTick}
           tab={drawerTab}
@@ -955,21 +820,12 @@ export function App() {
           previewFile={previewFile}
           previewLoading={previewLoading}
           previewError={previewError}
-          demoStep={demoStep}
-          demoOption={demoOption}
-          demoOpted={demoOpted}
-          demoAnswerText={demoAnswerText}
-          demoFileIdx={demoFileIdx}
-          demoOld={demoOld}
-          demoWide={demoWide}
-          demoDay={demoDay}
-          demoMenu={demoMenu}
           onSelectTab={(t) => {
             setDrawerTab(t);
             setPanelOpen(true);
-            if (mode === 'live' && t === 'diff' && !selectedFilePath && touchedFiles[0]) {
+            if (t === 'diff' && !selectedFilePath && touchedFiles[0]) {
               void loadLiveFileDiff(touchedFiles[0].path);
-            } else if (mode === 'live' && t === 'preview') {
+            } else if (t === 'preview') {
               autoPickLivePreviewFile();
             }
           }}
@@ -985,24 +841,11 @@ export function App() {
             void loadLivePreviewFile(p, refresh);
           }}
           onExportTrace={() => void handleExportTrace()}
-          onSelectDemoFile={handleOpenDemoFile}
-          onToggleDemoOld={(v) => {
-            setDemoOld(v);
-            setDemoMenu(false);
-          }}
-          onToggleDemoWide={(v) => {
-            setDemoWide(v);
-            setDemoMenu(false);
-          }}
-          onToggleDemoDay={() => setDemoDay((v) => !v)}
-          onToggleDemoMenu={() => setDemoMenu((v) => !v)}
         /></ScopedErrorBoundary>}
         {panelOpen && !narrow && <PaneGrip side="drawer" />}
       </main>
       </div>
-
       <FooterBar
-        mode={mode}
         view={view}
         active={active}
         profiles={profiles}
@@ -1011,15 +854,9 @@ export function App() {
         pluginSlots={workbenchPluginSlots}
         onRunPluginCommand={handleRunPluginCommand}
         onNotify={showToast}
-        demoStep={demoStep}
-        demoPlaying={demoPlaying}
-        onSelectDemoStep={(s) => goDemoStep(s)}
-        onToggleDemoPlay={toggleDemoPlay}
         onOpenLedger={() => { rememberPaneTrigger(); setRoom('ledger'); }}
         onOpenModal={setModal}
-        onSwitchMode={handleSwitchMode}
       />
-
       <LanAccessDialog open={lanDialogOpen} status={lanStatus} busy={lanBusy} error={lanError}
         onClose={() => setLanDialogOpen(false)}
         onStart={async endpoints => { await runLanRpc('startLan', { endpoints }); }}
@@ -1027,7 +864,6 @@ export function App() {
         onRefresh={async () => { await runLanRpc('getLanStatus'); }}
         onRotatePairing={async endpointId => { await runLanRpc('rotateLanPairing', endpointId ? { endpointId } : {}); }}
         onRevokeClient={async clientId => { await runLanRpc('revokeLanClient', { clientId }); }} />
-
       {modal === 'models' && <Suspense fallback={<div className="toast" role="status">正在打开模型配置…</div>}><ModelConfigModal
         key={settingsKey}
         open={modal === 'models'}
@@ -1043,7 +879,6 @@ export function App() {
         onReloadResources={handleReloadResources}
         onNotify={showToast}
       /></Suspense>}
-
       {modal === 'resources' && <Suspense fallback={<div className="toast" role="status">正在打开扩展中心…</div>}><ExtensionsModal
         key={settingsKey}
         open={modal === 'resources'}
@@ -1057,7 +892,6 @@ export function App() {
         onRunPluginCommand={handleRunPluginCommand}
         onNotify={showToast}
       /></Suspense>}
-
       {modal === 'compact' && (
         <CompactModal
           key={settingsKey}
@@ -1092,8 +926,7 @@ export function App() {
           }
           onClose={() => setModal(null)}
         />
-      )}
-      <Modals
+      )}      <Modals
         key={`modals:${settingsKey}`}
         open={modal === 'compact' || modal === 'about' || modal === 'preferences' || modal === 'resources' ? null : modal}
         recentRuns={recentRuns}
@@ -1117,7 +950,7 @@ export function App() {
         onCommand={handleRunSlashCommand}
         onSelectRoom={setRoom}
         onSelectFile={(filePath) => handleOpenLiveFile(filePath)}
-        onSelect={(ws, id, sessionKey) => { handleSwitchMode('live'); void handleSelectSessionInWorkspace(ws, id, id, sessionKey); }} />}
+        onSelect={(ws, id, sessionKey) => { void handleSelectSessionInWorkspace(ws, id, id, sessionKey); }} />}
       {toast && <div role="status" className={`toast ${toast.err ? 'err' : ''}`}>{toast.text}</div>}
     </div>
     </WorkspaceSessionContext.Provider>

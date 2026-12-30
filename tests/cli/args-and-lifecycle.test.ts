@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { parseCliArgs } from '../../src/cli/args.js';
 import { main } from '../../src/cli/index.js';
+import { help } from '../../src/cli/help.js';
 import { writeFileAtomic } from '../../src/config/index.js';
 
 test('CLI resolves workspace, config, log and HTML paths independently against the supplied cwd', () => {
@@ -20,17 +21,23 @@ test('CLI resolves workspace, config, log and HTML paths independently against t
   assert.equal(parseCliArgs([`--workspace=${absolute}`], cwd).workspace, absolute);
 });
 
-test('CLI rejects blank numeric inputs and nonpositive or nonfinite speeds; zero tokens remains unlimited', () => {
+test('CLI rejects blank or invalid token limits; zero tokens remains unlimited', () => {
   for (const value of ['  ', '\t', 'NaN', 'Infinity', '-1']) {
     assert.throws(() => parseCliArgs(['--max-tokens', value]), /--max-tokens/);
-    assert.throws(() => parseCliArgs(['watch', `--speed=${value}`]), /--speed/);
   }
-  assert.throws(() => parseCliArgs(['watch', '--speed', '0']), /--speed/);
   assert.throws(() => parseCliArgs(['--max-tokens=1.5']), /--max-tokens/);
   assert.throws(() => parseCliArgs([`--max-tokens=${Number.MAX_SAFE_INTEGER + 1}`]), /--max-tokens/);
   assert.equal(parseCliArgs(['--max-tokens=0']).maxTokensOverride, 0);
-  assert.equal(parseCliArgs(['watch', '--speed', '1.5']).watchSpeed, 1.5);
-  assert.equal(parseCliArgs(['watch', '--speed=0.01']).watchSpeed, 0.1);
+});
+
+test('watch exposes only ledger viewing and rejects the removed playback option', () => {
+  for (const args of [['watch', '--speed', '1.5'], ['watch', '--speed=0.01']]) {
+    assert.throws(() => parseCliArgs(args), /Unknown option: --speed/);
+  }
+  assert.match(help, /clawminions watch \[runDir\|latest\]/);
+  assert.doesNotMatch(help, /\bmock\b|--speed/);
+  assert.equal(parseCliArgs(['watch', 'latest', '--dump=receipt']).dumpPanel, 'receipt');
+  assert.throws(() => parseCliArgs(['watch', '--dump=invalid']), /--dump must be/);
 });
 
 async function temporaryWorkspace(t: TestContext) {

@@ -6,7 +6,7 @@
  *   1. Typecheck + unit tests (`npm run check`, skippable with --skip-check)
  *   2. Clean + TypeScript compile (`dist/`) + prompt assets + single-file bundle (`dist/bundle/clawminions.mjs`)
  *   3. Standalone platform release staging & archive (`release/clawminions-<platform>-<arch>` + `.zip`/`.tar.gz`)
- *   4. Smoke verification of built bundle & staged executable (`--version`, `--help`, `watch mock --dump inline`)
+ *   4. Smoke verification of built bundle & staged executable (`--version`, `--help`)
  *   5. SHA-256 manifest (`release/SHA256SUMS.txt`) + optional local install (`--install` -> `~/.clawminions/bin`)
  */
 import { execFileSync } from 'node:child_process';
@@ -182,27 +182,31 @@ if (!skipSmoke) {
   if (!bundleVer.includes(version)) {
     throw new Error(`Unexpected bundle --version output: "${bundleVer}"`);
   }
-  const dumpOut = execFileSync(process.execPath, [bundlePath, 'watch', 'mock', '--dump', 'inline'], {
+  const bundleHelp = execFileSync(process.execPath, [bundlePath, '--help'], {
     cwd: rootDir,
     encoding: 'utf8',
     windowsHide: true,
   });
-  if (!dumpOut.trim()) throw new Error('Bundle watch mock --dump inline produced empty output');
+  if (!bundleHelp.includes('Usage: clawminions') || !bundleHelp.includes('clawminions watch [runDir|latest]')) {
+    throw new Error('Unexpected bundle --help output');
+  }
 
   if (existsSync(stagedExe)) {
-    const exeVer = (isWin && stagedExe.endsWith('.cmd')
-      ? execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', stagedExe, '--version'], {
-          cwd: stageDir,
-          encoding: 'utf8',
-          windowsHide: true,
-        })
-      : execFileSync(stagedExe, ['--version'], {
-          cwd: stageDir,
-          encoding: 'utf8',
-          windowsHide: true,
-        })).trim();
-    if (!exeVer.includes(version)) {
-      throw new Error(`Unexpected staged executable --version output: "${exeVer}"`);
+    for (const option of ['--version', '--help']) {
+      const output = (isWin && stagedExe.endsWith('.cmd')
+        ? execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/c', stagedExe, option], {
+            cwd: stageDir,
+            encoding: 'utf8',
+            windowsHide: true,
+          })
+        : execFileSync(stagedExe, [option], {
+            cwd: stageDir,
+            encoding: 'utf8',
+            windowsHide: true,
+          })).trim();
+      if (option === '--version' ? !output.includes(version) : !output.includes('Usage: clawminions')) {
+        throw new Error(`Unexpected staged executable ${option} output: "${output}"`);
+      }
     }
   }
   process.stdout.write(`    verified: ${bundleVer} (${((performance.now() - tSmoke) / 1000).toFixed(1)}s)\n`);

@@ -4,14 +4,11 @@ import { Icon } from './Icons';
 import { getAskerLabel } from '../lib/chatModel';
 import { uiTerm } from '../lib/format';
 import type { BridgePhase } from '../lib/bridgeSession';
-import type { AppMode } from '../types/bridge';
 
 export interface TopBarProps {
-  mode: AppMode;
   projectName: string;
   workspacePath: string;
   view: RunView;
-  demoStep: number;
   panelOpen: boolean;
   hasFiles: boolean;
   tauriAvailable: boolean;
@@ -28,11 +25,9 @@ export interface TopBarProps {
 }
 
 export function TopBar({
-  mode,
   projectName,
   workspacePath,
   view,
-  demoStep,
   panelOpen,
   hasFiles,
   tauriAvailable,
@@ -119,10 +114,9 @@ export function TopBar({
   let statusCls = 'idle';
   let statusLabel = '待命';
 
-  if (mode === 'demo') {
-    statusCls = demoStep === 3 ? 'ask' : demoStep === 5 ? 'done' : 'run';
-    statusLabel = demoStep === 3 ? `待回复 · ${uiTerm('root')}` : demoStep === 5 ? '已结束' : '执行中';
-  } else if (tauriAvailable && (bridgePhase.kind === 'error' || bridgeError)) {
+  if (!tauriAvailable) {
+    statusLabel = '桥接不可用';
+  } else if (bridgePhase.kind === 'error' || bridgeError) {
     statusCls = 'stop';
     statusLabel = '后台服务异常';
   } else if (tauriAvailable && bridgePhase.kind === 'switching_workspace') {
@@ -153,31 +147,23 @@ export function TopBar({
         statusLabel = '已停止';
         break;
       default:
-        statusLabel = tauriAvailable ? '待命' : '预览模式';
+        statusLabel = '待命';
         break;
     }
   }
 
-  const crumbProject = mode === 'demo'
-    ? 'ridgeline'
-    : projectName || (tauriAvailable && bridgePhase.kind !== 'ready' ? '载入工作区…' : 'workspace');
-  const crumbTitle =
-    mode === 'demo'
-      ? '官网暗色模式与移动导航'
-      : view.goal
-        ? view.goal.replace(/\s+/g, ' ')
-        : tauriAvailable && bridgePhase.kind !== 'ready'
-          ? '正在连接工作台…'
-          : '新建任务对话';
+  const crumbProject = projectName || (tauriAvailable && bridgePhase.kind !== 'ready' ? '载入工作区…' : '未选择工作区');
+  const crumbTitle = view.goal
+    ? view.goal.replace(/\s+/g, ' ')
+    : tauriAvailable && bridgePhase.kind !== 'ready' ? '正在连接工作台…' : '新建任务对话';
 
   return (
     <header className="top-bar" data-tauri-drag-region>
       <div className="brand" data-tauri-drag-region>
         <b data-tauri-drag-region>ClawMinions</b>
-        {mode === 'demo' && <span className="ver" data-tauri-drag-region>DEMO</span>}
       </div>
       <div className="crumb" data-tauri-drag-region>
-        {mode === 'live' && tauriAvailable ? (
+        {tauriAvailable ? (
           <button
             className="proj-btn"
             onClick={onPickWorkspace}
@@ -217,7 +203,7 @@ export function TopBar({
 
       <div className="hd-actions" data-tauri-drag-region>
         <button className="command-trigger" onClick={onCommands} aria-label="搜索与命令面板" title="搜索与命令面板 (Ctrl+K)"><Icon name="search" /><kbd>Ctrl K</kbd></button>
-        {tauriAvailable && mode === 'live' && <button className="icon-btn" onClick={onOpenLan} title="手机连接" aria-label="手机连接"><Icon name="phone" /><span>手机连接</span></button>}
+        {tauriAvailable && <button className="icon-btn" onClick={onOpenLan} title="手机连接" aria-label="手机连接"><Icon name="phone" /><span>手机连接</span></button>}
         <button
           className={`icon-btn ${panelOpen ? 'on' : ''}`}
           onClick={onTogglePanel}

@@ -27,8 +27,6 @@ const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-dig
 
 const BADGE_LABEL: Partial<Record<ConvItem['kind'], string>> = {
   private: '私有草稿 · 未发送',
-  ask: '提问',
-  notify: '通知',
   warn: '警告',
   err: '错误',
 };

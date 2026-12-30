@@ -1,4 +1,3 @@
-import type { AppMode } from '../../types/bridge';
 import type { Draft } from '../ChatComposer';
 
 /** One source for the composer and the inactive room rows in a single session. */
@@ -36,10 +35,10 @@ export class RoomDrafts {
 export function createDraftSessions() {
   const sessions = new Map<string, RoomDrafts>();
   let previous: { workspacePath: string; runId?: string } | undefined;
-  return (mode: AppMode, workspacePath: string, runId?: string, disconnected = false) => {
+  return (workspacePath: string, runId?: string, disconnected = false) => {
     const effectiveRunId = runId || (disconnected && previous?.workspacePath === workspacePath ? previous.runId : undefined);
-    if (mode === 'live') previous = { workspacePath, runId: effectiveRunId };
-    const scope = mode === 'demo' ? 'demo' : JSON.stringify([workspacePath, effectiveRunId]);
+    previous = { workspacePath, runId: effectiveRunId };
+    const scope = JSON.stringify([workspacePath, effectiveRunId]);
     let drafts = sessions.get(scope);
     if (!drafts) {
       drafts = new RoomDrafts(scope);

@@ -19,16 +19,12 @@ import {
   uiTerm,
   type TouchedFileEntry,
 } from '../lib/format';
-import { DEMO_CREW, DEMO_TIMES, DEMO_TOKENS } from '../lib/demoData';
 import { useClock } from '../hooks/useClock';
 import { useUserPreferences } from '../lib/preferences';
-import type { AppMode } from '../types/bridge';
 
 export interface LedgerViewProps {
-  mode: AppMode;
   view: RunView;
   touchedFiles: TouchedFileEntry[];
-  demoStep: number;
   active: boolean;
   onSelectMemberRoom?: (memberId: string) => void;
 }
@@ -56,10 +52,8 @@ function buildSpanTooltip(seg: SpanView, en: boolean): string {
 }
 
 export function LedgerView({
-  mode,
   view,
   touchedFiles,
-  demoStep,
   active,
   onSelectMemberRoom,
 }: LedgerViewProps) {
@@ -68,132 +62,6 @@ export function LedgerView({
   const en = preferences.language === 'en';
   const rootRoleLabel = uiTerm('root');
 
-  if (mode === 'demo') {
-    const lanes: Array<[number, string, string, Array<[string, number, string]>]> = [
-      [
-        0,
-        '2.1k',
-        '$0.04',
-        [
-          ['var(--y)', 16, '模型思考 · 任务拆解与分工 · 耗时 14.0s · 起始 +00:00'],
-          ['var(--ghost)', 46, '让出执行 · 子团队继续工作'],
-          ['var(--b2)', 14, '工具调用 · org.ask_user 窄屏澄清 · 耗时 11.0s · 起始 +01:18'],
-          ['var(--y)', 12, '模型思考 · 汇总验收交付 · 耗时 9.0s · 起始 +01:55'],
-        ],
-      ],
-      [
-        1,
-        '6.4k',
-        '$0.03',
-        [
-          ['var(--ghost)', 14, '待唤醒 · 起始 +00:00'],
-          ['var(--p)', 34, '模型思考/写入 · tokens.css 与 ThemeToggle.tsx · 耗时 34.0s · 起始 +00:14'],
-          ['var(--ghost)', 38, '本轮结束 · 休眠待命'],
-        ],
-      ],
-      [
-        2,
-        '8.9k',
-        '$0.05',
-        [
-          ['var(--ghost)', 14, '待唤醒 · 起始 +00:00'],
-          ['var(--b2)', 32, '模型思考/编辑 · Nav.tsx 首版接入 · 耗时 45.0s · 起始 +00:15'],
-          ['var(--ghost)', 22, '等待澄清决策'],
-          ['var(--b2)', 18, '工具编辑 · Nav.tsx 窄屏断点更新 · 耗时 14.0s · 起始 +01:29'],
-        ],
-      ],
-      [
-        3,
-        '6.4k',
-        '$0.04',
-        [
-          ['var(--ghost)', 38, '等待首版就绪 · 0 tok'],
-          ['var(--g)', 20, '工具执行 · 320px 视口检查 · 耗时 16.0s · 起始 +01:02'],
-          ['var(--ghost)', 16, '等待导航修复'],
-          ['var(--g)', 16, '工具执行 · npm test (12/12 通过) · 耗时 15.0s · 起始 +01:46'],
-        ],
-      ],
-    ];
-    return (
-      <div className="ledger-wrap">
-        <div className="kpi-group">
-          <div className="kpi-tag">{en ? 'Fast' : '快'}</div>
-          <div className="kpi-items">
-            <div><span>{en ? 'Elapsed' : '总用时'}</span><b>{DEMO_TIMES[demoStep]}</b></div>
-            <div><span>{en ? 'Speedup' : '并行加速'}</span><b className="y">{demoStep >= 2 ? '2.1x' : '1.0x'}</b></div>
-            <div><span>{en ? 'Peak Conc.' : '峰值并发'}</span><b>{demoStep >= 2 ? '3' : '1'}</b></div>
-            <div><span>{en ? 'Members' : '参与成员'}</span><b>{demoStep >= 1 ? '4' : '1'}</b></div>
-          </div>
-        </div>
-        <div className="kpi-group">
-          <div className="kpi-tag">{en ? 'Exact' : '准'}</div>
-          <div className="kpi-items">
-            <div><span>{en ? 'Requests' : '模型请求'}</span><b>{String(demoStep * 4 + 2)}</b></div>
-            <div><span>{en ? 'Files' : '改动文件'}</span><b>{demoStep >= 2 ? '3' : '0'}</b></div>
-            <div><span>{en ? 'Rework' : '返工'}</span><b className={demoStep >= 3 ? 'o' : ''}>{demoStep >= 3 ? '1' : '0'}</b></div>
-            <div><span>{en ? 'Tests' : '测试通过'}</span><b className={demoStep === 5 ? 'g' : ''}>{demoStep === 5 ? '12 / 12' : (en ? 'Pending' : '待验收')}</b></div>
-          </div>
-        </div>
-        <div className="kpi-group">
-          <div className="kpi-tag">{en ? 'Lean' : '省'}</div>
-          <div className="kpi-items">
-            <div><span>Token</span><b>{DEMO_TOKENS[demoStep]}</b></div>
-            <div><span>{en ? 'Cache Hit' : '缓存命中'}</span><b className="g">64%</b></div>
-            <div><span>{en ? 'Est. Cost' : '估算费用'}</span><b className="y">≈ $0.16</b></div>
-          </div>
-        </div>
-        <div className="lane-card">
-          <div className="d mono" style={{ fontSize: 12, marginBottom: 8 }}>
-            {en ? 'Activity Swimlanes by Member' : '按成员活动泳道'}
-          </div>
-          {lanes.slice(0, demoStep >= 1 ? 4 : 1).map(([id, tok, cost, segs]) => {
-            const m = DEMO_CREW[id]!;
-            const displayName = m.root ? rootRoleLabel : m.name;
-            const roomTarget = m.root ? 'dm' : `m${m.id}`;
-            const clickable = Boolean(onSelectMemberRoom);
-            return (
-              <div
-                className={`lane-row ${clickable ? 'is-clickable' : ''}`}
-                key={id}
-                role={clickable ? 'button' : undefined}
-                tabIndex={clickable ? 0 : undefined}
-                onClick={clickable ? () => onSelectMemberRoom?.(roomTarget) : undefined}
-                onKeyDown={
-                  clickable
-                    ? (e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          onSelectMemberRoom?.(roomTarget);
-                        }
-                      }
-                    : undefined
-                }
-                data-tip={clickable ? (en ? `Open ${displayName} conversation` : `点击直达 ${displayName} 对话`) : undefined}
-              >
-                <span><Avatar face={m.face} cls={m.cls} sm /></span>
-                <span className="lane-name">{displayName}</span>
-                <div className="lane-bar">
-                  {segs.map(([color, width, tip], idx) => (
-                    <span
-                      key={idx}
-                      className="lane-seg"
-                      style={{ width: `${width}%`, background: color }}
-                      data-tip={tip}
-                      title={tip}
-                    />
-                  ))}
-                </div>
-                <span style={{ textAlign: 'right' }}>{tok}</span>
-                <span className="d" style={{ textAlign: 'right' }}>{cost}</span>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    );
-  }
-
-  // Live mode
   const rId = rootId(view);
   const elapsedMs =
     view.status === 'idle'

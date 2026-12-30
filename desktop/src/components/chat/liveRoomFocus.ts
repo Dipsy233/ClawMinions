@@ -24,10 +24,9 @@ export function computeLiveRoomFocusAndAttention(params: {
   workers: RoomMember[];
   member: Member | undefined;
   pending: RunView['question'] | undefined;
-  asker: string | undefined;
   liveFeedEntries: FeedEntry[];
 }): { focus?: LiveRoomFocus; attention?: LiveRoomAttention } {
-  const { view, allMembers, members, workers, member, pending, asker, liveFeedEntries } = params;
+  const { view, allMembers, members, workers, member, pending, liveFeedEntries } = params;
 
   const stallItem = view.stopReason?.startsWith('stalled')
     ? [...view.items].reverse().find((item) => item.phrase?.k === 'evt.stalled')
@@ -41,13 +40,7 @@ export function computeLiveRoomFocusAndAttention(params: {
   const peerWaitMember = peerWait ? view.members[peerWait.id] : undefined;
   const waitProgress = peerWaitMember && formatWaitProgress(view, peerWaitMember);
   const focus: LiveRoomFocus | undefined = (() => {
-    if (pending) {
-      return {
-        tone: 'waiting',
-        badge: '需你决策',
-        detail: `${asker} 请求你的确认：${pending.text.split(/\r?\n/)[0]?.slice(0, 72) ?? ''}`,
-      };
-    }
+    if (pending) return undefined;
     if (view.status === 'completed') {
       return {
         tone: 'done',
@@ -134,7 +127,7 @@ export function computeLiveRoomFocusAndAttention(params: {
           if (!stillUnhealthy) continue;
           const memberRecovered = laterEntries.some((e) => {
             if (e.kind !== 'item' || e.item.from !== errItem.from) return false;
-            if (e.item.kind === 'deliver' || e.item.kind === 'msg' || e.item.kind === 'notify') return true;
+            if (e.item.kind === 'msg' || e.item.kind === 'notify') return true;
             if (e.item.kind === 'act' && e.item.status === 'done') return true;
             return false;
           });
@@ -144,7 +137,7 @@ export function computeLiveRoomFocusAndAttention(params: {
 
         const hasLaterRecovery = laterEntries.some((e) => {
           if (e.kind !== 'item') return false;
-          if (e.item.kind === 'deliver' || e.item.kind === 'user' || e.item.kind === 'msg' || e.item.kind === 'notify') return true;
+          if (e.item.kind === 'user' || e.item.kind === 'msg' || e.item.kind === 'notify') return true;
           if (e.item.kind === 'act' && (e.item.status === 'done' || e.item.status === 'running')) return true;
           if (e.item.kind === 'think' && e.item.status === 'running') return true;
           return false;

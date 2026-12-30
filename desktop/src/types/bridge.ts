@@ -407,7 +407,6 @@ export type BridgeFrame =
   | { type: 'response'; id: string; ok: boolean; result?: unknown; error?: string }
   | { type: 'bridge_error'; runId?: string; workspaceKey?: string; sessionKey?: string; error: string; fatal?: boolean };
 
-export type AppMode = 'live' | 'demo';
 export type DrawerTab = 'preview' | 'diff' | 'trace';
 
 export interface AttachmentRef {

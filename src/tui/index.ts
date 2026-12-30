@@ -2,7 +2,6 @@ import type { ClawPlugin, CliRuntimeBridge, CliTuiHost } from '../host/index.js'
 import { Store } from '../shared/view/index.js';
 import { BridgeSource } from './source/bridge-source.js';
 import { loadOptionalPrices, resolveWatchRunDir, TelemetrySource } from './source/telemetry-source.js';
-import { MockSource } from './source/mock-source.js';
 import type { RunSource } from './source/types.js';
 import { loadUserSkinConfig, mergeSkinLayers, resolveSkin, type CliSkinOptions } from './skin/loader.js';
 import type { UiSkin, UserSkinConfig } from './skin/types.js';
@@ -142,44 +141,28 @@ export function createTuiPlugin(skinOverrides?: UserSkinConfig): ClawPlugin {
 export interface WatchTuiOptions extends CliSkinOptions {
   target?: string;
   workspace: string;
-  speed?: number;
   dumpPanel?: PanelId | 'receipt' | 'inline';
 }
 
 /**
- * Watch a live/historical `.clawminions/runs/<runId>` directory or run the built-in `"mock"` showcase.
+ * Watch a live/historical `.clawminions/runs/<runId>` directory.
  */
 export async function watchRunTui(options: WatchTuiOptions): Promise<void> {
   const skinCfg = await loadUserSkinConfig(options);
 
-  const isMock = options.target === 'mock';
-  const source: RunSource = isMock
-    ? new MockSource({
-        speed: options.dumpPanel ? 200 : (options.speed ?? 1),
-        workspace: options.workspace,
-      })
-    : new TelemetrySource(
-        await resolveWatchRunDir(options.target, options.workspace),
-        options.workspace,
-        await loadOptionalPrices(options.workspace),
-      );
+  const source = new TelemetrySource(
+    await resolveWatchRunDir(options.target, options.workspace),
+    options.workspace,
+    await loadOptionalPrices(options.workspace),
+  );
 
   if (options.dumpPanel) {
     const skin = resolveSkin(skinCfg);
     const styler = createStyler(skin);
     const store = new Store(source.prices ?? {}, 10);
-    if (source instanceof MockSource) {
-      await new Promise<void>(done => {
-        void source.start(e => {
-          store.apply(e);
-          if (e.type === 'runtime.complete' || e.type === 'runtime.stop') {
-            source.stop();
-            done();
-          }
-        });
-      });
-    } else {
+    try {
       await source.start(store.apply, store.hydrate);
+    } finally {
       source.stop();
     }
     store.flush();

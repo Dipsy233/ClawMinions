@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import { activateMockRun, mockBridge } from './mockBridge';
 
 test('appearance persists and system appearance follows media changes', async ({ page }) => {
+  await mockBridge(page);
   await page.goto('/');
   const dock = page.getByRole('navigation', { name: '主导航' });
   await expect(dock.getByRole('button', { name: '切换配色主题' })).toHaveCount(0);
@@ -79,7 +80,9 @@ test('removed crew preferences are ignored and the default avatar-over-name stri
 });
 
 test('session separator keyboard width persists and double click resets', async ({ page }) => {
-  await page.setViewportSize({ width:1600, height:1000 }); await page.goto('/');
+  await page.setViewportSize({ width:1600, height:1000 });
+  await mockBridge(page);
+  await page.goto('/');
   const rail = page.getByRole('complementary', { name: '历史会话' });
   const grip = page.getByRole('separator', { name: '调整会话栏宽度' });
   await grip.focus(); await grip.press('Home'); await expect(grip).toHaveAttribute('aria-valuenow', '220');

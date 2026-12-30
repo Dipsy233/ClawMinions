@@ -99,19 +99,6 @@ test('recovery pending disables send and IME Enter does not submit', async ({ pa
   await expect(page.locator('#reply').getByRole('button', { name: '发送', exact: true })).toBeEnabled();
 });
 
-test('returning from demo restores workspace connection and draft', async ({ page }) => {
-  await mockBridge(page); await page.goto('/'); await activateMockRun(page);
-  await expect(page.locator('#chat')).not.toContainText('离线验收任务');
-  await expect(page.locator('#chat')).not.toContainText('最近会话');
-  await page.getByRole('textbox', { name: '输入消息', exact: true }).fill('返回后继续');
-  await page.locator('#chat').getByRole('button', { name: /体验演示/ }).click();
-  await expect(page.locator('body')).toContainText('DEMO');
-  await page.locator('.nav-dock').getByRole('button', { name: '返回工作区', exact: true }).click();
-  await expect(page.getByRole('textbox', { name: '输入消息', exact: true })).toHaveValue('返回后继续');
-  await expect(page.locator('#reply').getByRole('button', { name: '发送', exact: true })).toBeEnabled();
-  expect((await calls(page)).some(c=>c.method === 'startGoal')).toBe(false);
-});
-
 test('new session cancels an outstanding history load without locking the composer', async ({ page }) => {
   await mockBridge(page);
   await page.goto('/');
@@ -146,4 +133,27 @@ test('bridge exit during workspace selection keeps the reconnect action availabl
   await expect(page.locator('#reply .send-pill')).toBeEnabled();
   await expect(input).toHaveValue('恢复后发送');
   await expect(page.getByRole('banner')).toContainText('离线验收任务');
+});
+
+test('a browser without the native bridge stays empty and exposes no removed demo entry', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto('/');
+  await expect(page.getByRole('banner')).toContainText('桥接不可用');
+  await expect(page.locator('body')).toContainText('当前浏览器无法连接本机桥接，请打开桌面端运行任务。');
+  await expect(page.locator('.session-rail .ws-run')).toHaveCount(0);
+  await expect(page.locator('.left-rail [data-room="root"], .left-rail [data-room^="member:"]')).toHaveCount(0);
+  await expect(page.locator('[data-entry]')).toHaveCount(0);
+  await expect(page.getByRole('group', { name: '演示阶段' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /体验演示|返回工作区/ })).toHaveCount(0);
+  await expect(page.getByText('DEMO', { exact: true })).toHaveCount(0);
+  await page.getByRole('textbox', { name: '输入消息', exact: true }).fill('没有桥接时不能启动任务');
+  await expect(page.locator('#reply .send-pill')).toBeDisabled();
+  await page.keyboard.press('Control+k');
+  const palette = page.getByRole('dialog', { name: '命令面板' });
+  await palette.getByRole('textbox').fill('/demo');
+  await expect(palette.getByRole('option')).toHaveCount(0);
+  await expect(palette).toContainText('没有匹配的命令');
+  await page.keyboard.press('Escape');
+  expect(errors).toEqual([]);
 });

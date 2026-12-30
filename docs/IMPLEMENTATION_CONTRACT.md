@@ -31,7 +31,6 @@
 npm run check                                   # tsc 类型检查 + 单元测试
 npm run build                                   # 编译 dist/、复制提示词并打单文件 bundle
 npm run pack -- --target=all                    # 统一打包入口：cli / release / desktop / all
-npm run demo                                    # 确定性离线机制验证
 node --import tsx scripts/dev/test.mjs desktop/bridge   # 桌面桥接与组件回归
 npm --prefix mobile test                        # 移动端单测回归
 ```

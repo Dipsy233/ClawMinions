@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { mockBridge, activateMockRun, emitFrame } from './mockBridge';
 
-for (const width of [820, 1600]) test(`team alternates members in compact completed groups and preserves search and boundaries at ${width}`, async ({page}) => {
+for (const width of [820, 1600]) test(`team alternates members in compact completed groups and preserves search and boundaries at ${width}`, async ({page}, info) => {
   await page.setViewportSize({width,height:800});
   await mockBridge(page); await page.goto('/'); await activateMockRun(page);
   await emitFrame(page, {type:'state', state:{runId:'qa-original-run',rootId:'root',goal:'离线验收任务',status:'stopped',minions:[{id:'root',name:'验收领队',status:'idle',parentId:null},{id:'alice',name:'甲成员',status:'idle',parentId:'root'},{id:'bob',name:'乙成员',status:'idle',parentId:'root'}]}});
@@ -26,10 +26,10 @@ for (const width of [820, 1600]) test(`team alternates members in compact comple
   await expect(summary).toHaveAttribute('aria-expanded','false');
   expect((await summary.boundingBox())!.height).toBeLessThanOrEqual(88);
   console.log('GROUP COLLAPSED',width,await groups.first().boundingBox());
-  await page.screenshot({path:`test-results/team-collapsed-${width}.png`,fullPage:true});
+  await page.screenshot({path:info.outputPath(`team-collapsed-${width}.png`),fullPage:true});
   await summary.click(); await expect(groups.locator('.trace-card')).toHaveCount(6);
   console.log('GROUP EXPANDED',width,await groups.first().boundingBox());
-  await page.screenshot({path:`test-results/team-expanded-${width}.png`,fullPage:true});
+  await page.screenshot({path:info.outputPath(`team-expanded-${width}.png`),fullPage:true});
   await expect(groups.locator('.trace-agent').filter({hasText:'甲成员'}).first()).toBeVisible();
   await page.keyboard.press('Control+f');
   const search=page.getByRole('searchbox',{name:'搜索聊天记录'});
@@ -51,7 +51,7 @@ for (const width of [820, 1600]) test(`team alternates members in compact comple
   await expect(page.locator('.trace-card').filter({hasText:'failed-command'})).toBeVisible();
   const running=page.locator('.trace-card').filter({hasText:'pending-command'});
   await expect(running).toBeVisible(); expect((await running.boundingBox())!.height).toBeLessThanOrEqual(88);
-  await page.screenshot({path:`test-results/team-boundaries-${width}.png`,fullPage:true});
+  await page.screenshot({path:info.outputPath(`team-boundaries-${width}.png`),fullPage:true});
 });
 
 test('a nonzero command exit remains visible outside the completed group without becoming a tool error', async ({ page }) => {

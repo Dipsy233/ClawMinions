@@ -3,12 +3,10 @@ import { useClock } from '../hooks/useClock';
 import { getTeamThroughput, type RunView } from '@claw-view';
 import { Icon } from './Icons';
 import { cacheHitPercentages, fmtElapsed, fmtTokens, fmtTps, TEAM_AVERAGE_TPS_HINT, TEAM_REALTIME_TPS_HINT, totalViewTokens } from '../lib/format';
-import { DEMO_PHASES, DEMO_TIMES, DEMO_TOKENS, DEMO_TPS } from '../lib/demoData';
 import type { BridgePhase } from '../lib/bridgeSession';
-import type { AppMode, ModalKind, ModelProfileInfo } from '../types/bridge';
+import type { ModalKind, ModelProfileInfo } from '../types/bridge';
 
 export interface FooterBarProps {
-  mode: AppMode;
   view: RunView;
   active: boolean;
   onOpenLedger: () => void;
@@ -18,14 +16,7 @@ export interface FooterBarProps {
   pluginSlots?: import('../types/bridge').PluginUiContribution[];
   onRunPluginCommand?: (command: string, args?: string) => Promise<unknown>;
   onNotify?: (msg: string, err?: boolean) => void;
-  // Demo props
-  demoStep: number;
-  demoPlaying: boolean;
-  onSelectDemoStep: (step: number) => void;
-  onToggleDemoPlay: () => void;
-  // Live props
   onOpenModal: (kind: ModalKind) => void;
-  onSwitchMode: (mode: AppMode) => void;
 }
 
 function liveUsage(view: RunView, nowMs: number) {
@@ -42,7 +33,6 @@ function liveUsage(view: RunView, nowMs: number) {
 }
 
 export function FooterBar({
-  mode,
   view,
   active,
   onOpenLedger,
@@ -52,23 +42,10 @@ export function FooterBar({
   pluginSlots = [],
   onRunPluginCommand,
   onNotify,
-  demoStep,
-  demoPlaying,
-  onSelectDemoStep,
-  onToggleDemoPlay,
   onOpenModal,
-  onSwitchMode,
 }: FooterBarProps) {
   const nowMs = useClock(active);
-  const { rate, rateHint, elapsed, tokens, cacheHit } = mode === 'demo'
-    ? {
-        rate: demoStep > 0 ? DEMO_TPS[demoStep] : fmtTps(undefined),
-        rateHint: '团队输出速率（演示）',
-        elapsed: DEMO_TIMES[demoStep],
-        tokens: DEMO_TOKENS[demoStep],
-        cacheHit: undefined,
-      }
-    : liveUsage(view, nowMs);
+  const { rate, rateHint, elapsed, tokens, cacheHit } = liveUsage(view, nowMs);
   const cacheHint = cacheHit && [
     `累计输入缓存命中率 ${cacheHit.overall}%`,
     cacheHit.latest !== undefined && `最近一次 ${cacheHit.latest}%`,
@@ -101,36 +78,6 @@ export function FooterBar({
       )}
     </div>
   );
-
-  if (mode === 'demo') {
-    const playLabel = demoPlaying ? '暂停演示' : '自动演示';
-    return (
-      <footer className="foot-bar">
-        <button className="play-btn demo-play" title={playLabel} onClick={onToggleDemoPlay}>
-          <Icon name={demoPlaying ? 'pause' : 'play'} />
-          <span>{playLabel}</span>
-        </button>
-        <div className="ctl-steps" role="group" aria-label="演示阶段" title="← → 切换阶段">
-          {DEMO_PHASES.map((p, i) => (
-            <button
-              key={p}
-              className={`step-pill ${demoStep === i ? 'on' : ''}`}
-              aria-pressed={demoStep === i}
-              onClick={() => onSelectDemoStep(i)}
-            >
-              {p}
-            </button>
-          ))}
-        </div>
-        {tauriAvailable && (
-          <button className="play-btn demo-back" title="返回工作区" onClick={() => onSwitchMode('live')}>
-            <Icon name="back" /><span>返回工作区</span>
-          </button>
-        )}
-        {usage}
-      </footer>
-    );
-  }
 
   const activeProfile = profiles.find((p) => p.active) ?? profiles[0];
   const loadingConfig = tauriAvailable && bridgePhase !== undefined && bridgePhase.kind !== 'ready' && bridgePhase.kind !== 'error';

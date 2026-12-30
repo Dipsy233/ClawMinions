@@ -119,7 +119,6 @@
 npm run check                                           # tsc 类型检查（src/）+ 单元测试
 npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
 npm run pack -- --target=cli                            # 统一打包入口（cli / release / desktop / all）
-npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
 node --import tsx scripts/dev/test.mjs desktop/bridge    # 桌面桥接与组件回归（改 desktop/ 或 runtime 时必跑）
 npm --prefix mobile test                                # 移动端单测回归（改 mobile/ 或 LAN 桥接时必跑）
 ```

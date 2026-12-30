@@ -58,7 +58,6 @@ jobs:
       - run: npm run build
       - run: npm --prefix desktop run build
       - run: npm test -- desktop/bridge
-      - run: npm run demo
 
   build-windows:
     needs: verify

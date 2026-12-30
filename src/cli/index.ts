@@ -51,7 +51,6 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     avatarOverride,
     charsetOverride,
     noBell,
-    watchSpeed,
     dumpPanel,
     dashboard,
     verbose,
@@ -72,7 +71,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     ...(dashboard ? { layout: 'dashboard' as const } : {}),
   };
   if (mode === 'watch') {
-    await watchRunTui({ target: positional[0], workspace, speed: watchSpeed, dumpPanel, ...skinFlags });
+    await watchRunTui({ target: positional[0], workspace, dumpPanel, ...skinFlags });
     return 0;
   }
 

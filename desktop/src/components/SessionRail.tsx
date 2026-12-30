@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { RunView } from '@claw-view';
 import { sameWorkspace, workspaceId, type WorkspaceRef } from '../lib/workspaceIdentity';
 import { Icon } from './Icons';
-import type { AppMode, RecentRunSummary, WorkspaceRunGroup } from '../types/bridge';
+import type { RecentRunSummary, WorkspaceRunGroup } from '../types/bridge';
 
 const PAGE_SIZE = 5;
 const PINNED_SESSIONS_STORAGE_KEY = 'clawminions.desktop.pinnedSessions.v1';
@@ -55,7 +55,6 @@ function formatRelativeDate(iso: string): string {
 }
 
 export interface SessionRailProps {
-  mode: AppMode;
   view: RunView;
   activeWorkspace: WorkspaceRef;
   activeSessionKey?: string;
@@ -76,14 +75,7 @@ export interface SessionRailProps {
   onLoadMore: (targets: WorkspaceRunGroup[]) => Promise<boolean>;
 }
 
-const DEMO_GROUP: WorkspaceRunGroup = {
-  workspace: '~/projects/ridgeline',
-  name: 'ridgeline',
-  runs: [{ runId: 'demo', goal: '官网暗色模式与移动导航', status: 'demo', updatedAt: '', directory: '' }],
-};
-
 const STATUS_LABELS: Record<string, string> = {
-  demo: '演示中',
   idle: '待命',
   running: '执行中',
   waiting: '等待中',
@@ -93,12 +85,12 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 function SessionDot({ status }: { status: string }) {
-  const tone = status === 'completed' || status === 'demo' ? 'done' : status === 'stopped' ? 'idle' : status;
+  const tone = status === 'completed' ? 'done' : status === 'stopped' ? 'idle' : status;
   return <span className={`member-dot tone-${tone}`} role="img" aria-label={STATUS_LABELS[status] ?? status} />;
 }
 
 export function SessionRail({
-  mode, view, activeWorkspace, activeSessionKey, groups, runningRunIds, runningSessionKeys = [], tauriAvailable, overlay, onClose,
+  view, activeWorkspace, activeSessionKey, groups, runningRunIds, runningSessionKeys = [], tauriAvailable, overlay, onClose,
   onNewSessionInWorkspace, onSelectSession, onDeleteSession, onExportSession, onImportSession,
   onAddWorkspace, onRemoveWorkspace, onRefreshGroups, onLoadMore,
 }: SessionRailProps) {
@@ -107,8 +99,7 @@ export function SessionRail({
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [pinnedMap, setPinnedMap] = useState<Record<string, true>>(() => loadPinnedSessions());
-  const demo = mode === 'demo';
-  const canManage = !demo && tauriAvailable;
+  const canManage = tauriAvailable;
   const runningSet = new Set(runningRunIds);
   const runningSessionSet = new Set(runningSessionKeys);
 
@@ -133,7 +124,7 @@ export function SessionRail({
 
   // Pinning changes a row's position, never the recency of its project.
   const visibleGroups = useMemo(() => {
-    const source = demo ? [DEMO_GROUP] : groups;
+    const source = groups;
     const names = new Set<string>();
     const duplicates = new Set<string>();
     for (const { name } of source) {
@@ -141,8 +132,8 @@ export function SessionRail({
       names.add(name);
     }
     return source.map((group) => {
-      const current = demo || sameWorkspace(group, activeWorkspace);
-      const showPending = current && !demo && view.status !== 'idle' && !group.runs.some((r) => r.runId === view.runId);
+      const current = sameWorkspace(group, activeWorkspace);
+      const showPending = current && view.status !== 'idle' && !group.runs.some((r) => r.runId === view.runId);
       let latest = showPending ? Infinity : 0;
       const rows = group.runs.map((run) => {
         const time = Date.parse(run.updatedAt) || 0;
@@ -153,7 +144,7 @@ export function SessionRail({
       rows.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.time - a.time);
       return { group, rows, current, showPending, latest, showPath: duplicates.has(group.name) };
     }).sort((a, b) => b.latest - a.latest || a.group.workspace.localeCompare(b.group.workspace));
-  }, [demo, groups, pinnedMap, activeWorkspace.workspace, activeWorkspace.workspaceKey, view.status, view.runId]);
+  }, [groups, pinnedMap, activeWorkspace.workspace, activeWorkspace.workspaceKey, view.status, view.runId]);
 
   async function showMore(group: WorkspaceRunGroup, next: number, needsPage: boolean) {
     const id = workspaceId(group);
@@ -169,8 +160,7 @@ export function SessionRail({
   }
 
   function select(workspace: WorkspaceRef, run: RecentRunSummary) {
-    if (demo) onClose();
-    else onSelectSession(workspace, run.directory || run.runId, run.runId, run.sessionKey);
+    onSelectSession(workspace, run.directory || run.runId, run.runId, run.sessionKey);
   }
 
   return (
@@ -209,7 +199,7 @@ export function SessionRail({
           const count = rows.length + Number(showPending);
           const limit = Math.min(limits[id] ?? PAGE_SIZE, rows.length);
           const entries = rows.map(({ run, ...row }) => {
-            const active = demo || (current && (activeSessionKey && run.sessionKey
+            const active = (current && (activeSessionKey && run.sessionKey
               ? activeSessionKey === run.sessionKey : view.runId === run.runId));
             const background = !active && ((!!run.sessionKey && runningSessionSet.has(run.sessionKey))
               || (current && runningSet.has(run.runId)));
@@ -277,7 +267,7 @@ export function SessionRail({
                   )}
                   {visible.map(({ run: r, pinKey, pinned, active, background }) => {
                     const key = pinKey;
-                    const status = background ? 'running' : active && !demo ? view.status : r.status;
+                    const status = background ? 'running' : active ? view.status : r.status;
                     const title = (r.goal || r.runId).replace(/\s+/g, ' ');
                     const confirming = confirmDeleteKey === key;
                     const meta = [
@@ -304,21 +294,19 @@ export function SessionRail({
                         </button>
                         {!confirming && (
                           <div className="ws-run-actions">
-                            {!demo && (
-                              <button
-                                type="button"
-                                className={`sr-action ws-run-pin ${pinned ? 'on' : ''}`}
-                                aria-pressed={pinned}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  togglePin(pinKey);
-                                }}
-                                title={pinned ? '取消置顶会话' : '置顶常用会话'}
-                                aria-label={pinned ? '取消置顶此会话' : '置顶此会话'}
-                              >
-                                <Icon name="star" className="ico-xs" />
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              className={`sr-action ws-run-pin ${pinned ? 'on' : ''}`}
+                              aria-pressed={pinned}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                togglePin(pinKey);
+                              }}
+                              title={pinned ? '取消置顶会话' : '置顶常用会话'}
+                              aria-label={pinned ? '取消置顶此会话' : '置顶此会话'}
+                            >
+                              <Icon name="star" className="ico-xs" />
+                            </button>
                             {canManage && onExportSession && (
                               <button
                                 type="button"

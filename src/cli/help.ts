@@ -2,7 +2,7 @@ export const help = `ClawMinions — dynamic minion teams (Node.js 22+)
 
 Usage: clawminions [options] [--] ["goal"]
        clawminions resume [runDir|state.json|latest] [options] [--] ["answer or follow-up"]
-       clawminions watch [runDir|latest|mock] [--workspace path] [--skin orange|pink|yellow|green|path] [--avatar preset] [--dashboard] [--ascii|--unicode] [--speed N]
+       clawminions watch [runDir|latest] [--workspace path] [--skin orange|pink|yellow|green|path] [--avatar preset] [--dashboard] [--ascii|--unicode]
        clawminions trace [runDir|latest] [--workspace path] [--html report.html]
        clawminions update [--check] [--force]
        clawminions trust [--allow|--revoke] [--workspace path]
@@ -30,6 +30,7 @@ Options (both "--opt value" and "--opt=value" are accepted; "--" ends option par
   --attach path      Attach an image (PNG/JPEG/GIF/WebP) to the initial prompt or resume follow-up (repeatable)
   --plugin path      Load an extension plugin module (repeatable)
   --log path         Also write human-readable event log to path (always written to .clawminions/runs/<runId>/run.log)
+  --dump panel       (watch) Print inline, chat, tree, stats, diff, or receipt from the run ledger and exit
   --html path        (trace) Write self-contained HTML swimlane report to path
   --check            (update) Only check for updates without downloading
   --force            (update) Reinstall the latest release even if already up to date

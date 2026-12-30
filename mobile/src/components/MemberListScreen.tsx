@@ -342,7 +342,6 @@ export function MemberListScreen({
           className="ask-strip"
           onClick={() => onSelectRoom(askerRoom ?? 'dm')}
         >
-          <span className="ask-strip-badge">需你拍板</span>
           <span className="ask-strip-text">
             <strong>{askerLabel}</strong>：{question.text}
           </span>

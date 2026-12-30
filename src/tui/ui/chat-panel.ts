@@ -127,7 +127,7 @@ function renderEntryLines(
       ];
     }
     case 'notify': {
-      const hdr = `${av}${st.bold(who, 'brand')} ${st.dim(`${time} · ${t(skin, 'chat.progress')} · ${verbatim}`)}`;
+      const hdr = `${av}${st.bold(who, 'brand')} ${st.dim(`${time} · ${verbatim}`)}`;
       const bar = st.fg('brand', '┃ ');
       const body = wrapAnsi(entry.text, Math.max(10, width - 3)).map(l => `${bar}${l}`);
       const chipRows = chipsLine ? wrapAnsi(chipsLine, Math.max(10, width - 3)).map(l => `${bar}${st.fg('brand', l)}`) : [];
@@ -136,14 +136,12 @@ function renderEntryLines(
     case 'ask': {
       const pausedCount = v.question?.interrupted.length ?? 0;
       const pauseNote = pausedCount > 0 ? ` · ${t(skin, 'chat.paused', { n: pausedCount })}` : '';
-      const hdr = `${av}${st.bold(who, 'waiting')} ${st.dim(`${time} · ${t(skin, 'chat.ask')} · ${verbatim}`)}${st.muted(pauseNote)}`;
+      const hdr = `${av}${st.bold(who, 'waiting')} ${st.dim(`${time} · ${verbatim}`)}${st.muted(pauseNote)}`;
       const bar = st.fg('waiting', '┃ ');
       const body = wrapAnsi(entry.text, Math.max(10, width - 3)).map(l => `${bar}${st.fg('waiting', l)}`);
       const chipRows = chipsLine ? wrapAnsi(chipsLine, Math.max(10, width - 3)).map(l => `${bar}${st.fg('brand', l)}`) : [];
       return [truncateAnsi(hdr, width), ...body, ...chipRows, ''];
     }
-    case 'deliver':
-      return [];
     case 'private': {
       const hdr = `${av}${st.bold(who, 'brand')} ${st.dim(`${time} · ${t(skin, 'chat.private')}`)}`;
       return [truncateAnsi(hdr, width), ...wrapAnsi(entry.text, Math.max(10, width - 3)).map(line => `  ${st.dim(line)}`), ''];

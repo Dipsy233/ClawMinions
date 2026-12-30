@@ -35,7 +35,6 @@ export const DESKTOP_SLASH_COMMANDS: readonly BuiltinSlashCommand[] = [
   { name: 'mcp', argHint: '[server]', desc: '查看或切换 MCP 服务启用状态', hasOptions: true },
   { name: 'skills', argHint: '[skill]', desc: '查看或切换 SKILL.md 技能启用状态', hasOptions: true },
   { name: 'reload', desc: '热重载 .env、模型配置、预算、插件、MCP 与技能' },
-  { name: 'demo', desc: '切换实时工作区 / v6.2 六阶段交互演示' },
   { name: 'prefs', aliases: ['settings'], desc: '打开个性化偏好设置（默认 @ 跟随、提示音、外观与主题）' },
   { name: 'update', aliases: ['version', 'about'], desc: '查看版本信息并检查 GitHub 最新更新' },
   { name: 'help', desc: '查看所有可用斜杠命令说明' },

@@ -17,7 +17,6 @@ export interface ParsedCliArgs {
   avatarOverride?: string;
   charsetOverride?: CliCharset;
   noBell: boolean;
-  watchSpeed?: number;
   dumpPanel?: DumpPanel;
   dashboard: boolean;
   verbose: boolean;
@@ -31,7 +30,7 @@ export interface ParsedCliArgs {
 
 const VALUE_OPTIONS = new Set([
   '--config', '--model', '--workspace', '--snapshot', '--max-tokens', '--log', '--html', '--plugin', '--attach',
-  '--skin', '--avatar', '--speed', '--dump',
+  '--skin', '--avatar', '--dump',
 ]);
 
 /** Parse the CLI grammar without performing I/O or starting a runtime. */
@@ -109,12 +108,6 @@ export function parseCliArgs(args: string[], cwd = process.cwd()): ParsedCliArgs
         case '--attach': parsed.attachPaths.push(value); break;
         case '--skin': parsed.skinArg = value.trim(); break;
         case '--avatar': parsed.avatarOverride = value.trim(); break;
-        case '--speed': {
-          const speed = Number(value);
-          if (!Number.isFinite(speed) || speed <= 0) throw new Error('--speed must be a finite positive number');
-          parsed.watchSpeed = Math.max(0.1, speed);
-          break;
-        }
         case '--dump':
           if (!['chat', 'tree', 'stats', 'diff', 'receipt', 'inline'].includes(value)) {
             throw new Error('--dump must be inline, chat, tree, stats, diff, or receipt');

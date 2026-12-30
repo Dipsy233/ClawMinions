@@ -34,10 +34,8 @@ jobs:
       - run: npm run build
       - run: npm --prefix desktop run build
       - run: npm test -- desktop/bridge
-      - run: npm run demo
       - run: node dist/cli/index.js --version
       - run: node dist/cli/index.js --help
-      - run: node dist/cli/index.js watch mock --dump inline
 
   chromium:
     runs-on: ubuntu-latest

@@ -14,7 +14,7 @@ import { SLASH_COMMANDS, buildSuggestions, defaultSelection, type SuggestionCont
 import { formatAttachmentChipsLine, type AttachmentLike } from './attachments.js';
 
 /** Acts are noisy in a scrollback; the live status line & squad strip show what everyone is doing instead. */
-export const inlineVisible = (it: ConvItem): boolean => it.kind !== 'act' && it.kind !== 'think' && it.kind !== 'private' && it.kind !== 'deliver';
+export const inlineVisible = (it: ConvItem): boolean => it.kind !== 'act' && it.kind !== 'think' && it.kind !== 'private';
 
 export const isBlock = ({ kind, to }: ConvItem) => kind === 'user' || kind === 'ask' || kind === 'notify' || (kind === 'msg' && to === 'user');
 
@@ -51,9 +51,9 @@ export function renderInlineItem(it: ConvItem, v: RunView, skin: UiSkin, st: Sty
       return rendered;
     }
     case 'ask':
-      return [`${av}${st.bold(who, 'waiting')} ${st.dim(t(skin, 'chat.ask'))}`, ...body('waiting')];
+      return [`${av}${st.bold(who, 'waiting')}`, ...body('waiting')];
     case 'notify':
-      return [`${av}${st.bold(who, 'brand')} ${st.dim(t(skin, 'chat.progress'))}`, ...body('brand')];
+      return [`${av}${st.bold(who, 'brand')}`, ...body('brand')];
     case 'msg': {
       if (it.to === 'user') return [`${av}${st.bold(who, 'brand')} ${st.dim(`${skin.glyphs.arrowRight} ${t(skin, 'role.you')}`)}`, ...body('brand')];
       const target = actorName(v, it.to, skin);
@@ -70,7 +70,6 @@ export function renderInlineItem(it: ConvItem, v: RunView, skin: UiSkin, st: Sty
       return wrapAnsi(`✗ ${who !== '?' ? who + ': ' : ''}${text}`, w - 2, '  ').map(l => `  ${st.fg('error', l)}`);
     case 'act':
     case 'think':
-    case 'deliver':
     case 'private':
       return [];
   }

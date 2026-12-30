@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **577 项**根单测（81 个文件；Windows 跳过 1 项 npm 符号链接渠道识别）+ **99 项**桌面桥接与组件回归（21 个文件）+ **53 项**移动端单测（11 个文件）+ **89 项**Playwright E2E 回归（20 个 spec 文件，含 LAN 移动网页）。验收以退出码 `0` 与完整的零失败汇总为准。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **579 项**根单测（81 个文件；Windows 实测 578 项通过、跳过 1 项 npm 符号链接渠道识别）+ **99 项**桌面桥接与组件回归（21 个文件）+ **53 项**移动端单测（11 个文件）+ **88 项**Playwright E2E 回归（20 个 spec 文件，含 LAN 移动网页）。验收以退出码 `0` 与完整的零失败汇总为准。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/runners/`、`tests/frontend/`、`tests/cli/`、`tests/debug/`、`tests/config/`、`tests/shared/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---
@@ -41,7 +41,7 @@ try {
 - 同一会话串行调用 `run` / `resume`。用 `status` 判断结算；用 `messages` 断言**本轮新增**的用户收件，不把模型草稿或最后一条文本当成交付。用 `runDir` 核对[事件与累计账本](TELEMETRY_TRACE.md)。
 - 续跑时 `completed` 须提供追问，`waiting` 须回答问题，`stopped` 可不传输入直接重试。测试冷恢复时先关闭，再用相同工作区新开会话并传原 `runId`。
 - 运行中用 `send(content, target?)` 注入消息或 `stop(reason?)` 中止。`onEvent` 提供含实时流的完整事件副本，可能有敏感数据；同步回调异常会被隔离，建议收集后再断言。`close()` 可重复调用，关闭前会中止活跃轮次并等待清理。
-- 参数、退出码、`--plain` 文案、TTY 选择和 bundle 仍由 `tests/cli/` 验证。`npm run demo` 则使用确定性 Runner 验证调度机制，不测试模型协议。
+- 参数、退出码、`--plain` 文案、TTY 选择和 bundle 仍由 `tests/cli/` 验证。调度机制由 `tests/core/` 与 `tests/runtime/` 中的确定性 Runner 回归覆盖。
 
 ---
 
@@ -83,7 +83,7 @@ try {
 | [`tests/frontend/plugins.test.ts`](../../tests/frontend/plugins.test.ts) | 10 | `loadPluginModule`/`PluginRegistry`、目录清单元数据、事务回滚与归属追踪、声明式 UI 贡献、双层 `plugin-configs` 校验/脱敏、脚手架安全、`onState` 接线、项目级禁用切换与 `/reload` 热重载；同名替换等待清理、重载后缺失快照模式不降级 |
 | [`tests/frontend/stall-reasons.test.ts`](../../tests/frontend/stall-reasons.test.ts) | 8 | 中断/卡死原因诊断映射与 i18n 文案输出 |
 | [`tests/frontend/throughput.test.ts`](../../tests/frontend/throughput.test.ts) | 5 | 团队错峰并发同窗、启动时长与衰减、长请求无完成尖峰、等待/停止/续跑计时、最终失败用量与回放去重、分片无关估算 |
-| [`tests/frontend/tui.test.ts`](../../tests/frontend/tui.test.ts) | 19 | 跨块按键、粘贴与 ESC 派发、4 主题与确定性头像、Store/4 面板列宽对齐、`watch mock --dump`、中英文文案包、`inline` 滚动区与 `/` 命令、未设单价提示与 `ephemeral` 流过滤；焦点变化与同步快照顺序、预算不重复累加、显示参数按字段覆盖 |
+| [`tests/frontend/tui.test.ts`](../../tests/frontend/tui.test.ts) | 20 | 跨块按键、粘贴与 ESC 派发、4 主题与确定性头像、Store/4 面板列宽对齐、真实账本 `watch --dump`、运行中与完成后的品牌船帧、中英文文案包、`inline` 滚动区与 `/` 命令、未设单价提示与 `ephemeral` 流过滤；焦点变化与同步快照顺序、预算不重复累加、显示参数按字段覆盖；历史问题与通知无装饰标签，正文与答复路由保留 |
 | [`tests/frontend/tui-width.test.ts`](../../tests/frontend/tui-width.test.ts) | 4 | ASCII 快路径、CJK/全半角/组合音标与颜文字 3 列宽对齐、BMP `Emoji_Presentation`/ZWJ/VS15/VS16/肤色/键帽/旗帜 2 列宽及未闭合 ANSI/OSC 转义清洗截断回归 |
 | [`tests/core/architecture-boundaries.test.ts`](../../tests/core/architecture-boundaries.test.ts) | 2 | 静态源码扫描与 SDK、前端别名、TSX 负例：`src/backend/` 与 `src/debug/` 不依赖 CLI/TUI，`src/core/` 零外部与跨层依赖、`src/shared/view/` 零跨层与零内置包依赖、全仓跨模块严格经由公开 `index.ts` barrel 或 `src/shared/*` 导入 |
 | [`tests/core/collaboration-invariants.test.ts`](../../tests/core/collaboration-invariants.test.ts) | 20 | 旧组织授权迁移、场景 B 的等待与 FIFO 投递、运行阶段、收敛、发送原子性、等待拓扑、内部 ID 和增量转授。默认 `sleep` 和 `send` 的递归建队、授权替换、旧档恢复与自定义宿主边界，默认发信的转授和联系权隔离；用户文件增量不丢路径、成员摘要延后未展示项 |
@@ -102,7 +102,7 @@ try {
 | [`tests/debug/session.test.ts`](../../tests/debug/session.test.ts) | 6 | 领队可直接使用和转授工具，兼容旧档、自定义入口和冷恢复，原文交付后的静默追问，模型失败后重试与消息增量，成员直达与领队中转、用户实时消息，停止与关闭资源回收 |
 | [`tests/debug/entry.test.ts`](../../tests/debug/entry.test.ts) | 1 | Debug 脚本 JSONL 事件、结果与错误出口 |
 | [`tests/debug/telemetry-resume.test.ts`](../../tests/debug/telemetry-resume.test.ts) | 7 | 无尾 LF 完整事件与半截 UTF-8 崩溃尾部续写保护、不重写已换行历史、冷恢复保留 `meta.json` `createdAt`、`state`/`meta`/`summary` 原子重命名失败保原状与临时文件清理；观察者副本与排队落盘隔离 |
-| [`tests/cli/args-and-lifecycle.test.ts`](../../tests/cli/args-and-lifecycle.test.ts) | 8 | `--workspace`/`--config`/`--log`/`--html` 按 `cwd` 独立解析、数值参数校验、Windows 原子替换重试；TUI 启动与提交并发失败时的错误优先级、取消与资源释放、终端接管时机及插件首帧回放 |
+| [`tests/cli/args-and-lifecycle.test.ts`](../../tests/cli/args-and-lifecycle.test.ts) | 9 | `--workspace`/`--config`/`--log`/`--html` 按 `cwd` 独立解析、数值参数校验、只读账本观察与视图导出、已移除播放参数拒绝、Windows 原子替换重试；TUI 启动与提交并发失败时的错误优先级、取消与资源释放、终端接管时机及插件首帧回放 |
 | [`tests/cli/build-cache.test.mjs`](../../tests/cli/build-cache.test.mjs) | 2 | CLI 与 release 共用缓存，依赖锁变化、产物缺失、损坏标记的失效与写失败清理 |
 | [`tests/cli/cli.test.ts`](../../tests/cli/cli.test.ts) | 6 | 编译后 CLI 输出、`resume`、`--log`、`trace`、`--opt=value`/`--`/`.env`、`CliRuntimeBridge` 首帧回放与多会话保活切换、`continueRun(targetId)`、缺凭据不建 `.clawminions` |
 | [`tests/cli/headless-runner.test.ts`](../../tests/cli/headless-runner.test.ts) | 1 | 非交互续跑仅输出本轮新增的用户信件，保留多条消息和停止原因 |
@@ -134,9 +134,9 @@ try {
 | [`desktop/bridge/audit-projector.test.mjs`](../../desktop/bridge/audit-projector.test.mjs) | 1 | LAN 恢复与验收门事件投影 |
 | [`desktop/bridge/context-display.test.mjs`](../../desktop/bridge/context-display.test.mjs) | 5 | 真实事件与组件上下文占用显示、有窗口占比、缺窗口显示 token、模型窗口隔离；跨工作区和会话草稿隔离、预览订阅与重连 |
 | [`desktop/bridge/delivery-evidence.test.mjs`](../../desktop/bridge/delivery-evidence.test.mjs) | 2 | 含问号的用户收件不升格为提问或交付信号 |
-| [`desktop/bridge/directed-messaging.test.mjs`](../../desktop/bridge/directed-messaging.test.mjs) | 3 | 桌面目标解析、完成后成员房间输入/退役只读边界、NDJSON 桥接 `targetId`/`targetIds`/`maxTokens` 透传与批量投递校验 |
-| [`desktop/bridge/frontend-finalization.test.mjs`](../../desktop/bridge/frontend-finalization.test.mjs) | 2 | 流式 tick 缓存命中不扫旧消息、工具原地完成/思考删除与快照替换失效；二维码静态网页白名单、同源配对、未授权 API 与恶意 Origin 拦截 |
-| [`desktop/bridge/group-send-identity.test.mjs`](../../desktop/bridge/group-send-identity.test.mjs) | 7 | 连续多收件人群发合并（用户/成员、批次窗口、成员筛选收敛）、`@` 别名分词（含全角/@邮箱/@词内截断防护）、身份目录稳定性与团队聊天气泡身份胶囊 SSR；实时/演示气泡移除角色和普通协作徽标，保留姓名、原文、路由及提问、交付、进展、提醒、错误、私有草稿等功能标记 |
+| [`desktop/bridge/directed-messaging.test.mjs`](../../desktop/bridge/directed-messaging.test.mjs) | 3 | 桌面目标解析、完成后成员房间输入/退役及无原生桥接时只读边界、NDJSON 桥接 `targetId`/`targetIds`/`maxTokens` 透传与批量投递校验 |
+| [`desktop/bridge/frontend-finalization.test.mjs`](../../desktop/bridge/frontend-finalization.test.mjs) | 2 | 流式 tick 缓存命中不扫旧消息、工具原地完成/思考删除与快照替换失效、用户收件筛选；二维码静态网页白名单、同源配对、未授权 API 与恶意 Origin 拦截 |
+| [`desktop/bridge/group-send-identity.test.mjs`](../../desktop/bridge/group-send-identity.test.mjs) | 7 | 连续多收件人群发合并（用户/成员、批次窗口、成员筛选收敛）、`@` 别名分词（含全角/@邮箱/@词内截断防护）、身份目录稳定性与团队聊天气泡身份胶囊 SSR；实时气泡不显示装饰徽标，保留姓名、原文、收件路由、真实警告/错误与私有草稿标识；用户收件筛选仅匹配实际发给 `user` 的消息 |
 | [`desktop/bridge/host-and-lan-fixes.test.mjs`](../../desktop/bridge/host-and-lan-fixes.test.mjs) | 3 | 工作进程退出前处理尾部响应、崩溃隔离与有界关闭；LAN 快照在异步读取前固定序号、识别 `since=0` 游标断档；桌面与 LAN 使用 SDK `APP_VERSION` |
 | [`desktop/bridge/lan-integration.test.mjs`](../../desktop/bridge/lan-integration.test.mjs) | 6 | 真实 NDJSON 桥接 + LAN 集成、待命态、设置 RPC 脱敏与保密钥、无状态 per-run 隔离与 `subscribeRun` 过滤/间隙补发/产物隔离，以及单成员控制与归档导入导出路由 |
 | [`desktop/bridge/lan-projector.test.mjs`](../../desktop/bridge/lan-projector.test.mjs) | 6 | LAN 仅保留压缩标记，保留 wake、等待、失败与邮箱字段 |
@@ -175,13 +175,13 @@ try {
 | [`desktop/tests/model-extensions.spec.ts`](../../desktop/tests/model-extensions.spec.ts) | 2 | 模型组摘要、连接测试与高级选项、扩展草稿及窄窗错误诊断 |
 | [`desktop/tests/palette.spec.ts`](../../desktop/tests/palette.spec.ts) | 5 | 命令面板选中项、输入法与焦点，切换文件时差异续页竞态；统一搜索与 Git 实时推送优先 |
 | [`desktop/tests/process.spec.ts`](../../desktop/tests/process.spec.ts) | 3 | 非零退出码、多成员工具分组、搜索与消息边界 |
-| [`desktop/tests/recipients.spec.ts`](../../desktop/tests/recipients.spec.ts) | 9 | 显式目标与等待提示、单焦点框、鼠标键盘多选、单次提交、草稿、附件与退役边界；实时/演示候选和资料移除角色徽标，保留身份、状态、路由提示、定向发送及资料模型与联系人 |
-| [`desktop/tests/recovery.spec.ts`](../../desktop/tests/recovery.spec.ts) | 9 | 恢复会话、重连与新建会话的发送状态 |
+| [`desktop/tests/recipients.spec.ts`](../../desktop/tests/recipients.spec.ts) | 8 | 显式目标与等待提示、单焦点框、鼠标键盘多选、单次提交、草稿、附件与退役边界；实时候选和资料不显示角色徽标，保留身份、状态、路由提示、定向发送及资料模型与联系人 |
+| [`desktop/tests/recovery.spec.ts`](../../desktop/tests/recovery.spec.ts) | 9 | 恢复会话、重连与新建会话的发送状态；无原生桥接时保持空工作台，无虚构会话、成员或消息，禁用任务发送 |
 | [`desktop/tests/replay.spec.ts`](../../desktop/tests/replay.spec.ts) | 1 | 交错工具调用和成员生命周期事件回放 |
 | [`desktop/tests/send.spec.ts`](../../desktop/tests/send.spec.ts) | 6 | 用户消息发送流程、按问题隔离回答草稿、旧题拦截与引用作者 ID 隔离 |
 | [`desktop/tests/settings-scope.spec.ts`](../../desktop/tests/settings-scope.spec.ts) | 8 | 外观键盘操作、保存路径与偏好重载、预算与压缩继承、模型同名覆盖、插件密钥与资源开关分层；清空项目级预算与重试上限发送 `unset`；船／旗品牌 PNG 遮罩、旧字段忽略、已移除头像回退与头像设置入口清理、`orange` 及语言与其他偏好保留 |
 | [`desktop/tests/team-sidebar.spec.ts`](../../desktop/tests/team-sidebar.spec.ts) | 6 | 活动与失败、联合提问、团队树布局与双轴拖拽、资料切换、授权与最初指令、窄屏和异常层级 |
-| [`desktop/tests/workbench.spec.ts`](../../desktop/tests/workbench.spec.ts) | 10 | 成员栏交互与焦点恢复、工作区搜索与筛选、多尺寸布局、产物专注阅读与快捷键 |
+| [`desktop/tests/workbench.spec.ts`](../../desktop/tests/workbench.spec.ts) | 10 | 成员栏交互与焦点恢复、工作区搜索与筛选、多尺寸布局、真实文件树选择与差异路径、产物专注阅读与快捷键 |
 
 ---
 
@@ -193,7 +193,6 @@ try {
 npm run build                                           # 先构建 dist/、复制提示词、打单文件 bundle，供 CLI 和桌面桥接测试使用
 npm run check                                           # tsc 类型检查（src/）+ 单测（含 Debug 黑盒回归）
 npm run pack -- --target=cli                            # CLI 打包
-npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
 node scripts/dev/bench-scale.mjs                        # build 后运行离线微基准（含 3000 人链式 wait、重复搜索结果的 wire 折叠与显式 sleep）
 node --import tsx scripts/dev/test.mjs desktop/bridge    # Desktop 桥接与组件回归
 npm --prefix mobile test                                # 移动端单测回归
@@ -204,5 +203,5 @@ npm --prefix desktop run test:e2e                       # Chromium 回归，含 
 
 ## 3. 证据分级边界
 
-- **本地单测 + 假 HTTP + `npm run demo`**：只证明代码契约、协议编解码与调度机制正确，**不代表真实模型服务商兼容性或真实任务的组队质量/性价比**。
+- **本地单测 + 假 HTTP**：只证明代码契约、协议编解码与调度机制正确，**不代表真实模型服务商兼容性或真实任务的组队质量/性价比**。
 - **真实模型效果**：必须在外部工作区配置真实 API 端点进行黑盒对照验证（盲测质量、耗时、请求数与 Token 消耗）。

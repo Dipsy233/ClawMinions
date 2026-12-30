@@ -40,7 +40,7 @@ export function getActiveWords(): WordsPack {
 
 /** UI-only role/term helper for zh/en. Never touches prompts or ledger. */
 export function uiTerm(
-  key: 'root' | 'you' | 'crew' | 'group' | 'system' | 'deliver' | 'ask' | 'inbox',
+  key: 'root' | 'you' | 'crew' | 'group' | 'system' | 'inbox',
 ): string {
   const { language } = getActiveWordConfig();
   const words = getActiveWords().map;
@@ -57,10 +57,6 @@ export function uiTerm(
       return language === 'en' ? 'My Messages' : '我的消息';
     case 'system':
       return words['role.system'];
-    case 'deliver':
-      return words['chat.deliver'];
-    case 'ask':
-      return words['chat.ask'];
   }
 }
 
@@ -398,7 +394,7 @@ export interface ParsedChoice {
   label: string;
 }
 
-/** Lightly parse A/B or 1/2 choices if an org.ask_user prompt clearly lists options. */
+/** Lightly parse A/B or 1/2 choices if a pending question clearly lists options. */
 export function extractQuestionChoices(text: string): ParsedChoice[] {
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
   const found: ParsedChoice[] = [];

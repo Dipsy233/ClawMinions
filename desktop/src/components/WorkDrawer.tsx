@@ -32,19 +32,11 @@ import {
   uiTerm,
   type TouchedFileEntry,
 } from '../lib/format';
-import {
-  buildRidgelineLandscapeSvg,
-  DEMO_CREW,
-  DEMO_FILES,
-  DEMO_GOAL,
-  getDemoPatch,
-} from '../lib/demoData';
 import { useUserPreferences } from '../lib/preferences';
 import { isTauriRuntime, transport } from '../lib/transport';
-import type { AppMode, DrawerTab, FileDiffPayload, WorkspaceFilePayload } from '../types/bridge';
+import type { DrawerTab, FileDiffPayload, WorkspaceFilePayload } from '../types/bridge';
 
 export interface WorkDrawerProps {
-  mode: AppMode;
   view: RunView;
   /** Changes whenever the mutable RunView receives an event. */
   revision?: number;
@@ -66,32 +58,13 @@ export interface WorkDrawerProps {
   previewError?: string;
   onFindMessages: (path: string) => void;
   onSelectMemberRoom?: (memberId: string) => void;
-  // Demo state
-  demoStep: number;
-  demoOption: number;
-  demoOpted: number;
-  demoAnswerText: string;
-  demoFileIdx: number;
-  demoOld: boolean;
-  demoWide: boolean;
-  demoDay: boolean;
-  demoMenu: boolean;
   onSelectTab: (tab: DrawerTab) => void;
   onClose: () => void;
   onSelectLiveFile: (path: string) => void;
   onRefreshLiveDiff: () => void;
   onLoadPreviewFile: (path: string, refresh?: boolean) => void;
   onExportTrace: () => void;
-  // Demo controls
-  onSelectDemoFile: (idx: number) => void;
-  onToggleDemoOld: (old: boolean) => void;
-  onToggleDemoWide: (wide: boolean) => void;
-  onToggleDemoDay: () => void;
-  onToggleDemoMenu: () => void;
 }
-
-const LANDSCAPE_DARK = buildRidgelineLandscapeSvg(false);
-const LANDSCAPE_LIGHT = buildRidgelineLandscapeSvg(true);
 
 type TraceSubView = 'all' | 'topology' | 'timeline';
 
@@ -140,7 +113,6 @@ function FileAction({ icon, label, ...props }: React.ButtonHTMLAttributes<HTMLBu
 
 export function WorkDrawer(props: WorkDrawerProps) {
   const {
-    mode,
     view,
     revision,
     tab,
@@ -161,26 +133,12 @@ export function WorkDrawer(props: WorkDrawerProps) {
     previewError,
     onFindMessages,
     onSelectMemberRoom,
-    demoStep,
-    demoOption,
-    demoOpted,
-    demoAnswerText,
-    demoFileIdx,
-    demoOld,
-    demoWide,
-    demoDay,
-    demoMenu,
     onSelectTab,
     onClose,
     onSelectLiveFile,
     onRefreshLiveDiff,
     onLoadPreviewFile,
     onExportTrace,
-    onSelectDemoFile,
-    onToggleDemoOld,
-    onToggleDemoWide,
-    onToggleDemoDay,
-    onToggleDemoMenu,
   } = props;
 
   const { preferences } = useUserPreferences();
@@ -255,7 +213,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
           text: item.text,
           time,
         });
-      } else if ((item.kind === 'msg' && item.to === 'user') || item.kind === 'deliver') {
+      } else if (item.kind === 'msg' && item.to === 'user') {
         out.push({
           key: `tr_${item.seq}`,
           actorId: item.from,
@@ -273,156 +231,6 @@ export function WorkDrawer(props: WorkDrawerProps) {
     const roots = buildForest(view);
     return flattenTopologyForest(roots, collapsedNodes);
   }, [view, revision, collapsedNodes]);
-
-  const renderDemoPreview = () => {
-    const before = demoOld || demoStep < 2;
-    const light = demoDay || before;
-    const compact = !demoWide && !before && demoStep >= 3;
-    const hide = compact && !demoOpted;
-    const inside = compact && Boolean(demoOpted);
-
-    return (
-      <>
-        <div className="tools">
-          <button
-            className={`pill-btn ${!demoWide ? 'on' : ''}`}
-            onClick={() => onToggleDemoWide(false)}
-            title="320px 窄屏"
-          >
-            <Icon name="phone" />
-          </button>
-          <button
-            className={`pill-btn ${demoWide ? 'on' : ''}`}
-            onClick={() => onToggleDemoWide(true)}
-            title="自适应宽屏"
-          >
-            <Icon name="desktop" />
-          </button>
-          <span className="mono d" style={{ fontSize: 11.5, flex: 1 }}>
-            {demoWide ? '自适应' : '320px'}
-          </span>
-          {demoStep >= 2 && (
-            <>
-              <button
-                className={`pill-btn ${demoOld ? 'on' : ''}`}
-                onClick={() => onToggleDemoOld(true)}
-              >
-                原版
-              </button>
-              <button
-                className={`pill-btn ${!demoOld ? 'on' : ''}`}
-                onClick={() => onToggleDemoOld(false)}
-              >
-                {demoStep === 3 ? `方案 ${demoOption ? 'B' : 'A'}` : '当前'}
-              </button>
-            </>
-          )}
-        </div>
-
-        <div className="canvas">
-          <div className={`surface ${demoWide ? 'wide' : ''}`}>
-            <div className={`site ${light ? 'day' : ''}`}>
-              <nav
-                className={
-                  demoStep === 3 && !before && !demoWide
-                    ? 'test'
-                    : demoStep === 2 && !before && !demoWide
-                      ? 'broken'
-                      : ''
-                }
-              >
-                <svg className="mount" viewBox="0 0 40 28">
-                  <path d="M0 26L16 1L20 8L9 26ZM13 26L26 5L40 26H31L26 18L21 26Z" />
-                </svg>
-                {!hide && (
-                  <span className="wordmark">
-                    Ridgeline <em>Trails</em>
-                  </span>
-                )}
-                <span style={{ flex: 1 }} />
-                {!before && !inside && (
-                  <button onClick={onToggleDemoDay} title="切换主题">
-                    <Icon name={light ? 'moon' : 'sun'} />
-                  </button>
-                )}
-                <button onClick={onToggleDemoMenu} title="导航菜单">
-                  <Icon name={demoMenu ? 'x' : 'menu'} />
-                </button>
-              </nav>
-
-              {demoMenu && (
-                <div className="menu">
-                  <button onClick={onToggleDemoMenu}>路线概览</button>
-                  <button onClick={onToggleDemoMenu}>海拔与里程</button>
-                  {inside && (
-                    <button onClick={onToggleDemoDay}>
-                      <Icon name={light ? 'moon' : 'sun'} />
-                      切换主题
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <div className="land">
-                <div
-                  style={{ position: 'absolute', inset: 0 }}
-                  dangerouslySetInnerHTML={{ __html: light ? LANDSCAPE_LIGHT : LANDSCAPE_DARK }}
-                />
-                <div className="hero">
-                  <span>TRAIL 07 / ALPINE</span>
-                  <h1>Dusk Ridge</h1>
-                  <div>暮色山径</div>
-                </div>
-              </div>
-
-              <div className="facts">
-                <div>
-                  <label>全程距离</label>
-                  <b>12.8</b> km
-                </div>
-                <div>
-                  <label>累计爬升</label>
-                  <b>860</b> m
-                </div>
-                <div>
-                  <label>预计用时</label>
-                  <b>5.5</b> h
-                </div>
-              </div>
-
-              <div className="chart">
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5 }}>
-                  <b>海拔变化</b>
-                  <span className="d">1,460 – 2,320 m</span>
-                </div>
-                <svg viewBox="0 0 280 70" preserveAspectRatio="none">
-                  <path
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={1.8}
-                    d="M0 63L13 58 17 59 34 47 46 48 57 37 66 40 79 29 87 31 94 24 107 29 116 21 122 24 147 6 156 14 161 13 172 21 180 17 194 31 205 30 218 43 224 43 233 39 248 51 259 48 271 58 280 62"
-                  />
-                </svg>
-                <p>沿松林小径向西攀升，穿过山口后抵达开阔山脊。</p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="caption">
-          {before ? (
-            '原版 · 仅亮色'
-          ) : demoStep === 2 && !demoWide ? (
-            <span className="r">菜单按钮超出右边界 12px</span>
-          ) : demoStep === 3 && !demoWide ? (
-            <span>方案 {demoOption ? 'B：开关进菜单' : 'A：隐藏品牌名'}</span>
-          ) : (
-            <span>当前实现 · {DEMO_FILES[1]!.name}</span>
-          )}
-        </div>
-      </>
-    );
-  };
 
   const normalizePreviewUrl = (raw: string): string => {
     const trimmed = raw.trim();
@@ -531,28 +339,6 @@ export function WorkDrawer(props: WorkDrawerProps) {
     );
   };
   const renderDiff = () => {
-    if (mode === 'demo') {
-      const f = DEMO_FILES[demoFileIdx] ?? DEMO_FILES[0]!;
-      const owner = DEMO_CREW[f.owner]!;
-      const lines = getDemoPatch(demoFileIdx, demoStep, demoOpted);
-      const demoPath = f.dir + f.name;
-      return (
-        <div className="sheet diff-reader">
-          <div className="file-tools diff-file-toolbar">
-            <select className="file-select" aria-label="选择变更文件" title={demoPath}
-              value={demoFileIdx} onChange={e => onSelectDemoFile(Number(e.target.value))}>
-              {DEMO_FILES.map((x, i) => <option value={i} key={x.name}>{x.dir}{x.name}</option>)}
-            </select>
-            <Avatar face={owner.face} cls={owner.cls} sm />
-            <b style={{ color: owner.color }}>{owner.name}</b>
-            <FileAction label={copyStatus} icon="copy" onClick={() => void handleCopyPath(demoPath)} />
-            <FileAction label="定位关联消息" icon="search" onClick={() => onFindMessages(demoPath)} />
-          </div>
-          <DiffViewer key={`${demoPath}-${demoStep}-${demoOpted}`} path={demoPath} lines={lines} />
-        </div>
-      );
-    }
-
     const activePath = selectedFilePath || touchedFiles[0]?.path;
     const activeEntry = touchedFiles.find((f) => f.path === activePath);
     const operators = activeEntry ? fileMemberIds(activeEntry) : [];
@@ -658,93 +444,6 @@ export function WorkDrawer(props: WorkDrawerProps) {
             )}
           </div>
         )}
-      </div>
-    );
-  };
-
-  const renderDemoTopology = () => {
-    const rootRole = uiTerm('root');
-    return (
-      <div className="topology-tree" style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <span style={{ fontWeight: 600, fontSize: 12.5, color: 'var(--mute)' }}>
-            自治团队拓扑与等待链
-          </span>
-          <span className="d mono" style={{ fontSize: 11 }}>
-            {demoStep >= 1 ? '4 成员 · 1 统筹 + 3 专职' : '1 成员'}
-          </span>
-        </div>
-        {DEMO_CREW.slice(0, demoStep >= 1 ? 4 : 1).map((m) => {
-          const isRoot = m.root;
-          const isSteppedBack = isRoot && (demoStep === 2 || demoStep === 4);
-          const isWaitingPeer = !isRoot && m.id === 3 && demoStep === 1;
-          const isAsking = isRoot && demoStep === 3;
-          const displayName = isRoot ? rootRole : m.name;
-          return (
-            <div
-              key={m.id}
-              className={`topo-node ${isWaitingPeer || isAsking ? 'is-waiting' : ''}`}
-              style={{
-                marginLeft: isRoot ? 0 : 18,
-                padding: '9px 11px',
-                borderRadius: 8,
-                border: '1px solid var(--line2)',
-                background: 'var(--elev)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                {!isRoot && <span className="topo-indent mono d" style={{ fontSize: 11.5 }}>└─</span>}
-                <Avatar face={m.face} cls={m.cls} sm />
-                <strong style={{ fontSize: 12.5 }}>{displayName}</strong>
-                {!isRoot && (
-                  <span className="tagv mono" title="父节点 / 拉起者">
-                    由 {rootRole} 招募
-                  </span>
-                )}
-                {isSteppedBack && (
-                  <span className="tagv y mono" data-tip="stepBack: true · 建队后让出本次执行，不计为正常休眠">
-                    已让出执行
-                  </span>
-                )}
-                {isRoot && (
-                  <span className="tagv g mono" data-tip='持有 "user" 直连联系权与可转授能力 ⇢'>
-                    ✉ &quot;user&quot; · hire⇢
-                  </span>
-                )}
-                <span className="d mono" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
-                  {m.model}
-                </span>
-              </div>
-              {isWaitingPeer && (
-                <div className="topo-wait-pill mono" style={{ fontSize: 11.5, color: 'var(--p)' }}>
-                  等待全部：theme、nav
-                </div>
-              )}
-              {isAsking && (
-                <div className="topo-wait-pill mono" style={{ fontSize: 11.5, color: 'var(--y)' }}>
-                  ⏳ 等待 {uiTerm('you')} 澄清回复
-                </div>
-              )}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
-                <span
-                  className="topo-scope-chip tagv mono"
-                  style={{
-                    color: m.paths.startsWith('!') ? 'var(--o)' : 'var(--g)',
-                    borderColor: m.paths.startsWith('!')
-                      ? 'color-mix(in srgb, var(--o) 40%, var(--line2))'
-                      : 'color-mix(in srgb, var(--g) 40%, var(--line2))',
-                  }}
-                >
-                  {m.paths.startsWith('!') ? `⚠ ${m.paths}` : `✎ ${m.paths}`}
-                </span>
-                <span className="d" style={{ fontSize: 11.5 }}>{m.role}</span>
-              </div>
-            </div>
-          );
-        })}
       </div>
     );
   };
@@ -1091,72 +790,19 @@ export function WorkDrawer(props: WorkDrawerProps) {
         >
           执行时间线与统计
         </button>
-        {mode === 'live' && (
-          <button
-            type="button"
-            className="pill-btn"
-            style={{ marginLeft: 'auto' }}
-            onClick={onExportTrace}
-            data-tip="导出离线 HTML 甘特轨迹报告"
-            title="导出离线 HTML 甘特轨迹报告"
-          >
-            <Icon name="external" />
-            <span>导出 HTML 报告</span>
-          </button>
-        )}
+        <button
+          type="button"
+          className="pill-btn"
+          style={{ marginLeft: 'auto' }}
+          onClick={onExportTrace}
+          data-tip="导出离线 HTML 甘特轨迹报告"
+          title="导出离线 HTML 甘特轨迹报告"
+        >
+          <Icon name="external" />
+          <span>导出 HTML 报告</span>
+        </button>
       </div>
     );
-
-    if (mode === 'demo') {
-      const allNodes: Array<[number, number, string, string, string]> = [
-        [0, -1, '你的需求', DEMO_GOAL, '00:00'],
-        [1, 0, '任务分工', 'theme 做变量与开关，nav 修窄屏，check 验证。', '00:14'],
-        [2, 2, '首次接入', '主题开关与菜单并排。', '01:02'],
-        [3, 3, '窄屏检查', '320px 下菜单按钮溢出 12px。', '01:18'],
-        [4, -1, '你的决定', demoAnswerText, '01:29'],
-        [4, 2, '更新导航', demoOpted ? '将开关移入菜单。' : '窄屏隐藏品牌文字。', '01:43'],
-        [5, 3, '验收完成', '三个宽度通过，12 项测试全绿。', '02:01'],
-      ];
-      const nodes = allNodes.filter(([s]) => s <= demoStep);
-
-      return (
-        <div className="scroll sheet">
-          {subSwitch}
-          {(traceSubView === 'all' || traceSubView === 'topology') && renderDemoTopology()}
-          {(traceSubView === 'all' || traceSubView === 'timeline') && (
-            <>
-              <div style={{ marginBottom: 16 }}>
-                <LedgerView
-                  mode={mode}
-                  view={view}
-                  touchedFiles={touchedFiles}
-                  demoStep={demoStep}
-                  active={false}
-                  onSelectMemberRoom={onSelectMemberRoom}
-                />
-              </div>
-              <div style={{ fontWeight: 600, marginBottom: 14 }}>决策与变更追溯</div>
-              {nodes.map(([_, w, title, text, t], idx) => (
-                <div
-                  className="trace"
-                  key={idx}
-                  style={{ '--tone': w === -1 ? 'var(--y)' : DEMO_CREW[w]!.color } as React.CSSProperties}
-                >
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                    <b>{w === -1 ? uiTerm('you') : w === 0 ? uiTerm('root') : DEMO_CREW[w]!.name}</b>
-                    <span className="mu">{title}</span>
-                    <span className="d mono" style={{ marginLeft: 'auto', fontSize: 11 }}>
-                      {t}
-                    </span>
-                  </div>
-                  <p>{text}</p>
-                </div>
-              ))}
-            </>
-          )}
-        </div>
-      );
-    }
 
     return (
       <div className="scroll sheet">
@@ -1168,10 +814,8 @@ export function WorkDrawer(props: WorkDrawerProps) {
           <>
             <div style={{ marginBottom: 16 }}>
               <LedgerView
-                mode={mode}
                 view={view}
                 touchedFiles={touchedFiles}
-                demoStep={demoStep}
                 active={view.status === 'running'}
                 onSelectMemberRoom={onSelectMemberRoom}
               />
@@ -1183,7 +827,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
 
             {liveTraceNodes.length === 0 ? (
               <div className="d mono" style={{ fontSize: 12 }}>
-                尚无运行轨迹。提交目标后将按时间顺序记录关键决策与交付节点。
+                暂无执行记录
               </div>
             ) : (
               liveTraceNodes.map((n) => {
@@ -1241,7 +885,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
         <FileAction icon="x" label="关闭产物面板" onClick={onClose} />
       </div>
 
-      {tab === 'preview' ? (mode === 'demo' ? renderDemoPreview() : renderLivePreview()) : null}
+      {tab === 'preview' ? renderLivePreview() : null}
       {tab === 'diff' ? renderDiff() : null}
       {tab === 'trace' ? renderTrace() : null}
     </section>

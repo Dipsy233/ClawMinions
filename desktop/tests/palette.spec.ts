@@ -1,9 +1,12 @@
 import { expect, test } from '@playwright/test';
 import { activateMockRun, emitFrame, mockBridge } from './mockBridge';
+import { activateTeamRun } from './helpers/liveWorkbench';
 
 test('palette keeps the keyboard choice visible, respects IME and restores focus after changing scope', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
+  await mockBridge(page);
   await page.goto('/');
+  await activateTeamRun(page);
   await expect(page.locator('#chat')).toBeVisible();
   await page.keyboard.press('Control+k');
   const dialog = page.getByRole('dialog', { name: '命令面板' });
@@ -28,19 +31,21 @@ test('palette keeps the keyboard choice visible, respects IME and restores focus
 });
 
 test('unified search switches rooms and passes a query into the current chat', async ({ page }) => {
+  await mockBridge(page);
   await page.goto('/');
+  await activateTeamRun(page);
   const dialog = page.getByRole('dialog', { name: '命令面板' });
   const field = dialog.getByRole('textbox');
   const chat = page.locator('#chat');
   await expect(chat).toBeVisible();
   await page.keyboard.press('Control+k');
-  await field.fill('@NAV');
+  await field.fill('@布局检查');
   await field.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
   await expect(field).toBeFocused();
-  await expect(field).toHaveValue('@NAV');
+  await expect(field).toHaveValue('@布局检查');
   await field.press('Enter');
   await expect(dialog).toHaveCount(0);
-  await expect(chat).toHaveAttribute('aria-label', 'nav');
+  await expect(chat).toHaveAttribute('aria-label', '布局检查');
   await page.locator('[data-room="team"]').click();
   await page.keyboard.press('Control+k');
   await expect(field).toHaveValue('');

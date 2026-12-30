@@ -299,34 +299,3 @@ test('live recipient choices omit role tags while retaining identity, activity, 
   await expect(profile.locator('.directory-identity > div > span')).toHaveText('qa-primary');
   await expect(profile.getByText('直连对象', { exact: true })).toBeVisible();
 });
-
-test('demo recipient choices and profiles omit role tags without changing directed messages', async ({ page }) => {
-  await page.goto('/');
-  await page.getByRole('group', { name: '演示阶段' }).getByRole('button', { name: '⑥ 交付' }).click();
-  await page.locator('[data-room="dm"]').click();
-  const picker = page.locator('.composer-recipient');
-  const menu = page.getByRole('listbox', { name: '选择发送对象' });
-  await picker.click();
-  await expect(menu.getByRole('option')).toHaveCount(4);
-  await expect(menu.locator('.chat-role-badge')).toHaveCount(0);
-  await expect(menu.locator('.av')).toHaveCount(4);
-  await expect(menu.locator('.mention-pick-chip').first()).toHaveText('@领队');
-  await menu.getByRole('option').filter({ hasText: 'nav' }).click();
-  await expect(page.locator('.composer-route-note')).toHaveCount(0);
-  await picker.click();
-  const theme = menu.getByRole('option').filter({ hasText: '@theme' });
-  await expect(theme.locator('.cmd-desc')).toHaveText('在 tokens.css 定义亮/暗主题变量并实现切换组件');
-  await theme.click();
-  await expect(page.locator('.composer-route-note')).toHaveText('发送后，对方可直接回复你');
-  const text = '演示正文保留协作、直连和内部邮箱';
-  await page.getByRole('textbox', { name: '输入消息', exact: true }).fill(text);
-  await page.locator('#reply .send-pill').click();
-  const message = page.locator('.chat-msg.is-user').filter({ hasText: text });
-  await expect(message.locator('.chat-bubble')).toHaveText(text);
-  await expectRecipientRectangle(message.locator('.chat-msg-recipient'), 'theme');
-  await page.locator('[data-room="2"]').click();
-  await page.getByTitle('成员资料', { exact: true }).click();
-  const profile = page.getByRole('dialog', { name: '成员资料' });
-  await expect(profile.getByRole('heading', { name: 'nav', exact: true })).toBeVisible();
-  await expect(profile.locator('.directory-identity > div > span')).toHaveText('flash');
-});

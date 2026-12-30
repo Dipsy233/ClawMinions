@@ -1,8 +1,11 @@
 import { expect, test } from '@playwright/test';
 import { activateMockRun, calls, emitFrame, mockBridge } from './mockBridge';
+import { activateTeamRun } from './helpers/liveWorkbench';
 
-test('demo tree branches down without pushing the feed; profiles switch and open the correct chat', async ({ page }) => {
+test('live tree branches down without pushing the feed; profiles switch and open the correct chat', async ({ page }) => {
+  await mockBridge(page);
   await page.goto('/');
+  await activateTeamRun(page);
   const rail = page.locator('.left-rail.team-bar');
   await expect(rail).toBeVisible();
   await expect(page.locator('.foot-bar .ledger-link')).toBeVisible();
@@ -23,29 +26,31 @@ test('demo tree branches down without pushing the feed; profiles switch and open
   expect(b.y).toEqual(c.y);
   expect(a.x).toBeLessThan(leader.x);
   expect(leader.x).toBeLessThan(c.x);
-  await tree.getByRole('button', { name: /theme/ }).click();
+  await tree.getByRole('button', { name: /布局检查/ }).click();
   const dialog = page.getByRole('dialog', { name: '成员资料' });
-  await expect(dialog).toContainText('在 tokens.css 定义亮/暗主题变量');
-  await dialog.getByRole('button', { name: 'nav', exact: true }).click();
-  await expect(dialog).toContainText('修复窄屏导航溢出并接入主题开关');
-  await expect(dialog).toContainText('src/components/Nav.tsx');
+  await expect(dialog).toContainText('检查窗口布局与导航可达性。');
+  await dialog.getByRole('button', { name: '接口检查', exact: true }).click();
+  await expect(dialog).toContainText('检查消息接口与状态更新。');
+  await expect(dialog).toContainText('src/transport.ts');
   await dialog.getByRole('button', { name: '进入聊天' }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.locator('#chat')).toHaveAttribute('aria-label', 'nav');
-  await expect(rail.locator('[aria-current="page"] .nm')).toHaveText('nav');
+  await expect(page.locator('#chat')).toHaveAttribute('aria-label', '接口检查');
+  await expect(rail.locator('[aria-current="page"] .nm')).toHaveText('接口检查');
   const trigger = page.getByTitle('成员资料', { exact: true });
   await trigger.click();
-  await expect(dialog.getByRole('heading', { name: 'nav' })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: '接口检查' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
 });
 
 test('a small team pans from the canvas and cards without opening profiles by mistake', async ({ page }) => {
+  await mockBridge(page);
   await page.goto('/');
+  await activateTeamRun(page);
   await page.getByTitle('团队概览', { exact: true }).click();
   const tree = page.getByRole('region', { name: '团队成员树' });
-  const card = tree.getByRole('button', { name: /theme/ });
+  const card = tree.getByRole('button', { name: /布局检查/ });
   // Wait out the sheet animation without hover() scrolling the card into view.
   await page.getByRole('dialog', { name: '团队概览' }).evaluate(async (sheet) => {
     await Promise.all(sheet.getAnimations().map((animation) => animation.finished));
@@ -73,7 +78,7 @@ test('a small team pans from the canvas and cards without opening profiles by mi
   expect((await position()).x).toBeLessThan(moved.x);
   expect((await position()).y).toBeLessThan(moved.y);
   await card.press('Enter');
-  await expect(page.getByRole('dialog', { name: '成员资料' })).toContainText('在 tokens.css 定义亮/暗主题变量');
+  await expect(page.getByRole('dialog', { name: '成员资料' })).toContainText('检查窗口布局与导航可达性。');
 });
 
 test('live profiles resolve original prompts lazily, preserve newlines and show grant boundaries', async ({ page }) => {

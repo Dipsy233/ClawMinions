@@ -12,12 +12,10 @@ const compiled = await build({
       export { initialView, reduce } from '@claw-view';
       import { createDraftSessions } from './src/components/chat/roomDrafts';
       export { createDraftSessions };
-      export function render(view, profiles, roomDrafts = createDraftSessions()('live', 'workspace', view.runId)) {
+      export function render(view, profiles, roomDrafts = createDraftSessions()('workspace', view.runId)) {
         return renderToStaticMarkup(React.createElement(LeftRail, {
-          mode: 'live', view, profiles, roomDrafts, touchedFiles: [], room: 'root', unreadByRoom: {},
-          panelOpen: false, drawerTab: 'preview', selectedFilePath: '', demoStep: 0,
-          demoAnswerText: '', demoOpted: 0, demoFollowUps: [], demoFileIdx: 0, frame: 0,
-          nowMs: 1000, onSelectRoom() {}, onSelectLiveFile() {}, onSelectDemoFile() {},
+          view, profiles, roomDrafts, touchedFiles: [], room: 'root', unreadByRoom: {},
+          nowMs: 1000, onSelectRoom() {},
         }));
       }`,
     resolveDir: new URL('..', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'),
@@ -64,28 +62,27 @@ test('a member without window metadata does not borrow another alias window', ()
 test('drafts and rail previews stay in the same workspace/run, even during reconnect', () => {
   const view = measuredView();
   const select = createDraftSessions();
-  const first = select('live', '/one', view.runId);
+  const first = select('/one', view.runId);
   first.save('dm', { text: 'private\n  draft' });
   first.save('root', { text: 'active draft' });
   const rail = drafts => render(view, [], drafts);
   assert.match(rail(first), /private draft/);
   assert.doesNotMatch(rail(first), /active draft/);
-  assert.equal(select('live', '/one', undefined, true), first);
-  assert.doesNotMatch(rail(select('live', '/two', view.runId)), /private draft/);
-  assert.doesNotMatch(rail(select('live', '/one', 'another')), /private draft/);
-  assert.equal(select('demo', '/one', view.runId).get('dm'), undefined);
-  assert.equal(select('live', '/one', view.runId).get('dm').text, 'private\n  draft');
-  assert.equal(select('live', '/two', undefined, true), select('live', '/two'));
+  assert.equal(select('/one', undefined, true), first);
+  assert.doesNotMatch(rail(select('/two', view.runId)), /private draft/);
+  assert.doesNotMatch(rail(select('/one', 'another')), /private draft/);
+  assert.equal(select('/one', view.runId).get('dm').text, 'private\n  draft');
+  assert.equal(select('/two', undefined, true), select('/two'));
 });
 
 test('room draft subscriptions are local; previews preserve images, truncate only display and clear', () => {
   const view = measuredView();
   const select = createDraftSessions();
-  const drafts = select('live', '/one', view.runId);
+  const drafts = select('/one', view.runId);
   let changes = 0;
   const unsubscribe = drafts.subscribe('dm', () => changes++);
   drafts.save('root', { text: 'root' });
-  select('live', '/two', view.runId).save('dm', { text: 'other' });
+  select('/two', view.runId).save('dm', { text: 'other' });
   assert.equal(changes, 0);
   drafts.save('dm', { text: '', attachments: [{ uri: 'pic.png' }] });
   assert.match(render(view, [], drafts), /\[图片\]/);

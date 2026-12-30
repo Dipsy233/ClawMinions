@@ -6,7 +6,7 @@
 
 ## 桌面端
 
-1. 从 [GitHub Releases](https://github.com/Dipsy233/ClawMinions/releases) 下载并打开桌面应用。想先看看团队如何协作，可以输入 `/demo` 体验演示，无需 API Key。
+1. 从 [GitHub Releases](https://github.com/Dipsy233/ClawMinions/releases) 下载并打开桌面应用。
 2. 选择项目文件夹，打开「模型配置」，填写服务商的接口地址和 API Key，选择模型，点击「保存并启用」。
 3. 在输入框中描述任务，按 `Enter` 发送。
 

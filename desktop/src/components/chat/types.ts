@@ -5,7 +5,6 @@ import type { FeedEntry } from '../../lib/chatModel';
 import type { BubbleGroupPos } from '../ChatBubble';
 import type { RoomDrafts } from './roomDrafts';
 import type {
-  AppMode,
   AttachmentRef,
   LimitsConfig,
   ModelProfileInfo,
@@ -15,17 +14,8 @@ import type {
 } from '../../types/bridge';
 import type { SemanticMemberTone, TouchedFileEntry } from '../../lib/format';
 
-/** One scripted demo follow-up message shown in the offline demo rooms. */
-export interface DemoFollowUp {
-  t: string;
-  text: string;
-  room: string;
-  toIdx?: number;
-}
-
 /** Props accepted by {@link ChatPane}; also the contract every room renderer receives. */
 export interface ChatPaneProps {
-  mode: AppMode;
   view: RunView;
   room: string;
   roomDrafts: RoomDrafts;
@@ -52,22 +42,9 @@ export interface ChatPaneProps {
   resources: ResourceStatusSummary | null;
   pluginCommands: PluginCommandInfo[];
   tauriAvailable: boolean;
-  // Demo state
-  demoStep: number;
-  demoOption: number;
-  demoOpted: number;
-  demoDraft: string;
-  demoAnswerText: string;
-  demoFollowUps: DemoFollowUp[];
   // Handlers
   onSelectRoom: (room: string) => void;
   onOpenLiveFile: (path: string) => void;
-  onOpenDemoFile: (idx: number) => void;
-  onOpenPreview: () => void;
-  onSelectDemoOption: (idx: number) => void;
-  onChangeDemoDraft: (v: string) => void;
-  onSubmitDemoAnswer: () => void;
-  onSubmitDemoFollowUp: (text: string, targetRoom: string, toIdx?: number) => void;
   // Live handlers
   onSubmitLiveInput: (text: string, targetIds?: string[], attachments?: AttachmentRef[]) => Promise<boolean>;
   onRunSlashCommand: (cmdLine: string) => Promise<void>;
@@ -75,7 +52,6 @@ export interface ChatPaneProps {
   onStopLiveRun: () => Promise<void>;
   onRetryMinion?: (targetId: string) => Promise<void>;
   onOpenModal: (modal: 'models' | 'runs' | 'resources' | 'budget') => void;
-  onSwitchMode: (mode: AppMode) => void;
 }
 
 /** A member row shown in a room header / team topology overview. */
@@ -107,7 +83,7 @@ export interface RoomMemberProfile extends Pick<Member, 'name' | 'model' | 'brie
 /** Milestone tick rendered in the minimalist right-edge `.turn-navigator`. */
 export interface TurnMilestone {
   key: string;
-  kind: 'user' | 'ask' | 'msg' | 'deliver';
+  kind: 'user' | 'msg';
   tip: string;
 }
 

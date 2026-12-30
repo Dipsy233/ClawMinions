@@ -33,7 +33,7 @@ test('streaming projections reuse history and detect in-place tool completion wi
   assert.notEqual(buildRoomFeed(view, 'team'), feed);
   view.items.push({ seq: 2002, at: 2002, kind: 'msg', to: 'user', from: 'root', text: 'done' });
   assert.equal(buildRoomFeed(view, 'dm').at(-1).item.text, 'done');
-  assert.deepEqual(buildRoomFeed(view, 'dm', { typeFilter: 'deliver' }).map(e => e.item.kind), ['msg']);
+  assert.deepEqual(buildRoomFeed(view, 'dm', { typeFilter: 'inbox' }).map(e => e.item.kind), ['msg']);
   assert.equal(countRoomUnread(view, 'dm', -1), 1);
 
   // A model completion can remove its empty thinking item and append an error in one batch.

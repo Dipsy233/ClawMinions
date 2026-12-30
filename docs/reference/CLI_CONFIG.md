@@ -22,7 +22,6 @@
 | `npm run dist` / `dist:install` | 一键校验、打包、冒烟测试、生成 `SHA256SUMS.txt`（`--install` 装入 `~/.clawminions/bin`；Windows 可用 `pwsh ./scripts/package/build.ps1`） |
 | `npm start -- ...` | `tsx src/cli/index.ts` 开发直跑 |
 | `npm run -s debug -- ...` | [Debug 模式](TESTING.md#debug)：源码直跑后端，输出结构化结果；不是 `clawminions` 子命令 |
-| `npm run demo -- [dir]` | 运行 `experiments/offline-demo.ts` 离线机制演示 |
 | `node scripts/dev/bench-scale.mjs` | build 后离线微基准 |
 
 ---
@@ -31,7 +30,7 @@
 
 - `clawminions [options] [--] ["goal"]`：主运行（交互 TTY 省略 goal 且无 `--attach` 进入待命；`--plain`/`--verbose` 既无 goal 也无 `--attach` 报 `1`）
 - `clawminions resume [runDir|state.json|latest] [options] [--] ["answer/follow-up"]`：恢复 `waiting`/`stopped`/`completed` 运行（可配合 `--attach` 追加图片引用）
-- `clawminions watch [runDir|latest|mock] [--speed N] [...]`：只读旁路观察或离线演示（不调 `preflight`）；`--speed` 须为有限正数，离线演示默认 `1` 倍，低于 `0.1` 按 `0.1` 倍播放。
+- `clawminions watch [runDir|latest] [...]`：只读观察真实运行账本（不调 `preflight`）；`--dump inline|chat|tree|stats|diff|receipt` 可输出对应视图后退出。
 - `clawminions trace [runDir|latest] [--html report.html]`：并发泳道与 KV 缓存诊断
 - `clawminions update [--check] [--force]`：免安装归档渠道检测 GitHub Releases (`Dipsy233/ClawMinions`) 并校验下载后安装（`--check` 仅检测、`--force` 强制重装但不跳过校验）；标准 npm 安装只显示 npm 检查/更新命令，不覆盖为归档。设 `CLAWMINIONS_NO_UPDATE_CHECK=1` 可关闭启动自动检测。
 - `clawminions trust [--allow|--revoke] [--workspace <path>]`：默认只读查看工作区信任状态；`--allow` 显式批准该工作区真实路径下的项目插件、项目 MCP 与本地 `.env`，`--revoke` 撤销。记录存于固定 `~/.clawminions/workspace-trust/<sha256(realpath)>.json`，不从环境、项目配置或 `CLAWMINIONS_DIR` 取得授权；撤销影响后续加载/重载，既有会话资源需结束会话或重启释放。全局扩展与显式 `--config`/`--plugin`/SDK 资源仍按主动调用处理；详见 [插件与扩展参考](PLUGINS_EXTENSIONS.md)。
@@ -40,7 +39,7 @@
 
 `--model` 指 `models/<ID>.json(c)` 的**模型组 ID**，不是组内 `models.<alias>` 的模型别名；显式 ID 不存在或为空时报错，不回落到默认组。匹配忽略大小写与首尾空白。未显式指定时仍按已保存选择/就绪组回退。`--config` 与 `--model` 互斥；单文件模式请在文件内设置 `defaultModel`。
 
-`--workspace`、`--config`、`--log`、`--html` 的相对路径均独立基于 `parseCliArgs` 的 `cwd`（默认进程工作目录）解析。`--max-tokens` 须为非负安全整数，`0` 表示不限；它和 `--speed` 均不接受纯空白值。启动时显式指定的上限（包括 `0`）优先于配置文件，重载资源或分层保存其他字段不会丢失它。临时调整仅作用于内存。目录模式下，显式设置或清除分层上限、重置整层后改用文件值；`/budget save` 则把当前生效的完整预算（包括警戒值）写入目标文件。
+`--workspace`、`--config`、`--log`、`--html` 的相对路径均独立基于 `parseCliArgs` 的 `cwd`（默认进程工作目录）解析。`--max-tokens` 须为非负安全整数，`0` 表示不限，不接受纯空白值。启动时显式指定的上限（包括 `0`）优先于配置文件，重载资源或分层保存其他字段不会丢失它。临时调整仅作用于内存。目录模式下，显式设置或清除分层上限、重置整层后改用文件值；`/budget save` 则把当前生效的完整预算（包括警戒值）写入目标文件。
 
 退出码：`0`（help/trace/watch 完成、`completed`，或待命/未启动运行的 TUI 退出）、`1`（参数/配置/启动错误）、`2`（`stopped`、`waiting`，包括中止前台运行或未回答待处理问题就退出 TUI）。退出 TUI 只中断尚在运行的轮次；保留待回答问题，不追加虚假的 `runtime.stop`。`SIGINT`/`SIGTERM` 触发合作式 `runtime.stop('Interrupted by user')`。
 

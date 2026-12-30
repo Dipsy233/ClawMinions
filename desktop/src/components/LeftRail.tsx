@@ -1,7 +1,6 @@
 import { type ReactNode, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { type ConvItem, type MemberStatus, type RunView, rootId } from '@claw-view';
 import { Avatar, type AvatarProps } from './Avatar';
-import type { DemoFollowUp } from './ChatPane';
 import { Icon } from './Icons';
 import { resolveMemberVisual } from '../lib/avatars';
 import {
@@ -19,33 +18,15 @@ import {
   type SemanticMemberTone,
 } from '../lib/format';
 import { useUserPreferences } from '../lib/preferences';
-import {
-  DEMO_CREW,
-  DEMO_CONTEXT_PCT,
-  DEMO_GOAL,
-  DEMO_LONG_DELIVERY,
-  DEMO_PLAN,
-  DEMO_QUESTION,
-  DEMO_STATES,
-  DEMO_UPDATES,
-  DEMO_TIMES,
-  getDemoMessages,
-  isDemoWorking,
-} from '../lib/demoData';
-import type { AppMode, ModelProfileInfo } from '../types/bridge';
+import type { ModelProfileInfo } from '../types/bridge';
 
 export interface LeftRailProps {
   actions?: ReactNode;
-  mode: AppMode;
   view: RunView;
   profiles: ModelProfileInfo[];
   room: string;
   unreadByRoom: Record<string, number>;
   roomDrafts: RoomDrafts;
-  demoStep: number;
-  demoAnswerText: string;
-  demoOpted: number;
-  demoFollowUps: DemoFollowUp[];
   onSelectRoom: (room: string) => void;
   onStopMinion?: (targetId: string) => Promise<void>;
   onRetryMinion?: (targetId: string) => Promise<void>;
@@ -158,10 +139,12 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
     });
   }
 
-  // Preserve the same ordering as App's Alt+1…9 shortcuts, including the idle root.
+  // Preserve the same real-member ordering as App's Alt+1…9 shortcuts.
   for (const id of [root, ...peers]) {
+    if (!id) continue;
+    const member = view.members[id];
+    if (!member) continue;
     const isRoot = id === root;
-    const member = id ? view.members[id] : undefined;
     const room = isRoot ? 'root' : `member:${id}`;
     const visual = resolveMemberVisual(view, member, isRoot);
     const current = member ? memberActivity(view, member) : undefined;
@@ -174,8 +157,8 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
     const last = liveIntent || detail ? undefined : latest(room, '');
     rows.push({
       id: room,
-      memberId: id ?? undefined,
-      name: isRoot ? rootLabel : member!.name,
+      memberId: id,
+      name: isRoot ? rootLabel : member.name,
       avatar: { face: visual.face, cls: visual.cls, dim: visual.dimmed },
       model: member?.model,
       status: asking ? 'waiting' : member?.status ?? 'idle',
@@ -187,101 +170,6 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
       preview: asking && question ? question.text : detail || last?.preview || '',
       context: resolveMemberContext(member?.usage.lastInput ?? 0, member?.model, profiles),
     });
-  }
-  return rows;
-}
-
-function demoRooms(step: number, answer: string, opted: number, followUps: DemoFollowUp[]): RoomRow[] {
-  const crew = DEMO_CREW.slice(0, step === 0 ? 1 : DEMO_CREW.length);
-  const messages = getDemoMessages(step, answer);
-  const ask = DEMO_QUESTION;
-  const plan = DEMO_PLAN;
-  const update = DEMO_UPDATES[opted];
-  const delivery = DEMO_LONG_DELIVERY.split('\n', 1)[0]!;
-  const inboxLabel = uiTerm('inbox');
-  const groupLabel = uiTerm('group');
-  const rootLabel = uiTerm('root');
-  const youLabel = uiTerm('you');
-  const dm = [
-    { preview: `${youLabel}：${DEMO_GOAL}`, time: DEMO_TIMES[0] },
-    { preview: `${rootLabel}：${plan}`, time: DEMO_TIMES[1] },
-    { preview: `${rootLabel}：${plan}`, time: DEMO_TIMES[1] },
-    { preview: `${rootLabel}：${ask}`, time: DEMO_TIMES[3] },
-    { preview: `nav：${update}`, time: '01:43' },
-    { preview: `${rootLabel}：${delivery}`, time: DEMO_TIMES[5] },
-  ][step]!;
-  const rows: RoomRow[] = [{
-    id: 'dm',
-    name: inboxLabel,
-    avatar: { kind: 'dm' },
-    ...dm,
-    asking: step === 3,
-  }];
-  const team = messages.at(-1);
-  if (team) {
-    rows.push({
-      id: 'team',
-      name: groupLabel,
-      avatar: { kind: 'group' },
-      preview: step === 3 || step === 5
-        ? `${rootLabel} → ${youLabel}：${step === 3 ? ask : delivery}`
-        : `${crew[team[1]]!.name} → ${crew[team[2]]!.name}：${team[4]}`,
-      time: step === 3 || step === 5 ? DEMO_TIMES[step] : team[3],
-    });
-  }
-  const dummyDemoView = { runId: 'demo', order: crew.map((c) => String(c.id)) } as unknown as RunView;
-  for (const m of crew) {
-    const last = messages.findLast((msg) => msg[1] === m.id || msg[2] === m.id);
-    const working = isDemoWorking(step, m.id);
-    const asking = m.root && step === 3;
-    const waiting = asking || (step === 3 && m.id === 2);
-    const activity = DEMO_STATES[m.id]![step]!;
-    let preview = activity;
-    let time = last?.[3];
-    if (m.root && (asking || step === 5)) {
-      preview = asking ? ask : delivery;
-      time = DEMO_TIMES[step];
-    } else if (last) {
-      preview = last[1] === m.id
-        ? `→ ${crew[last[2]]!.name}：${last[4]}`
-        : `${crew[last[1]]!.name}：${last[4]}`;
-    }
-    const demoPct = DEMO_CONTEXT_PCT[m.id]?.[step] ?? 0;
-    const demoUsed = Math.round((demoPct / 100) * 128_000);
-    const status: MemberStatus = working ? 'running' : waiting ? 'waiting' : step === 5 ? 'done' : 'idle';
-    const vis = resolveMemberVisual(
-      dummyDemoView,
-      { id: String(m.id), status } as unknown as RunView['members'][string],
-      Boolean(m.root),
-    );
-    rows.push({
-      id: m.root ? 'root' : String(m.id),
-      name: m.root ? rootLabel : m.name,
-      avatar: { face: vis.face, cls: m.cls },
-      model: m.model,
-      activity,
-      asking,
-      preview: preview === activity ? '' : preview,
-      time,
-      status,
-      tone: asking ? 'asking' : status,
-      stateBadge: activity,
-      context: {
-        label: `${demoPct}%`,
-        percent: demoPct,
-        known: true,
-        tooltip: `上下文占用 ${demoPct}%（${fmtTokens(demoUsed)} / 128k）`,
-      },
-    });
-  }
-  for (const row of rows) {
-    if (row.asking) continue;
-    const last = followUps.findLast((msg) => row.id === 'dm' || row.id === 'team' ||
-      msg.room === row.id || (msg.toIdx === 0 ? 'root' : String(msg.toIdx)) === row.id);
-    if (last && last.t >= (row.time ?? '')) {
-      row.preview = `${youLabel}：${last.text}`;
-      row.time = last.t;
-    }
   }
   return rows;
 }
@@ -313,7 +201,7 @@ function RoomEntry({ row, rail, sidebar, hint, onHint }: {
   const label = [row.name, row.activity || badge, unread && (isEn ? `${unread} unread` : `${unread} 条未读`), draft && draftTag];
   const memberId = row.memberId;
   const stopping = row.status === 'running' || row.status === 'retry' || row.status === 'queued';
-  const action = rail.mode !== 'demo' && memberId && !row.asking && row.status !== 'retired'
+  const action = memberId && !row.asking && row.status !== 'retired'
     ? stopping ? rail.onStopMinion : rail.view.members[memberId]?.retryable ? rail.onRetryMinion : undefined
     : undefined;
   const actionLabel = `${stopping ? '仅停止' : '原地重试'} ${row.name}`;
@@ -453,14 +341,12 @@ export function LeftRail(props: LeftRailProps) {
     return () => observer.disconnect();
   }, []);
   const sidebar = preferences.memberListPosition === 'sidebar' && wide;
-  const { mode, view, profiles, demoStep, demoAnswerText, demoOpted, demoFollowUps, actions } = props;
+  const { view, profiles, actions } = props;
   const items = useMemo(
-    () => (mode === 'live' ? getDedupedViewItems(view) : []),
-    [mode, view.items, view.items.length, view.seq],
+    () => getDedupedViewItems(view),
+    [view.items, view.items.length, view.seq],
   );
-  const rows = mode === 'demo'
-    ? demoRooms(demoStep, demoAnswerText, demoOpted, demoFollowUps)
-    : liveRooms(view, items, profiles);
+  const rows = liveRooms(view, items, profiles);
 
   return (
     <div className={`room-navigation${sidebar ? ' with-member-sidebar' : ''}`} ref={navigation}>

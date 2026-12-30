@@ -6,7 +6,7 @@ English | [简体中文](README.zh-CN.md)
 
 ## Desktop app
 
-1. Download the desktop app from [GitHub Releases](https://github.com/Dipsy233/ClawMinions/releases) and open it. To see a team in action without an API key, type `/demo`.
+1. Download the desktop app from [GitHub Releases](https://github.com/Dipsy233/ClawMinions/releases) and open it.
 2. Select your project folder and open Model Settings. Enter your provider’s base URL and API key, choose a model, then click **Save and Enable**.
 3. Describe your task in the message box and press `Enter`.
 

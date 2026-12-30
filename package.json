@@ -72,7 +72,6 @@
     "check": "npm run typecheck && npm test",
     "start": "tsx src/cli/index.ts",
     "debug": "node --import tsx scripts/dev/debug.ts",
-    "demo": "tsx experiments/offline-demo.ts",
     "prepublishOnly": "npm run check && npm run build"
   },
   "devDependencies": {

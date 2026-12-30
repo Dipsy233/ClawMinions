@@ -48,7 +48,7 @@ export interface ChatBubbleProps {
   mentions?: MemberIdentity[];
   time: string;
   /** Visual variant for special agent bubbles */
-  variant?: 'default' | 'ask' | 'deliver' | 'notify' | 'warn' | 'err' | 'peer' | 'private';
+  variant?: 'default' | 'warn' | 'err' | 'peer' | 'private';
   badge?: string;
   /** Raw text used for Markdown rendering (when children not passed) and Copy action */
   text: string;
@@ -85,7 +85,6 @@ export interface ChatBubbleProps {
 }
 
 const DEFAULT_CLAMP_HEIGHT = 196;
-const DELIVER_CLAMP_HEIGHT = 252;
 const OVERFLOW_HYSTERESIS = 34;
 
 function shouldRenderUserMarkdown(bodyText: string): boolean {
@@ -185,7 +184,7 @@ const ChatBubbleImpl = function ChatBubble({
   const bodyText = parsedQuote.body.trim();
   const userRich = isUser && shouldRenderUserMarkdown(bodyText);
 
-  const clampHeight = variant === 'deliver' ? DELIVER_CLAMP_HEIGHT : DEFAULT_CLAMP_HEIGHT;
+  const clampHeight = DEFAULT_CLAMP_HEIGHT;
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [overflows, setOverflows] = useState(false);
   const [internalExpanded, setInternalExpanded] = useState(false);

@@ -1,10 +1,8 @@
 import { BrandLogo } from './BrandLogo';
 import { Icon, type IconName } from './Icons';
-import type { AppMode, ModalKind } from '../types/bridge';
+import type { ModalKind } from '../types/bridge';
 
 export interface NavDockProps {
-  mode: AppMode;
-  tauriAvailable: boolean;
   sessionsOpen: boolean;
   preferencesOpen?: boolean;
   appVersion: string;
@@ -13,7 +11,6 @@ export interface NavDockProps {
   aboutOpen?: boolean;
   onToggleSessions: () => void;
   onOpenModal: (kind: Exclude<ModalKind, null>) => void;
-  onSwitchMode: (mode: AppMode) => void;
 }
 interface DockButtonProps {
   icon: IconName;
@@ -52,8 +49,6 @@ function DockButton({
 
 /** Far-left vertical navigation dock (IM app rail): workspace history and settings. */
 export function NavDock({
-  mode,
-  tauriAvailable,
   sessionsOpen,
   preferencesOpen = false,
   appVersion,
@@ -62,9 +57,7 @@ export function NavDock({
   aboutOpen = false,
   onToggleSessions,
   onOpenModal,
-  onSwitchMode,
 }: NavDockProps) {
-  const live = mode === 'live';
   return (
     <nav className="nav-dock" aria-label="主导航" data-tauri-drag-region>
       <div className="dock-logo" data-tauri-drag-region aria-hidden="true">
@@ -85,14 +78,10 @@ export function NavDock({
       <div className="dock-fill" data-tauri-drag-region />
 
       <div className="dock-group dock-bottom">
-        {live && <DockButton icon="model" label="模型配置" onClick={() => onOpenModal('models')} />}
+        <DockButton icon="model" label="模型配置" onClick={() => onOpenModal('models')} />
         <DockButton icon="sliders" label="运行与重试设置" onClick={() => onOpenModal('budget')} />
-        {live && (
-          <>
-            <DockButton icon="compact" label="上下文压缩" onClick={() => onOpenModal('compact')} />
-            <DockButton icon="extensions" label="插件 / MCP / 技能" onClick={() => onOpenModal('resources')} />
-          </>
-        )}
+        <DockButton icon="compact" label="上下文压缩" onClick={() => onOpenModal('compact')} />
+        <DockButton icon="extensions" label="插件 / MCP / 技能" onClick={() => onOpenModal('resources')} />
 
         <div className="dock-sep" aria-hidden="true" />
 
@@ -105,9 +94,6 @@ export function NavDock({
 
         <div className="dock-sep" aria-hidden="true" />
 
-        {!live && tauriAvailable && (
-          <DockButton icon="back" label="返回工作区" onClick={() => onSwitchMode('live')} />
-        )}
         <DockButton icon="help" label="命令与帮助" onClick={() => onOpenModal('help')} />
         <DockButton
           icon="info"

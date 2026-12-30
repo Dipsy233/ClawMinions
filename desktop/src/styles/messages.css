@@ -152,9 +152,6 @@ button.chat-msg-name:hover { text-decoration: underline; }
 .is-grouped .chat-msg-time { margin-top: 8px; opacity: 0; }
 .is-grouped:is(:hover, :focus-within) .chat-msg-time { opacity: 1; }
 
-.chat-msg.ask { --message-tone: var(--y); }
-.chat-msg.deliver { --message-tone: var(--g); }
-.chat-msg.notify { --message-tone: var(--c); }
 .chat-msg.peer { --message-tone: var(--p); }
 .chat-msg.private { --message-tone: var(--dim); }
 .chat-msg.warn { --message-tone: var(--o); }
@@ -286,7 +283,7 @@ button.chat-reply-quote:hover,
   color: var(--accent-ink);
 }
 
-.chat-msg:is(.ask, .deliver, .warn, .err) .chat-bubble {
+.chat-msg:is(.warn, .err) .chat-bubble {
   background: color-mix(in srgb, var(--message-tone) 8%, var(--elev));
   border-color: color-mix(in srgb, var(--message-tone) 26%, var(--line2));
   border-left: 3px solid var(--message-tone);

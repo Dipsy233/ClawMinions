@@ -33,7 +33,6 @@ import {
 import { KeyParser, LineEditor, type KeyEvent } from '../../src/tui/term/keys.js';
 import { renderInlineTranscript, runInlineApp } from '../../src/tui/ui/inline.js';
 import { TelemetrySource } from '../../src/tui/source/telemetry-source.js';
-import { MockSource } from '../../src/tui/source/mock-source.js';
 import { BridgeSource } from '../../src/tui/source/bridge-source.js';
 import { buildForest, flattenForest, traceWaitChain } from '../../src/tui/model/tree.js';
 import { brandGlyph, renderTopBar } from '../../src/tui/ui/top-bar.js';
@@ -92,7 +91,7 @@ test('receipts list real user messages once, with images, merged askers and inde
   const store = new Store({}, 0);
   const receipt = (compact = false) => {
     store.flush();
-    return stripAnsi(renderExitReceipt(store.getSnapshot().view, skin, st, { sourceLabel: 'mock', hosted: true, compact }));
+    return stripAnsi(renderExitReceipt(store.getSnapshot().view, skin, st, { sourceLabel: 'run-receipts', hosted: true, compact }));
   };
   store.apply({ type: 'runtime.start', minionId: 'minion-0', data: { goal: 'begin' } });
   for (const id of ['Alpha', 'Beta']) {
@@ -112,6 +111,44 @@ test('receipts list real user messages once, with images, merged askers and inde
   assert.match(stopped, /external-stop/);
   assert.doesNotMatch(stopped, /draft-|through Beta/);
   assert.doesNotMatch(receipt(true), /sent-Alpha|sent-Beta/);
+});
+
+test('question and notification bodies remain visible without decorative badges, and questions remain answerable', async () => {
+  const store = new Store({}, 0);
+  store.apply({ type: 'runtime.start', minionId: 'm0', data: { goal: 'question-routing' } });
+  store.apply({ type: 'minion.spawn', minionId: 'm0', data: { name: 'orchestrator', parentId: null } });
+  store.apply({ type: 'minion.spawn', minionId: 'm1', data: { name: 'Worker', parentId: 'm0' } });
+  store.apply({ type: 'user.notify', minionId: 'm1', data: { message: 'notification-body' } });
+  store.apply({ type: 'user.question', minionId: 'm1', data: { question: 'question-body?' } });
+  store.flush();
+  const { view } = store.getSnapshot();
+  assert.equal(view.status, 'waiting');
+  assert.deepEqual(view.question?.actorIds, ['m1']);
+  assert.equal(view.question?.text, 'question-body?');
+  for (const language of ['zh', 'en'] as const) {
+    const skin = resolveSkin({ language });
+    const st = createStyler(skin, { NO_COLOR: '1' });
+    const inline = view.items.filter(item => item.kind === 'ask' || item.kind === 'notify')
+      .flatMap(item => renderInlineItem(item, view, skin, st, 78)).join('\n');
+    const dashboard = renderChatPanel(view, 'root', 0, 'tree', true, skin, st, 0, 78, 25).lines.join('\n');
+    for (const text of [inline, dashboard].map(stripAnsi)) {
+      assert.match(text, /Worker/);
+      assert.match(text, /notification-body/);
+      assert.match(text, /question-body\?/);
+      assert.doesNotMatch(text, /问你|进展|Asks you|Progress/);
+    }
+  }
+  const answers: unknown[][] = [];
+  const source = new BridgeSource({
+    async submitAnswer(...args: unknown[]) { answers.push(args); return { runId: 'question-routing' }; },
+  } as never);
+  await source.reply('answer-body');
+  assert.deepEqual(answers, [['answer-body', undefined, undefined]]);
+  store.apply({ type: 'user.resume', minionId: 'm1', data: { answer: 'answer-body', recipients: ['m1'] } });
+  store.flush();
+  assert.equal(store.getSnapshot().view.status, 'running');
+  assert.equal(store.getSnapshot().view.question, undefined);
+  assert.ok(view.items.some(item => item.kind === 'user' && item.to === 'm1' && item.text === 'answer-body'));
 });
 
 test('model usage does not duplicate reported budget totals, including partial failed requests', () => {
@@ -565,7 +602,7 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
   assert.ok(start.startsWith(cursor('长')) && visWidth(start) <= 8);
 });
 
-test('watch handles split UTF-8, partial lines and truncation; mock dumps work with all themes without API keys', { timeout: 30000 }, async t => {
+test('watch handles split UTF-8, partial lines and truncation; ledger dumps support every panel and theme', { timeout: 30000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'claw-watch-'));
   const source = new TelemetrySource(dir, dir);
   t.after(async () => { source.stop(); await rm(dir, { recursive: true, force: true }); });
@@ -587,19 +624,36 @@ test('watch handles split UTF-8, partial lines and truncation; mock dumps work w
   await writeFile(file, '{"type":"new"}\n');
   await poll();
   assert.deepEqual(received.slice(1), ['last', 'new']);
+  const runDir = join(dir, '.clawminions', 'runs', 'recorded');
+  const telemetry = new FileTelemetry(runDir, {}, undefined, { runId: 'recorded' });
+  telemetry.emit({ type: 'runtime.start', minionId: 'm0', data: { goal: 'ledger-goal' } });
+  telemetry.emit({ type: 'minion.spawn', minionId: 'm0', data: { name: 'orchestrator', parentId: null } });
+  telemetry.emit({ type: 'mailbox.send', minionId: 'm0', data: { messageId: 'sent-1', to: 'user', content: 'ledger-user-message' } });
+  telemetry.emit({ type: 'runtime.complete' });
+  await telemetry.flush();
+  await writeFile(join(dir, '.clawminions', 'latest.json'), JSON.stringify({ runId: 'recorded', directory: runDir }));
+  const ledgerBefore = await readFile(join(runDir, 'events.jsonl'), 'utf8');
   const cliEntry = resolve('src/cli/index.ts');
-  for (const theme of ['orange', 'pink', 'yellow', 'green']) {
+  const cases = [
+    ['stats', 'orange'], ['tree', 'pink'], ['chat', 'yellow'],
+    ['diff', 'green'], ['inline', 'yellow'], ['receipt', 'yellow'],
+  ];
+  for (const [panel, theme] of cases) {
     const { stdout } = await execFileAsync(
       process.execPath,
-      ['--import', 'tsx', cliEntry, 'watch', 'mock', '--skin', theme, '--unicode', '--dump', 'stats'],
-      { env: { ...process.env, FORCE_COLOR: '3' } },
+      ['--import', 'tsx', cliEntry, 'watch', panel === 'inline' ? runDir : 'latest', '--workspace', dir, '--skin', theme!, '--unicode', '--dump', panel!],
+      { env: { ...process.env, FORCE_COLOR: '3', CLAWMINIONS_DIR: join(dir, 'unconfigured') } },
     );
     const plain = stripAnsi(stdout);
-    assert.ok(plain.includes(basename(process.cwd())), 'header should include workspace directory name');
-    assert.match(plain, /时间线/);
-    assert.match(plain, /缓存命中/);
-    assert.doesNotMatch(plain, /GTA|甲方|总包/);
+    if (panel !== 'receipt') assert.ok(plain.includes(basename(dir)), 'header should include workspace directory name');
+    if (panel === 'stats') {
+      assert.match(plain, /时间线/);
+      assert.match(plain, /缓存命中/);
+    }
+    if (['inline', 'chat', 'receipt'].includes(panel!)) assert.match(plain, /ledger-user-message/);
+    if (panel === 'receipt') assert.match(plain, /clawminions trace recorded/);
   }
+  assert.equal(await readFile(join(runDir, 'events.jsonl'), 'utf8'), ledgerBefore, 'watch must not modify the ledger');
 });
 
 test('wording packs: en/zh complete, phrases stay language-neutral, model errors keep the original reason in parentheses', () => {
@@ -661,9 +715,14 @@ test('inline layout: conversation goes to scrollback, slash commands switch lang
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() { return stdin; } });
   const io = { stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream };
 
-  const source = new MockSource({ speed: 40, workspace: dir });
-  source.runCommand = async command => ({
-    exitCode: 0, timedOut: false, aborted: false, stdout: `executed:${command}\n`, stderr: '', truncated: false,
+  const telemetry = new FileTelemetry(dir, {}, undefined, { runId: 'inline-recorded' });
+  telemetry.emit({ type: 'runtime.start', minionId: 'm0', data: { goal: 'inline-ledger-goal' } });
+  telemetry.emit({ type: 'minion.spawn', minionId: 'm0', data: { name: 'orchestrator', parentId: null } });
+  await telemetry.flush();
+  const source = Object.assign(new TelemetrySource(dir, dir), {
+    runCommand: async (command: string) => ({
+      exitCode: 0, timedOut: false, aborted: false, stdout: `executed:${command}\n`, stderr: '', truncated: false,
+    }),
   });
   const store = new Store(source.prices, 0);
   const skin = resolveSkin({}, { WT_SESSION: '1', NO_COLOR: '1' });
@@ -678,6 +737,11 @@ test('inline layout: conversation goes to scrollback, slash commands switch lang
     await new Promise(r => setTimeout(r, 40));
   };
 
+  await until(() => skin.glyphs.brandFrames.some(glyph => stripAnsi(stdout.data).includes(glyph)));
+  telemetry.emit({ type: 'mailbox.send', minionId: 'm0', data: { messageId: 'sent-1', to: 'user', content: 'inline-user-message' } });
+  telemetry.emit({ type: 'model.message', minionId: 'm0', data: { content: 'inline-private-draft' } });
+  telemetry.emit({ type: 'runtime.complete' });
+  await telemetry.flush();
   await until(() => store.getSnapshot().view.status === 'completed');
   await type('discard this draft\x1b'); // trailing ESC must clear the inline editor
   await type('/he');
@@ -710,11 +774,11 @@ test('inline layout: conversation goes to scrollback, slash commands switch lang
   const plain = stripAnsi(stdout.data);
   assert.ok(plain.includes(skin.glyphs.brandIcon), 'inline header retains the original brand boat');
   assert.ok(skin.glyphs.brandFrames.some(glyph => plain.includes(glyph)), 'inline live status retains the original boat animation');
-  assert.match(plain, /你 › 给官网加个暗色模式/, 'goal printed into scrollback');
-  assert.match(plain, /qa (?:→|->) 你/);
-  assert.match(plain, /已完成官网暗色模式与移动端导航修复/);
-  assert.match(plain, /客观校验/);
-  assert.equal(store.getSnapshot().view.items.filter(it => it.kind === 'msg' && it.to === 'user' && it.from === 'm5').length, 1);
+  assert.match(plain, /你 › inline-ledger-goal/, 'recorded goal printed into scrollback');
+  assert.match(plain, /领队 (?:→|->) 你/);
+  assert.equal(plain.match(/inline-user-message/g)?.length, 1, 'recorded user receipt is printed once');
+  assert.doesNotMatch(plain, /inline-private-draft/, 'private model text stays out of the chat transcript');
+  assert.equal(store.getSnapshot().view.items.filter(it => it.kind === 'msg' && it.to === 'user' && it.from === 'm0').length, 1);
   assert.match(plain, /\/crew\s+成员与分工/, '/help lists commands');
   assert.match(plain, /Language: English/);
   assert.match(plain, /Members/, 'overlay rendered in the new language');

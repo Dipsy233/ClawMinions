@@ -23,18 +23,17 @@ export type FeedEntry =
       memberIds: string[];
     };
 
-export type MessageFilter = '' | 'message' | 'deliver' | 'trace' | 'system';
+export type MessageFilter = '' | 'message' | 'inbox' | 'trace' | 'system';
 export function messageCategory(kind: ConvItem['kind']): Exclude<MessageFilter, ''> {
   if (kind === 'think' || kind === 'act' || kind === 'private') return 'trace';
-  if (kind === 'deliver') return 'deliver';
   if (kind === 'sys' || kind === 'warn' || kind === 'err') return 'system';
   return 'message';
 }
 
-/** The historical `deliver` filter selects inbox messages, without changing their kind. */
+/** Inbox filtering uses the actual message recipient, without changing its kind. */
 function matchesType(item: ConvItem, filter: MessageFilter): boolean {
   return !filter || messageCategory(item.kind) === filter ||
-    (filter === 'deliver' && item.kind === 'msg' && item.to === 'user');
+    (filter === 'inbox' && item.kind === 'msg' && item.to === 'user');
 }
 
 export interface RoomFeedOptions {
@@ -265,8 +264,8 @@ export function redundantSendSeqs(items: ConvItem[], evidence: ConvItem[]): Set<
   const key = (from: string, to: string, text: string) => `${from}\u0000${to}\u0000${text}`;
   const pairKey = (from: string, to: string) => `${from}\u0000${to}`;
   for (const item of evidence) {
-    if ((item.kind !== 'msg' && item.kind !== 'deliver') || !item.from) continue;
-    const to = item.kind === 'deliver' ? 'user' : item.to;
+    if (item.kind !== 'msg' || !item.from) continue;
+    const to = item.to;
     if (!to) continue;
     const k = key(item.from, to, item.text);
     const rows = available.get(k);
@@ -315,7 +314,6 @@ export function itemBelongsToRoom(
       case 'user':
       case 'notify':
       case 'ask':
-      case 'deliver':
         return true;
       case 'msg':
         return item.to === 'user';
@@ -341,7 +339,6 @@ export function itemBelongsToRoom(
         return isRoot ? !item.to || item.to === memberId : item.to === memberId;
       case 'notify':
       case 'ask':
-      case 'deliver':
         return item.from === memberId;
       case 'msg':
         return item.from === memberId || item.to === memberId;
@@ -368,7 +365,6 @@ export function isIncomingChatItem(item: ConvItem): boolean {
     item.kind === 'msg' ||
     item.kind === 'notify' ||
     item.kind === 'ask' ||
-    item.kind === 'deliver' ||
     item.kind === 'err'
   );
 }
@@ -414,7 +410,6 @@ export function resolveLastDmSenderId(view: RunView): string | undefined {
   for (let i = view.items.length - 1; i >= 0; i--) {
     const item = view.items[i]!;
     const isMemberToUser =
-      item.kind === 'deliver' ||
       item.kind === 'notify' ||
       item.kind === 'ask' ||
       (item.kind === 'msg' && item.to === 'user');
@@ -513,7 +508,7 @@ function itemMatchesMemberFilter(item: ConvItem, memberFilter: string): boolean 
 function itemMatchesPairFilter(item: ConvItem, pair: [string, string]): boolean {
   const [a, b] = pair;
   const from = item.from ?? (item.kind === 'user' ? 'user' : undefined);
-  const to = item.to ?? (item.kind === 'deliver' || item.kind === 'ask' || item.kind === 'notify' ? 'user' : undefined);
+  const to = item.to ?? (item.kind === 'ask' || item.kind === 'notify' ? 'user' : undefined);
   return (from === a && to === b) || (from === b && to === a);
 }
 
@@ -690,7 +685,6 @@ export function getRoomLastPreview(
       item.kind !== 'msg' &&
       item.kind !== 'notify' &&
       item.kind !== 'ask' &&
-      item.kind !== 'deliver' &&
       item.kind !== 'user'
     ) {
       continue;
@@ -732,7 +726,7 @@ export function formatRoomPreviewLine(
   if (room === 'team') {
     const from = preview.kind === 'user' ? you : actorLabel(view, preview.fromId);
     const to =
-      preview.kind === 'deliver' || preview.kind === 'ask' || preview.kind === 'notify'
+      preview.kind === 'ask' || preview.kind === 'notify'
         ? you
         : preview.toId
           ? actorLabel(view, preview.toId)

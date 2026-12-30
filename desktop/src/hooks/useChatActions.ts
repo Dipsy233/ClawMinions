@@ -6,7 +6,6 @@ import { questionKey, resolveDefaultDmTarget, resolveRoomMemberId } from '../lib
 import { actorLabel, type TouchedFileEntry } from '../lib/format';
 import { findBuiltinCommand, parseBudgetCommandArg } from '../lib/slashCommands';
 import type {
-  AppMode,
   AttachmentRef,
   DrawerTab,
   LimitsConfig,
@@ -20,7 +19,6 @@ import type {
 
 export interface UseChatActionsOptions {
   tauriAvailable: boolean;
-  mode: AppMode;
   room: string;
   limits: LimitsConfig;
   pluginCommands: PluginCommandInfo[];
@@ -58,7 +56,6 @@ export interface UseChatActionsOptions {
   handlePickWorkspace: () => Promise<void>;
   handleToggleSessions: () => void;
   focusCrew: () => void;
-  handleSwitchMode: (nextMode: AppMode) => void;
   loadLiveFileDiff: (path: string) => Promise<void>;
   autoPickLivePreviewFile: () => void;
   runUpdateCheck: (silent: boolean) => Promise<void>;
@@ -72,7 +69,6 @@ export interface UseChatActionsOptions {
 export function useChatActions(opts: UseChatActionsOptions) {
   const {
     tauriAvailable,
-    mode,
     room,
     limits,
     pluginCommands,
@@ -106,7 +102,6 @@ export function useChatActions(opts: UseChatActionsOptions) {
     handlePickWorkspace,
     handleToggleSessions,
     focusCrew,
-    handleSwitchMode,
     loadLiveFileDiff,
     autoPickLivePreviewFile,
     runUpdateCheck,
@@ -601,14 +596,14 @@ export function useChatActions(opts: UseChatActionsOptions) {
           case 'files':
             setDrawerTab('diff');
             setPanelOpen(true);
-            if (mode === 'live' && !selectedFilePath && touchedFiles[0]) {
+            if (!selectedFilePath && touchedFiles[0]) {
               void loadLiveFileDiff(touchedFiles[0].path);
             }
             return;
           case 'preview':
             setDrawerTab('preview');
             setPanelOpen(true);
-            if (mode === 'live') autoPickLivePreviewFile();
+            autoPickLivePreviewFile();
             return;
           case 'trace':
             if (!tauriAvailable) {
@@ -644,9 +639,6 @@ export function useChatActions(opts: UseChatActionsOptions) {
             return;
           case 'reload':
             await handleReloadResources();
-            return;
-          case 'demo':
-            handleSwitchMode(mode === 'demo' ? 'live' : 'demo');
             return;
           case 'prefs':
             setModal('preferences');
@@ -692,7 +684,6 @@ export function useChatActions(opts: UseChatActionsOptions) {
       handleRetryMinion,
       handleStopLiveRun,
       handleSubmitLiveInput,
-      handleSwitchMode,
       handleSwitchProfile,
       handleToggleResource,
       handleToggleSessions,
@@ -700,7 +691,6 @@ export function useChatActions(opts: UseChatActionsOptions) {
       hydrateFreshRun,
       limits,
       loadLiveFileDiff,
-      mode,
       openExtensions,
       pluginCommands,
       refreshWorkspaceGroups,

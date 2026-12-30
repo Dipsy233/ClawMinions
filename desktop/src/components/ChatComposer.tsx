@@ -111,31 +111,14 @@ export async function stageDesktopImageBlobs(
   blobs: Array<{ blob: Blob; name?: string }>,
   routing?: SessionRoutingOptions,
 ): Promise<StagedDraftAttachment[]> {
+  if (!isTauriRuntime()) throw new Error('当前浏览器无法连接本机桥接，请打开桌面端上传附件。');
   const out: StagedDraftAttachment[] = [];
   for (const item of blobs) {
     const prepared = await prepareImageForUpload(item.blob, { name: item.name });
+    const staged = await transport.stageAttachmentBlob(prepared.blob, { ...routing, name: prepared.name });
+    rememberDesktopAttachmentPreview(staged.uri, prepared.blob, routing?.workspaceKey);
     const previewUrl = URL.createObjectURL(prepared.blob);
-    if (isTauriRuntime()) {
-      const staged = await transport.stageAttachmentBlob(prepared.blob, {
-        ...routing,
-        name: prepared.name,
-      });
-      rememberDesktopAttachmentPreview(staged.uri, prepared.blob, routing?.workspaceKey);
-      out.push({ ...staged, previewUrl });
-    } else {
-      const demoId = `demo-${Date.now()}-${Math.random().toString(16).slice(2, 8)}.png`;
-      out.push({
-        id: demoId,
-        kind: 'staged',
-        uri: `attachment://${demoId}`,
-        mime: prepared.mime,
-        bytes: prepared.bytes.length,
-        ...(prepared.width ? { width: prepared.width } : {}),
-        ...(prepared.height ? { height: prepared.height } : {}),
-        name: prepared.name,
-        previewUrl,
-      });
-    }
+    out.push({ ...staged, previewUrl });
   }
   return out;
 }
@@ -953,11 +936,10 @@ interface AnswerComposerProps {
   onNote: (value: string) => void;
   onAttachments?: (next: StagedDraftAttachment[]) => void;
   onSend: () => void | Promise<void>;
-  onPreview?: () => void;
 }
 
 export function AnswerComposer({
-  name, choices, selected, note, attachments = [], routing, workspacePath, onError, onSelect, onNote, onAttachments, onSend, onPreview,
+  name, choices, selected, note, attachments = [], routing, workspacePath, onError, onSelect, onNote, onAttachments, onSend,
 }: AnswerComposerProps) {
   const [sending, setSending] = useState(false);
   const [staging, setStaging] = useState(false);
@@ -999,11 +981,6 @@ export function AnswerComposer({
       <div className="answer-lead">
         <Icon name="reply" />
         <strong>回复 {name}</strong>
-        {onPreview && (
-          <button type="button" className="preview-btn" onClick={onPreview}>
-            <Icon name="eye" /> 预览方案
-          </button>
-        )}
       </div>
       {choices.length > 0 && (
         <div className="choices">
@@ -1058,7 +1035,7 @@ export function AnswerComposer({
           </>
         )}
         <textarea
-          ref={input} rows={1} value={note} readOnly={sending} id={onPreview ? 'demo-note' : undefined}
+          ref={input} rows={1} value={note} readOnly={sending}
           aria-label={`回复 ${name}`}
           placeholder={selected ? '补充说明（可选，支持粘贴图片）' : '输入你的回复（支持粘贴图片）…'}
           onPaste={(e) => {

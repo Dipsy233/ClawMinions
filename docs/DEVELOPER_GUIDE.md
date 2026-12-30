@@ -39,7 +39,6 @@
 - `scripts/`：按用途分组 —— `build/`（`copy-assets.mjs`、`build-bundle.mjs`）、`package/`（`pack.mjs` 统一入口、`dist.mjs`、`build-release.mjs`、`set-version.mjs`、`build.ps1`）、`install/`（`install.ps1`/`install.sh`）、`dev/`（`bench-scale.mjs`、`test.mjs`、`debug.ts`）。统一入口：`npm run pack -- --target=cli|release|desktop|all`。
 - `desktop/`：独立 **Tauri v2 + React 19** 桌面端（通过 [`desktop/bridge/server.mjs`](../desktop/bridge/server.mjs) NDJSON 桥接 `CliTuiHost`）；代码结构见 [DESKTOP.md](reference/DESKTOP.md)，使用与打包见 [desktop/README.md](../desktop/README.md)。
 - `mobile/`：独立 **Capacitor 7 + React 19** 局域网移动端（对接桌面端 LAN 网关）；结构与构建见 [mobile/README.md](../mobile/README.md)。
-- `experiments/`：离线确定性机制验证 [`offline-demo.ts`](../experiments/offline-demo.ts)（`npm run demo`）。
 
 ---
 
@@ -58,4 +57,4 @@
 - **本机与局域网**：终端 TUI 和桌面端在本机运行；桌面端可通过[局域网网关](../desktop/bridge/lan/README.md)供移动端应用与浏览器访问。`trace --html` 生成离线报告，不提供远程多租户调度。
 - **编排软边界而非 OS 沙箱**：`writablePaths` 与 CAS 只防进程内并发踩踏；`shell` 直接在宿主机执行，外部副作用不可由快照撤销。
 - **单次运行账本与单写者约束**：同一 `.clawminions/runs/<runId>/` 运行目录遵循**单写者约束**（禁止多进程并发写入或同时 `resume` 同一 `runId`；只读观察请使用 `watch` / `trace`）。`git-shadow` 向 Git 对象库写 blob/tree（不创建 commit/切分支/改 index，不自动 `git gc`）；`.clawminions/` 运行数据为明文可读，费用估算不替代服务商账单。
-- **验证分级**：仓内 [自动化测试](reference/TESTING.md)与 `npm run demo` 验证的是代码机制与本地假 HTTP 协议；真实模型质量需用真实端点单独评估。
+- **验证分级**：仓内 [自动化测试](reference/TESTING.md)验证的是代码机制与本地假 HTTP 协议；真实模型质量需用真实端点单独评估。

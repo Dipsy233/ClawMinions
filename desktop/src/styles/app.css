@@ -760,180 +760,6 @@ body.resizing {
   cursor: col-resize;
 }
 
-/* ------------------------------------------------ Ridgeline Mock Site inside Demo Preview */
-.site {
-  --sbg: #161b21;
-  --sfg: #f4eee3;
-  --smid: #a4abb0;
-  --srule: #ffffff1f;
-  --sacc: #ffb176;
-  min-height: 100%;
-  position: relative;
-  background: var(--sbg);
-  color: var(--sfg);
-  font-family: var(--sans);
-}
-
-.site.day {
-  --sbg: #faf6ed;
-  --sfg: #232620;
-  --smid: #6e716a;
-  --srule: #0002;
-  --sacc: #a34622;
-}
-
-.site nav {
-  height: 52px;
-  display: flex;
-  align-items: center;
-  padding: 0 15px;
-  gap: 8px;
-  background: var(--sbg);
-  position: relative;
-  z-index: 3;
-  overflow: hidden;
-}
-
-.site nav.broken {
-  box-shadow: inset -3px 0 var(--r);
-}
-
-.site nav.test {
-  box-shadow: inset 0 0 0 1.5px var(--b2);
-  border-radius: 15px 15px 0 0;
-}
-
-.site nav.broken .wordmark {
-  flex: 0 0 186px;
-}
-
-.site nav button {
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  border-radius: var(--ui-radius);
-  flex-shrink: 0;
-}
-
-.site nav button:hover {
-  background: var(--srule);
-  color: var(--sacc);
-}
-
-.mount {
-  width: 28px;
-  fill: var(--sacc);
-}
-
-.wordmark {
-  font-weight: 800;
-  font-size: 14px;
-  letter-spacing: 0.9px;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-.wordmark em {
-  font: normal 11px var(--sans);
-  letter-spacing: 1.5px;
-}
-
-.menu {
-  position: absolute;
-  top: 52px;
-  left: 0;
-  right: 0;
-  z-index: 2;
-  background: var(--sbg);
-  box-shadow: 0 18px 28px #0005;
-  padding: 8px 15px;
-}
-
-.menu button {
-  display: flex;
-  width: 100%;
-  gap: 8px;
-  align-items: center;
-  border-top: 1px solid var(--srule);
-  padding: 11px 4px;
-  font-size: 13px;
-}
-
-.land {
-  position: relative;
-  height: clamp(210px, 78cqw, 290px);
-  overflow: hidden;
-  background: #243c53;
-  color: #fff6e7;
-}
-
-.land > svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-}
-
-.hero {
-  position: absolute;
-  bottom: 18px;
-  left: 18px;
-  text-shadow: 0 1px 8px #1116;
-}
-
-.hero span {
-  font: bold 10px var(--mono);
-  letter-spacing: 1.5px;
-  color: #ffd4a1;
-}
-
-.hero h1 {
-  font: normal 36px/1.08 Georgia, serif;
-  margin: 4px 0;
-}
-
-.hero div {
-  font-size: 12px;
-  letter-spacing: 2.5px;
-}
-
-.facts {
-  display: flex;
-  justify-content: space-between;
-  padding: 16px 0;
-  margin: 0 18px;
-  border-bottom: 1px solid var(--srule);
-}
-
-.facts label {
-  display: block;
-  font-size: 10px;
-  color: var(--smid);
-}
-
-.facts b {
-  font: 600 17px var(--sans);
-}
-
-.chart {
-  padding: 16px 18px;
-}
-
-.chart svg {
-  width: 100%;
-  height: 64px;
-  color: var(--sacc);
-  margin: 6px 0 2px;
-}
-
-.chart p {
-  font-size: 12.5px;
-  color: var(--smid);
-  line-height: 1.75;
-  margin: 8px 0 0;
-}
-
 /* Secondary controls and usage */
 footer.foot-bar {
   grid-column: 2;
@@ -951,24 +777,17 @@ footer.foot-bar {
   min-width: 0;
 }
 
-.ctl-steps {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-}
-
 /* Extra controls scroll independently; usage and the ledger stay in view. */
-.foot-bar :is(.ctl-steps, .ft-plugin-slots) {
+.foot-bar .ft-plugin-slots {
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
 }
 
-.foot-bar :is(.ctl-steps, .ft-plugin-slots) button:focus-visible {
+.foot-bar .ft-plugin-slots button:focus-visible {
   outline-offset: -2px;
 }
 
-.step-pill,
 .play-btn {
   padding: 2px 8px;
   border-radius: var(--ui-radius);
@@ -979,13 +798,11 @@ footer.foot-bar {
   gap: 5px;
 }
 
-.step-pill:hover,
 .play-btn:hover {
   background: var(--elev);
   color: var(--fg);
 }
 
-.step-pill.on,
 .play-btn.active {
   background: var(--accent-soft);
   border-color: var(--accent-line);
@@ -1007,7 +824,7 @@ footer.foot-bar {
   border-color: var(--ghost);
 }
 
-.demo-play, .ft-model {
+.ft-model {
   color: var(--accent);
   font-weight: 550;
 }
@@ -2080,19 +1897,18 @@ footer.foot-bar {
   .app-shell { grid-template-rows: 40px minmax(0, 1fr) 30px; }
   header.top-bar { gap: 6px; }
   .win-btn { width: 38px; }
-  .foot-bar .play-btn, .step-pill { padding-inline: 6px; }
+  .foot-bar .play-btn { padding-inline: 6px; }
 }
 
 @media (max-width: 900px) {
   .win-btn { width: 34px; }
   .top-bar .icon-btn { padding: 0 7px; }
   .ft-model { max-width: 18vw; }
-  .demo-back span { display: none; }
 }
 
 @media (max-width: 760px) {
   .brand { width: auto; }
-  .brand b, .demo-play span { display: none; }
+  .brand b { display: none; }
   footer.foot-bar { padding-inline: 4px; }
   .ft-right { gap: 6px; }
 }

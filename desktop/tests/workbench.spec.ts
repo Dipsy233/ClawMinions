@@ -1,9 +1,11 @@
 import { test, expect } from '@playwright/test';
 import { mockBridge, activateMockRun, emitFrame, exitBridge, calls } from './mockBridge';
+import { activateTeamRun } from './helpers/liveWorkbench';
 
 test('onboarding dismiss persists and command palette restores focus', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
+  await mockBridge(page);
   await page.goto('/');
   await page.getByRole('button', { name: '关闭首次使用引导', exact: true }).click();
   await page.reload();
@@ -21,7 +23,9 @@ test('onboarding dismiss persists and command palette restores focus', async ({ 
 });
 
 test('member feedback keeps hit targets stable and respects reduced motion', async ({ page }) => {
+  await mockBridge(page);
   await page.goto('/');
+  await activateTeamRun(page);
   const team = page.locator('[data-room="team"]');
   const avatar = team.locator('.avw');
   const tip = team.getByRole('tooltip');
@@ -44,7 +48,9 @@ test('member feedback keeps hit targets stable and respects reduced motion', asy
 });
 
 test('search counts navigates highlights and restores full conversation', async ({ page }) => {
+  await mockBridge(page);
   await page.goto('/');
+  await activateTeamRun(page);
   await page.locator('[data-room="team"]').click();
   const before = await page.locator('[data-entry]').count();
   await page.keyboard.press('Control+f');
@@ -74,7 +80,7 @@ test('search counts navigates highlights and restores full conversation', async 
   expect(filteredCount).toBeLessThan(before);
   await page.keyboard.press('Control+f');
   const filteredSearch = page.getByRole('searchbox', { name: '搜索聊天记录' });
-  await page.locator('.chat-search-bar select[aria-label="按消息类型筛选"]').selectOption('deliver');
+  await page.locator('.chat-search-bar select[aria-label="按消息类型筛选"]').selectOption('inbox');
   await filteredSearch.fill('没有这条消息');
   await expect(page.locator('.sys-pill-row')).toContainText('没有匹配的聊天记录');
   await filteredSearch.press('Escape');
@@ -86,7 +92,9 @@ test('search counts navigates highlights and restores full conversation', async 
 
 test('sessions stay beside chat on wide screens and open as a dismissible overlay on narrow screens', async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 800 });
+  await mockBridge(page);
   await page.goto('/');
+  await activateTeamRun(page);
   const rail = page.getByRole('complementary', { name: '历史会话' });
   const run = rail.locator('.ws-run');
   const expand = page.getByRole('button', { name: '历史会话与工作区', exact: true });
@@ -124,9 +132,11 @@ test('sessions stay beside chat on wide screens and open as a dismissible overla
 });
 
 for (const [width, height] of [[820,560], [1200,800], [1600,1000]]) {
-  test(`workspace fits ${width}x${height} and artifact tabs remain reachable`, async ({ page }) => {
+  test(`workspace fits ${width}x${height} and artifact tabs remain reachable`, async ({ page }, info) => {
     await page.setViewportSize({ width, height });
+    await mockBridge(page);
     await page.goto('/');
+    await activateTeamRun(page);
     await expect(page.locator('#chat')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.locator('.foot-bar .ledger-link').click();
@@ -140,7 +150,7 @@ for (const [width, height] of [[820,560], [1200,800], [1600,1000]]) {
       await page.locator('#work').getByRole('button', { name, exact: true }).click();
       await expect(page.locator('#work')).toBeVisible();
     }
-    await page.screenshot({ path: `test-results/workbench-${width}x${height}.png` });
+    await page.screenshot({ path: info.outputPath(`workbench-${width}x${height}.png`) });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 }
@@ -194,15 +204,30 @@ test('live footer links to the ledger and distinguishes unknown cache usage from
 
 test('reading expands in place; palette, restore, and closing the drawer each have separate shortcuts', async ({ page }) => {
   await page.setViewportSize({ width: 1500, height: 820 });
+  await mockBridge(page, { rpcResults: {
+    listGitChangedFiles: [
+      { path: 'src/layout.ts', op: 'M' },
+      { path: 'src/transport.ts', op: 'M' },
+    ],
+    getFileDiff: { path: 'src/transport.ts', op: 'M', isDiff: true, lines: ['@@ -1 +1 @@', '-old', '+new'] },
+  } });
   await page.goto('/');
+  await activateTeamRun(page);
+  await emitFrame(page, { type: 'git_updated', gitFiles: [
+    { path: 'src/layout.ts', op: 'M' }, { path: 'src/transport.ts', op: 'M' },
+  ] });
   const trigger = page.getByRole('button', { name: '产物', exact: true });
   const work = page.locator('#work');
   const expand = work.getByRole('button', { name: '专注阅读' });
   const restore = work.getByRole('button', { name: '还原侧栏' });
   await trigger.click();
   await work.getByRole('button', { name: '变更', exact: true }).click();
-  const file = work.getByRole('combobox', { name: '选择变更文件' });
-  await file.selectOption('1');
+  const file = work.locator('.file-browser').getByTitle('src/transport.ts', { exact: true });
+  const currentPath = work.locator('.diff-file-info [title="src/transport.ts"]');
+  await file.click();
+  await expect(file).toHaveAttribute('aria-current', 'true');
+  await expect(currentPath).toHaveText('src/transport.ts');
+  await expect.poll(async () => (await calls(page)).filter(call => call.method === 'getFileDiff').at(-1)?.params.path).toBe('src/transport.ts');
   const sideWidth = await work.evaluate(el => el.clientWidth);
   await expand.click();
   await expect(page.locator('#chat')).toBeHidden();
@@ -217,12 +242,14 @@ test('reading expands in place; palette, restore, and closing the drawer each ha
   await expect(restore).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(expand).toBeFocused();
-  await expect(file).toHaveValue('1');
+  await expect(file).toHaveAttribute('aria-current', 'true');
+  await expect(currentPath).toHaveText('src/transport.ts');
   expect(await work.evaluate(el => el.clientWidth)).toEqual(sideWidth);
   await expand.click();
   await page.setViewportSize({ width: 820, height: 560 });
   await expect(restore).toBeVisible();
-  await expect(file).toHaveValue('1');
+  await expect(file).toHaveAttribute('aria-current', 'true');
+  await expect(currentPath).toHaveText('src/transport.ts');
   await page.keyboard.press('Control+j');
   await expect(work).toHaveCount(0);
   await expect(trigger).toBeFocused();
