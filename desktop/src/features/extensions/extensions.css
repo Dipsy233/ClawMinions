@@ -39,10 +39,8 @@
 
 .ext-tab-btn:hover { color: var(--fg); }
 .ext-tab-btn.on {
-  background: var(--paper);
+  background: var(--accent-soft);
   color: var(--fg);
-  box-shadow: 0 1px 3px #0001;
-  font-weight: 600;
 }
 
 .ext-tab-count {
@@ -227,7 +225,7 @@
 }
 
 .ext-plugin-item:hover { background: var(--elev); }
-.ext-plugin-item.is-selected { background: var(--sel); }
+.ext-plugin-item.is-selected { background: var(--accent-soft); }
 
 .ext-plugin-item-head {
   display: flex;
@@ -333,8 +331,8 @@
   height: 34px;
   padding: 0 11px;
   border-radius: var(--r-m);
-  background: var(--elev);
-  border: 1px solid var(--line2);
+  background: var(--card-surface);
+  border: 1px solid transparent;
 }
 
 /* ------------------------------------------------ Detail Pane */
@@ -379,7 +377,8 @@
   gap: 10px;
   padding: 28px 16px;
   border-radius: var(--r-l);
-  border: 1px dashed var(--line2);
+  border: 1px solid transparent;
+  background: var(--elev);
   color: var(--dim);
 }
 
@@ -569,18 +568,16 @@
   padding: 8px 10px;
   border-radius: var(--r-m);
   font-size: 12px;
-  background: var(--bar);
-  border: 1px solid var(--line);
+  background: var(--card-surface);
+  border: 1px solid transparent;
 }
 
 .ext-diag-row.is-error {
-  border-color: color-mix(in srgb, var(--r-fill) 42%, var(--line));
   background: color-mix(in srgb, var(--r-fill) 7%, var(--paper));
   color: var(--fg);
 }
 
 .ext-diag-row.is-warn {
-  border-color: color-mix(in srgb, var(--o-fill) 42%, var(--line));
   background: color-mix(in srgb, var(--o-fill) 7%, var(--paper));
   color: var(--fg);
 }
@@ -630,21 +627,14 @@
   gap: 9px;
   padding: 12px 14px;
   border-radius: var(--r-l);
-  background: var(--bar);
-  border: 1px solid var(--line2);
+  background: var(--card-surface);
+  border: 1px solid transparent;
 }
 
-.ext-slot-card.is-success {
-  border-top: 2px solid var(--g-fill);
-}
-
-.ext-slot-card.is-warning {
-  border-top: 2px solid var(--o-fill);
-}
-
-.ext-slot-card.is-error {
-  border-top: 2px solid var(--r-fill);
-}
+.ext-slot-card:is(.is-success, .is-warning, .is-error) { border-top-width: 2px; }
+.ext-slot-card.is-success { background: color-mix(in srgb, var(--g-fill) 8%, var(--card-surface)); }
+.ext-slot-card.is-warning { background: color-mix(in srgb, var(--o-fill) 8%, var(--card-surface)); }
+.ext-slot-card.is-error { background: color-mix(in srgb, var(--r-fill) 8%, var(--card-surface)); }
 
 .ext-slot-card-head {
   display: flex;
@@ -731,9 +721,8 @@
 }
 
 .ext-theme-pill.active {
-  border-color: var(--accent-line);
+  border-color: transparent;
   background: var(--accent-soft);
-  color: var(--accent);
 }
 
 .ext-badge-pill {
@@ -912,10 +901,9 @@
 }
 
 .ext-chip-opt.on {
-  border-color: var(--accent-line);
+  border-color: transparent;
   background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
+  color: var(--fg);
 }
 
 .ext-config-actions {
@@ -989,7 +977,7 @@
   padding: 9px 11px;
   border-radius: var(--r-l);
   background: var(--bg);
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   font: 11.5px/1.55 var(--mono);
   color: var(--fg);
   white-space: pre-wrap;
@@ -999,8 +987,7 @@
 }
 
 .ext-cmd-output.is-error {
-  border-color: color-mix(in srgb, var(--r-fill) 45%, var(--line));
-  color: var(--fg);
+  background: color-mix(in srgb, var(--r-fill) 10%, var(--bg));
 }
 
 .ext-tech-summary {
@@ -1044,8 +1031,8 @@
   gap: 8px;
   padding: 8px 10px;
   border-radius: var(--r-m);
-  background: var(--bar);
-  border: 1px solid var(--line);
+  background: var(--card-surface);
+  border: 1px solid transparent;
 }
 
 .ext-path-label {
@@ -1079,18 +1066,12 @@
   padding: 10px 11px;
   border-radius: var(--r-l);
   text-align: left;
-  background: var(--elev);
-  border: 1px solid var(--line2);
+  background: var(--paper);
+  border: 1px solid transparent;
 }
 
-.ext-template-card:hover {
-  border-color: var(--ghost);
-}
-
-.ext-template-card.on {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
+.ext-template-card:hover { background: var(--sel); }
+.ext-template-card.on { background: var(--accent-soft); }
 
 .ext-template-head {
   display: flex;
@@ -1169,10 +1150,6 @@
 .ext-effect-ledger dd { margin: 0; }
 
 /* Light appearance adjustments */
-:root[data-appearance="light"] .ext-cmd-output {
-  background: var(--bar);
-}
-
 :root[data-appearance="light"] .ext-select option,
 :root[data-appearance="light"] .ext-select-mini option {
   background: var(--paper);

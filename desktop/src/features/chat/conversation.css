@@ -112,9 +112,9 @@
 .team-chip.on,
 .slash-btn.on,
 .mention-pill.on {
-  color: var(--accent);
+  color: var(--fg);
   background: var(--accent-soft);
-  border-color: var(--accent-line);
+  border-color: transparent;
 }
 
 .team-members-strip,
@@ -173,13 +173,13 @@
   align-items: center;
   gap: 5px;
   padding: 3px 8px;
-  border: 1px solid var(--accent-line);
+  border: 1px solid transparent;
   border-radius: var(--r-s);
-  color: var(--accent);
+  color: var(--mute);
   background: var(--accent-soft);
   font-size: 11px;
 }
-.chat-filter-tags button:hover { color: var(--fg); border-color: var(--accent); }
+.chat-filter-tags button:hover { color: var(--fg); }
 
 .chat-search-bar input {
   flex: 1;
@@ -296,7 +296,7 @@
   padding: 7px 4px;
   border-radius: var(--r-m);
   background: color-mix(in srgb, var(--bar) 78%, transparent);
-  border: 1px solid color-mix(in srgb, var(--line2) 65%, transparent);
+  border: 1px solid transparent;
   backdrop-filter: blur(4px);
 }
 
@@ -495,7 +495,7 @@
   gap: 7px;
   max-width: 240px;
   padding: 4px 6px 4px 4px;
-  border: 1px solid var(--line2);
+  border: 1px solid transparent;
   border-radius: var(--r-m);
   background: var(--elev);
 }
@@ -562,7 +562,7 @@
 
 .inbar-ro.is-pending-guide {
   padding: 11px 14px;
-  border: 1px solid color-mix(in srgb, var(--o-fill) 38%, var(--line2));
+  border: 1px solid transparent;
   border-radius: var(--r-l);
   background: color-mix(in srgb, var(--o-fill) 9%, var(--bar));
   color: var(--fg);
@@ -573,7 +573,7 @@
 }
 .inbar-ro.is-pending-guide strong::before { content: '⚠︎ '; background: var(--o-fill); color: var(--o-fill-ink); }
 
-/* Composer top reply quote bar (neutral left border + author + excerpt + close) */
+/* Composer top reply quote bar (author + excerpt + close) */
 .composer-reply-bar {
   display: flex;
   align-items: center;
@@ -581,8 +581,8 @@
   gap: 10px;
   padding: 6px 10px;
   border-radius: var(--r-l);
-  border: 1px solid var(--line2);
-  border-left: 3px solid var(--line2);
+  border: 1px solid transparent;
+  border-left-width: 3px;
   background: color-mix(in srgb, var(--elev) 82%, var(--bg));
   min-width: 0;
 }
@@ -659,7 +659,7 @@
   min-width: 0;
   margin: 0 0 7px;
   padding: 8px 11px;
-  border: 1px solid color-mix(in srgb, var(--r-fill) 35%, var(--line));
+  border: 1px solid transparent;
   border-radius: var(--r-l);
   background: color-mix(in srgb, var(--r-fill) 8%, var(--bar));
   color: var(--dim);
@@ -827,6 +827,9 @@
   overflow-wrap: anywhere;
 }
 
+/* The scroll grid clips an outer focus outline at its edges. */
+.choice:focus-visible { outline-offset: -2px; }
+
 .choice kbd {
   flex: none;
   font: 12px/20px var(--mono);
@@ -839,20 +842,12 @@
 
 .choice.on {
   background: var(--accent-soft);
-  border-color: var(--accent);
+  border-color: transparent;
   color: var(--fg);
-  font-weight: 550;
-}
-
-.choice.on kbd {
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 700;
 }
 
 .choice .ico {
   margin-left: auto;
-  color: var(--accent);
 }
 
 .answer-foot {
@@ -874,7 +869,7 @@
   width: min(100%, 540px);
   background: var(--elev);
   border-radius: var(--r-l);
-  border: 1px solid var(--line2);
+  border: 1px solid transparent;
   box-shadow: 0 8px 30px #0005;
   overflow: hidden;
 }
@@ -901,6 +896,8 @@
 .mention-item.on {
   background: var(--accent-soft);
 }
+
+.cmd-item > .acc { color: var(--fg); }
 
 .cmd-name {
   color: var(--accent);

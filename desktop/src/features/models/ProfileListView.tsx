@@ -92,7 +92,7 @@ export function ProfileListView({
             const selected = settings?.[scope] === p.id;
             const source = p.source === 'global' ? '全局' : p.source === 'project' ? '项目' : '单文件';
             return (
-              <div key={`${p.source}-${p.id}`} className="pcard">
+              <div key={`${p.source}-${p.id}`} className={selected ? 'pcard is-selected' : 'pcard'}>
                 <details className="profile-details">
                   <summary>
                     <span className="pcard-title-row">

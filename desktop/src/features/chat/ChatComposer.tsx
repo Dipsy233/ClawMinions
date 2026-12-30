@@ -802,7 +802,7 @@ export function ChatComposer({
             gap: 8,
             padding: '4px 9px',
             borderRadius: 'var(--r-m)',
-            border: '1px solid var(--line2)',
+            border: '1px solid transparent',
             background: 'var(--elev)',
             fontSize: 11.5,
             color: 'var(--mute)',

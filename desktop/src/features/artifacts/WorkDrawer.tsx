@@ -517,14 +517,6 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 marginLeft: Math.min(depth * 16, 64),
                 padding: '9px 11px',
                 borderRadius: 'var(--r-l)',
-                border: hasCycle
-                  ? '1px solid var(--r-fill)'
-                  : m.status === 'running'
-                    ? '1px solid color-mix(in srgb, var(--g-fill) 45%, var(--line2))'
-                    : '1px solid var(--line2)',
-                background: hasCycle
-                  ? 'color-mix(in srgb, var(--r-fill) 8%, var(--elev))'
-                  : 'var(--elev)',
                 opacity: m.status === 'retired' ? 0.68 : 1,
                 display: 'flex',
                 flexDirection: 'column',
@@ -629,9 +621,6 @@ export function WorkDrawer(props: WorkDrawerProps) {
                     background: hasCycle
                       ? 'color-mix(in srgb, var(--r-fill) 16%, var(--paper))'
                       : 'color-mix(in srgb, var(--p-fill) 12%, var(--paper))',
-                    border: hasCycle
-                      ? '1px solid var(--r-fill)'
-                      : '1px solid color-mix(in srgb, var(--p-fill) 35%, var(--line2))',
                     color: hasCycle ? 'var(--r)' : 'var(--fg)',
                   }}
                 >

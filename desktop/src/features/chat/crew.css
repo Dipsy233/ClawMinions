@@ -55,13 +55,12 @@
   border: 1px solid transparent;
   border-radius: var(--r-m);
   color: var(--mute);
-  transition: background-color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out), color var(--t-fast);
+  transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast);
 }
 
 .crew-room:hover { background: var(--elev); color: var(--fg); }
 .crew-room.on {
   background: var(--accent-soft);
-  border-color: var(--accent-line);
   color: var(--fg);
 }
 .crew-room:focus-visible { outline-color: var(--accent); outline-offset: 1px; }
@@ -75,7 +74,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.crew-room.on .nm { font-weight: 600; }
 .crew-room .avw { position: relative; flex: none; display: flex; }
 .crew-room .av { --avatar-size: 36px; border-radius: var(--r-m); }
 
@@ -203,7 +201,7 @@
   z-index: 10;
   width: var(--tip-width);
   padding: 10px 12px;
-  border: 1px solid var(--line2);
+  border: 1px solid transparent;
   border-radius: var(--r-l);
   background: var(--elev);
   box-shadow: 0 5px 20px #0003;

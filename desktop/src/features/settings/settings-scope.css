@@ -33,10 +33,8 @@
 .settings-choices button:hover:not(:disabled) { color: var(--fg); }
 .settings-choices button:is([aria-checked=true], [aria-pressed=true]) {
   color: var(--fg);
-  background: color-mix(in srgb, var(--paper) 88%, var(--fg));
-  box-shadow: 0 1px 4px #0002, inset 0 0 0 1px color-mix(in srgb, var(--fg) 6%, transparent);
+  background: var(--accent-soft);
 }
-:root[data-appearance=light] .settings-choices button:is([aria-checked=true], [aria-pressed=true]) { background: #fff; }
 .settings-choices code { font-size: 11px; }
 .scope-target, .scope-source { overflow-wrap: anywhere; line-height: 1.5; }
 .scope-source { display: inline-flex; align-items: center; gap: 4px; justify-self: start; }
@@ -103,20 +101,13 @@ button.scope-field { padding: 2px 4px; text-decoration: underline; text-underlin
 
 /* Preferences: theme previews are miniature workspaces, not extra explanatory text. */
 .pref-pages { display: flex; margin: 0 auto; gap: 24px; height: 100%; font-size: 13px; color: var(--mute); }
-.pref-pages button { position: relative; }
-.pref-pages button:hover, .pref-pages button[aria-pressed=true] { color: var(--fg); }
-.pref-pages button[aria-pressed=true]::after {
-  content: '';
-  position: absolute;
-  inset: auto 0 0;
-  height: 2px;
-  background: var(--accent);
-}
+.pref-pages button:hover { color: var(--fg); }
 .pref-appearance { padding: 22px 0 10px; }
 .pref-appearance > small { display: block; margin-bottom: 8px; }
 .pref-schemes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-.pref-schemes button { text-align: center; font-size: 13px; color: var(--mute); }
-.pref-schemes button:hover, .pref-schemes button[aria-checked=true] { color: var(--fg); }
+.pref-schemes button { text-align: center; font-size: 13px; color: var(--mute); border-radius: var(--r-l); }
+.pref-schemes button:hover { color: var(--fg); background: var(--sel); }
+.pref-schemes button[aria-checked=true] { color: var(--fg); background: var(--accent-soft); }
 .pref-window {
   display: block;
   position: relative;
@@ -124,12 +115,9 @@ button.scope-field { padding: 2px 4px; text-decoration: underline; text-underlin
   margin-bottom: 8px;
   border-radius: var(--r-l);
   background: linear-gradient(to right, #22232a 28%, #121317 28%);
-  box-shadow: inset 0 0 0 1px #8882;
 }
 .pref-window.is-light { background: linear-gradient(to right, #e1e3e8 28%, #fafbfc 28%); }
 .pref-window.is-system { background: linear-gradient(119deg, #e1e3e8 30%, #fafbfc 30% 50%, #17181c 50%); }
-.pref-schemes button:hover .pref-window { outline: 1px solid var(--ghost); outline-offset: 2px; }
-.pref-schemes button[aria-checked=true] .pref-window { outline: 2px solid var(--accent); outline-offset: 2px; }
 .pref-window i { position: absolute; border-radius: var(--r-s); background: #86899742; }
 .pref-window i:first-child { left: 5%; width: 18%; top: 18%; height: 12%; }
 .pref-window i:nth-child(2) { left: 35%; width: 42%; top: 29%; height: 16%; }
@@ -137,7 +125,8 @@ button.scope-field { padding: 2px 4px; text-decoration: underline; text-underlin
 .pref-colors { display: flex; gap: 6px; }
 .pref-colors button { display: grid; place-items: center; border-radius: 17px; width: 34px; height: 34px; }
 .pref-colors span { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 12px; color: #1a1611; }
-.pref-colors button:hover span { outline: 1px solid var(--mute); outline-offset: 2px; }
+.pref-colors button:hover { background: var(--sel); }
+.pref-colors button[aria-checked=true] { background: var(--accent-soft); }
 .pref-color-name { font-size: 12px; color: var(--mute); }
 
 @media (max-width: 620px) {

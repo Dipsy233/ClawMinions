@@ -364,11 +364,6 @@ export function LanAccessDialog({
                               <div
                                 className={`lan-address-row ${isSelected ? 'is-selected' : ''}`}
                                 key={address}
-                                style={
-                                  isSelected
-                                    ? { border: '1px solid var(--accent-line)', background: 'var(--accent-soft)' }
-                                    : undefined
-                                }
                               >
                                 {addressList.length > 1 ? (
                                   <button

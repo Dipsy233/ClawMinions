@@ -39,7 +39,6 @@
 }
 .directory-head button:not(.icon-btn) { height: 100%; border-bottom: 2px solid transparent; }
 .directory-head button:hover { color: var(--fg); }
-.directory-head button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 .directory-head .icon-btn { margin-left: auto; }
 .directory-summary, .directory-footer { font-size: var(--text-xs); color: var(--mute); }
 .directory-summary { flex-wrap: wrap; row-gap: 2px; padding-block: 12px; border-bottom: 1px solid var(--line); }
@@ -119,13 +118,13 @@
   align-items: center;
   gap: 3px;
   padding: 11px 8px 9px;
-  border: 1px solid var(--line2);
+  border: 1px solid transparent;
   border-radius: var(--r-l);
-  background: var(--paper);
-  transition: border-color var(--t-fast), background var(--t-fast);
+  background: var(--elev);
+  transition: background var(--t-fast);
 }
-.org-card[aria-current="true"] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.org-canvas:not(.is-panning) .org-card:hover, .org-card:focus-visible { background: color-mix(in srgb, var(--accent) 8%, var(--paper)); border-color: var(--accent); }
+:where(.org-canvas:not(.is-panning)) .org-card:hover, .org-card:focus-visible { background: var(--sel); }
+.org-card[aria-current="true"] { background: var(--accent-soft); }
 .org-card small { color: var(--mute); font-size: 11px; }
 .org-card strong, .org-card small, .directory-failures button span, .directory-switch button span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .org-card strong { margin-top: 3px; font-size: var(--text-sm); }
@@ -136,7 +135,7 @@
 .directory-switch { gap: 6px; overflow-x: auto; padding-block: 12px; background: var(--bar); border-bottom: 1px solid var(--line); }
 .directory-switch button { flex: none; max-width: 148px; padding: 4px 10px 4px 4px; font-size: var(--text-xs); border-radius: var(--r-m); border: 1px solid transparent; }
 .directory-switch button:hover { color: var(--fg); background: var(--sel); }
-.directory-switch button[aria-current="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line); }
+.directory-switch button[aria-current="true"] { background: var(--accent-soft); color: var(--fg); }
 .directory-profile {
   flex: 1;
   overflow-y: auto;

@@ -88,13 +88,6 @@
   transform: scale(0.988);
 }
 
-/* Active dock indicator. */
-.dock-btn::before {
-  transition:
-    transform var(--t-ui) var(--ease-out),
-    opacity var(--t-fast) ease;
-}
-
 /* Global [data-tip] tooltips: tiny hover-in intent delay, instant exit so sweeping feels razor-sharp. */
 [data-tip]::after {
   transition:

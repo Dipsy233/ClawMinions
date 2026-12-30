@@ -96,32 +96,10 @@
 
 .dock-btn.on {
   background: var(--accent-soft);
-  color: var(--accent);
-  border-color: var(--accent-line);
 }
 
 .dock-btn.is-muted-off {
   color: var(--mute);
-}
-
-/* Signature IM vertical indicator pill on the left edge of the dock. */
-.dock-btn::before {
-  content: '';
-  position: absolute;
-  left: -10px;
-  top: 50%;
-  width: 3px;
-  height: 20px;
-  border-radius: 0 3px 3px 0;
-  background: var(--accent);
-  transform: translateY(-50%) scaleY(0);
-  opacity: 0;
-  pointer-events: none;
-}
-
-.dock-btn.on::before {
-  transform: translateY(-50%) scaleY(1);
-  opacity: 1;
 }
 
 /* Global 4-directional fast-response floating tooltip ([data-tip] + optional [data-kbd], never blocks clicks). */
@@ -138,7 +116,7 @@
   padding: 5px 10px;
   border-radius: var(--r-m);
   background: var(--elev);
-  border: 1px solid var(--line2);
+  border: 1px solid transparent;
   color: var(--fg);
   font: 500 12px/1.35 var(--sans);
   white-space: nowrap;
@@ -157,7 +135,6 @@
 
 :root[data-appearance="light"] [data-tip]::after {
   background: #1f232b;
-  border-color: #2f3542;
   color: #f8f9fb;
   box-shadow: 0 8px 22px rgba(16, 24, 40, 0.22);
 }
@@ -226,9 +203,6 @@
   .dock-btn {
     width: 36px;
     height: 36px;
-  }
-  .dock-btn::before {
-    left: -7px;
   }
 }
 

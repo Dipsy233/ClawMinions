@@ -100,6 +100,19 @@ async function expectToken(element: Locator, property: string, token: string, ps
   await expect.poll(() => color(element, property, pseudo), { message: `${property} must use ${token}` }).toEqual(expected);
 }
 
+// Transparent edges keep layout metrics. The shorthand checks all four sides.
+async function expectFlatSurface(element: Locator, token: string, canvas?: Locator) {
+  await expect(element).toBeVisible();
+  await expectToken(element, 'background-color', token);
+  await expect(element).toHaveCSS('border-color', 'rgba(0, 0, 0, 0)');
+  await expect(element).toHaveCSS('box-shadow', 'none');
+  if (canvas) {
+    const surface = await color(element, 'background-color');
+    expect(surface[3]).toBe(255);
+    expect(surface, `${token} must differ from its canvas`).not.toEqual(await color(canvas, 'background-color'));
+  }
+}
+
 function contrast(foreground: Rgba, background: Rgba) {
   const luminance = (rgba: Rgba) => rgba.slice(0, 3).map(channel => {
     const value = channel / 255;
@@ -172,7 +185,8 @@ async function expectReachablePaint(page: Page, info: TestInfo) {
   await report.getByRole('button', { name: '引用回复 @颜色核对成员1', exact: true }).click();
   const reply = page.locator('.composer-reply-bar');
   await expect(reply).toBeVisible();
-  await expectToken(reply, 'border-left-color', '--line2');
+  await expect(reply).toHaveCSS('border-color', 'rgba(0, 0, 0, 0)');
+  await expect(reply).toHaveCSS('border-left-width', '3px');
   const replyAuthor = reply.locator('.reply-bar-chip');
   await expect(replyAuthor).toBeVisible();
   await expectToken(replyAuthor, 'color', '--fg');
@@ -228,6 +242,9 @@ async function expectReachablePaint(page: Page, info: TestInfo) {
   await expectToken(waitingDot, 'border-top-color', '--p-fill');
   await expectToken(waitingDot, 'background-color', '--p-fill');
   await work.getByRole('button', { name: '团队拓扑与等待链', exact: true }).click();
+  await expectToken(work, 'background-color', '--bg');
+  const card = work.locator('.topo-node:not(.is-running, .is-waiting, .is-cycle, .is-retired)').first();
+  await expectFlatSurface(card, '--elev', work);
   for (const mark of await work.locator('.topo-cycle-alert').all()) {
     await expect(mark).toBeVisible();
     await expectToken(mark, 'background-color', '--r-fill');
@@ -373,18 +390,50 @@ for (const theme of themes) {
       await expect(page.locator('.chat-msg').filter({ hasText: '普通消息已收到' })).toBeVisible();
       await expect(page.locator('.corner-attention-pill, .choices, .answer-send')).toHaveCount(0);
 
+      const chat = page.locator('#chat');
+      const agentBubble = chat.locator('.chat-msg.is-agent .chat-bubble');
+      await expectToken(chat, 'background-color', '--paper');
+      await expectFlatSurface(agentBubble, '--card-surface', chat);
+      await expectToken(agentBubble, 'background-color', appearance === 'light' ? '--bg' : '--elev');
+      await expectFlatSurface(chat.locator('.chat-msg.is-user .chat-bubble'), '--accent-fill', chat);
+      const room = page.locator('.crew-room.on');
+      await expectFlatSurface(room, '--accent-soft');
+      await expectToken(room, 'color', '--fg');
+      await expect(room).toHaveCSS('outline-style', 'none');
+
       // A reachable normal picker, not a synthetic A/B choice, supplies selected color coverage.
       await page.locator('.composer-recipient').click();
       const menu = page.getByRole('listbox', { name: '选择发送对象' });
       const selected = menu.locator('[aria-selected="true"] .recipient-check');
       await expect(selected).toHaveCount(1);
       await expectToken(selected, 'background-color', '--accent-soft');
-      await expectToken(selected, 'color', '--accent');
-      await expectToken(selected, 'border-top-color', '--accent');
+      await expectToken(selected, 'color', '--fg');
+      await expect(selected.locator('svg')).toBeVisible();
+      for (const check of [selected, menu.locator('[aria-selected="false"] .recipient-check').first()]) {
+        await expectToken(check, 'border-top-color', '--dim');
+        await expect(check).toHaveCSS('border', /1px solid/);
+      }
       expect(await color(selected, 'background-color')).not.toEqual(theme.fill);
       const input = page.getByRole('textbox', { name: '输入消息', exact: true });
       await input.press('Escape');
       await expect(menu).toHaveCount(0);
+
+      // Textarea focus is shown on the input shell. Tab reaches the real commands button.
+      const shell = page.locator('#reply .inbar:focus-within');
+      await expect(input).toBeFocused();
+      await expect(shell).toHaveCSS('border', /1px solid/);
+      expect((await color(shell, 'border-top-color'))[3]).toBeGreaterThan(0);
+      await page.keyboard.press('Tab');
+      const commands = shell.locator('.slash-btn[aria-haspopup="listbox"]:focus-visible');
+      await expect(commands).toBeFocused();
+      await expect(commands).toHaveCSS('outline-style', 'solid');
+      expect(await commands.evaluate(node => parseFloat(getComputedStyle(node).outlineWidth))).toBeGreaterThan(0);
+      await expectToken(commands, 'outline-color', '--accent-line');
+      expect((await color(commands, 'outline-color'))[3]).toBeGreaterThan(0);
+      await page.screenshot({ path: info.outputPath('keyboard-focus.png') });
+      await page.keyboard.press('Shift+Tab');
+      await expect(input).toBeFocused();
+      await page.screenshot({ path: info.outputPath('input-focus.png') });
 
       // The reachable first-use notice has neutral body/button text, not muddy
       // dark-accent labels; its independent warning mark has a vivid opaque fill.
@@ -519,9 +568,11 @@ for (const theme of themes) {
       const choice = page.locator('.choices .choice').filter({ hasText: '颜色正确' });
       await choice.click();
       await expect(choice).toHaveAttribute('aria-pressed', 'true');
+      await expectFlatSurface(choice, '--accent-soft');
+      await expectToken(choice, 'color', '--fg');
       const selectedKey = choice.locator('kbd');
-      await expectToken(selectedKey, 'background-color', '--accent-soft');
-      await expectToken(selectedKey, 'color', '--accent');
+      await expectToken(selectedKey, 'background-color', '--elev');
+      await expectToken(selectedKey, 'color', '--mute');
       expect(await color(selectedKey, 'background-color')).not.toEqual(theme.fill);
       await expectPrimary(page.locator('.answer-send'), theme.fill, info, 'answer send');
       await page.mouse.move(0, 0);

@@ -52,8 +52,8 @@
   padding: 3px 12px;
   max-width: 90%;
   border-radius: var(--r-s);
-  background: color-mix(in srgb, var(--elev) 72%, transparent);
-  border: 1px solid var(--line);
+  background: var(--card-surface);
+  border: 1px solid transparent;
   color: var(--mute);
   text-align: center;
   font-size: 11.5px;
@@ -139,8 +139,7 @@ button.chat-msg-name:hover { text-decoration: underline; }
 }
 .chat-msg-route-btn:hover,
 .chat-msg-route-btn.on,
-.chat-msg-to.is-spotlight .chat-msg-arrow {
-  color: var(--accent);
+.chat-msg-to.is-spotlight > .chat-msg-arrow {
   background: var(--accent-soft);
 }
 
@@ -187,29 +186,24 @@ button.chat-msg-name:hover { text-decoration: underline; }
   position: relative;
   min-width: 0;
   padding: 10px 15px;
-  background: var(--elev);
-  border: 1px solid var(--line2);
+  background: var(--card-surface);
+  border: 1px solid transparent;
   border-radius: var(--r-l);
   color: var(--fg);
   font-size: var(--text-base);
   line-height: 1.65;
   overflow-wrap: anywhere;
-  box-shadow: 0 1px 2px #0001;
 }
 
 .is-user .chat-bubble {
   background: var(--accent-fill);
-  border: 1px solid transparent;
   color: var(--accent-fill-ink);
   font-weight: 500;
-  box-shadow: none;
 }
 
 /* Streaming draft bubble */
 .chat-bubble.is-streaming-draft {
-  border-style: dashed;
-  border-color: color-mix(in srgb, var(--accent) 44%, var(--line2));
-  background: color-mix(in srgb, var(--elev) 88%, var(--paper));
+  background: color-mix(in srgb, var(--card-surface) 88%, var(--paper));
 }
 
 /* In-bubble reply quote card */
@@ -221,8 +215,8 @@ button.chat-msg-name:hover { text-decoration: underline; }
   margin-bottom: 8px;
   padding: 6px 10px;
   border-radius: var(--r-l);
-  border-left: 3px solid var(--accent);
-  background: color-mix(in srgb, var(--bg) 52%, transparent);
+  border-left: 3px solid transparent;
+  background: var(--paper);
   color: var(--mute);
   font-size: var(--text-xs);
   line-height: 1.45;
@@ -254,7 +248,6 @@ button.chat-reply-quote:hover,
 }
 
 .is-user .chat-reply-quote {
-  border-left-color: color-mix(in srgb, var(--accent-fill-ink) 65%, transparent);
   background: color-mix(in srgb, var(--accent-fill-ink) 12%, transparent);
   color: color-mix(in srgb, var(--accent-fill-ink) 84%, transparent);
 }
@@ -288,14 +281,12 @@ button.chat-reply-quote:hover,
 
 .is-user .md code {
   background: color-mix(in srgb, var(--accent-fill-ink) 12%, transparent);
-  border-color: color-mix(in srgb, var(--accent-fill-ink) 22%, transparent);
   color: var(--accent-fill-ink);
 }
 
 .chat-msg:is(.warn, .err) .chat-bubble {
-  background: color-mix(in srgb, var(--message-fill) 8%, var(--elev));
-  border-color: color-mix(in srgb, var(--message-fill) 26%, var(--line2));
-  border-left: 3px solid var(--message-fill);
+  background: color-mix(in srgb, var(--message-fill) 10%, var(--card-surface));
+  border-left-width: 3px;
 }
 
 .is-compact .chat-bubble { padding: 7px 12px; font-size: 13px; }
@@ -416,8 +407,7 @@ button.chat-reply-quote:hover,
 }
 
 .trace-card.is-open {
-  background: var(--bar);
-  border-color: var(--line2);
+  background: var(--card-surface);
   color: var(--mute);
   margin: 3px 0;
 }
@@ -559,7 +549,7 @@ button.trace-agent:hover,
 .trace-cmd-out {
   font-family: var(--mono);
   font-size: var(--code-font-size);
-  background: var(--bg);
+  background: var(--paper);
   border-radius: var(--r-l);
   padding: 8px 10px;
 }
@@ -568,8 +558,8 @@ button.trace-agent:hover,
 .trace-inline-diff {
   border-radius: var(--r-l);
   overflow: hidden;
-  border: 1px solid var(--line2);
-  background: var(--bg);
+  border: 1px solid transparent;
+  background: var(--paper);
 }
 
 .trace-inline-diff .diff-viewer-pre {
@@ -621,16 +611,16 @@ button.trace-agent:hover,
   display: flex;
   flex-direction: column;
   width: 152px;
-  border: 1px solid var(--line2);
+  border: 1px solid transparent;
   border-radius: var(--r-l);
   overflow: hidden;
-  background: var(--elev);
+  background: var(--paper);
   text-align: left;
-  transition: border-color .14s ease, transform .14s ease;
+  transition: background-color .14s ease, transform .14s ease;
 }
 
 .msg-att-card:hover {
-  border-color: var(--accent-line);
+  background: var(--sel);
   transform: translateY(-1px);
 }
 
