@@ -11,6 +11,7 @@ test('CLI and release cache require the lockfile fingerprint and complete CLI ar
   const lock = join(root, 'package-lock.json');
   writeFileSync(lock, 'v1');
   const { cliStamp, cliHash, cliOutputs } = cliBuildCache(root);
+  assert.deepEqual(cliOutputs, ['index.js', 'index.d.ts', 'bundle/clawminions.mjs'].map(file => join(root, 'dist', file)));
   const hit = () => isCacheHit(cliStamp, cliBuildCache(root).cliHash, cliOutputs);
   writeCacheStamp(cliStamp, cliHash);
   assert.equal(hit(), false);
@@ -23,7 +24,7 @@ test('CLI and release cache require the lockfile fingerprint and complete CLI ar
   assert.equal(hit(), false);
   writeCacheStamp(cliStamp, cliBuildCache(root).cliHash);
   assert.equal(hit(), true);
-  rmSync(join(root, 'dist', 'prompts', 'prime.txt'));
+  rmSync(join(root, 'dist', 'bundle', 'clawminions.mjs'));
   assert.equal(hit(), false);
 });
 

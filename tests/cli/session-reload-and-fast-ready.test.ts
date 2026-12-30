@@ -7,7 +7,9 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../../src/cli/index.js';
-import type { ResourceStatusSummary } from '../../src/host/index.js';
+import type {
+  ResourceStatusSummary,
+} from '../../src/backend/contracts.js';
 
 function startMockLlmServer() {
   const requests: Array<{ messages: Array<{ role: string; content: unknown }> }> = [];

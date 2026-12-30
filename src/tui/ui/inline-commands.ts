@@ -1,5 +1,7 @@
 import { DEFAULT_RUNTIME_LIMITS, type AttachmentRef } from '../../core/types/index.js';
-import type { RecentRunSummary } from '../../config/index.js';
+import type {
+  RecentRunSummary,
+} from '../../runs/index.js';
 import type { Store } from '../../shared/view/index.js';
 import type { RunSource } from '../source/types.js';
 import type { UiSkin } from '../skin/types.js';

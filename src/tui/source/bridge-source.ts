@@ -1,16 +1,23 @@
 import type { AttachmentRef } from '../../core/types/index.js';
-import type { ClawLimitsConfig, RecentRunSummary } from '../../config/index.js';
+import type {
+  ClawLimitsConfig,
+} from '../../config/index.js';
+import type {
+  RecentRunSummary,
+} from '../../runs/index.js';
 import type {
   CliRuntimeBridge,
+  ModelProfileInfo,
+  ResourceStatusSummary,
+  ShellCommandResult,
+} from '../../backend/contracts.js';
+import type {
   CreatePluginScaffoldOptions,
   CreatePluginScaffoldResult,
-  ModelProfileInfo,
   PluginConfigPayload,
   PluginScope,
   PluginSlashCommand,
-  ResourceStatusSummary,
-  ShellCommandResult,
-} from '../../host/index.js';
+} from '../../plugins/index.js';
 import type { UpdateCheckResult } from '../../shared/update.js';
 import type { Prices, RawEvent } from '../../shared/view/index.js';
 import type { RunSource } from './types.js';

@@ -12,7 +12,7 @@ import {
   createSkillCapability, discoverSkills, formatSkillUserPrompt, isModelSkill,
 } from '../../src/capabilities/skills/index.js';
 import type { CapabilityContext } from '../../src/core/types/index.js';
-import { createPluginScaffold } from '../../src/host/index.js';
+import { createPluginScaffold } from '../../src/plugins/index.js';
 
 async function tempDir(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'claw-ext-'));

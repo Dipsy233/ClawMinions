@@ -1,6 +1,8 @@
 import { PromptDraft } from './prompt-draft.js';
-import type { RecentRunSummary } from '../../config/index.js';
-import type { PluginSlashCommand } from '../../host/index.js';
+import type {
+  RecentRunSummary,
+} from '../../runs/index.js';
+import type { PluginSlashCommand } from '../../plugins/index.js';
 import { rootId, type RunView, type Store } from '../../shared/view/index.js';
 import type { RunSource } from '../source/types.js';
 import type { UiSkin } from '../skin/types.js';

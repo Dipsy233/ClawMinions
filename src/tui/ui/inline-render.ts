@@ -1,6 +1,6 @@
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { PluginSlashCommand } from '../../host/index.js';
+import type { PluginSlashCommand } from '../../plugins/index.js';
 import type { RunSource } from '../source/types.js';
 import { getTeamThroughput, rootId, type ConvItem, type RunView } from '../../shared/view/index.js';
 import type { UiSkin } from '../skin/types.js';

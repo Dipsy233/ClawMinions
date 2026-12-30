@@ -14,6 +14,7 @@ import { createDiscoveryCapability, createOrgCapabilities } from '../../src/capa
 import { createWorkspaceCapabilities, WorkspaceTracker } from '../../src/capabilities/workspace/index.js';
 import { loadConfig } from '../../src/config/schema.js';
 import { analyzeRun, buildModelHints, DEFAULT_PRIME_PROMPT, renderTraceHtml, renderTraceText } from '../../src/backend/index.js';
+import { loadPrimeInstructions } from '../../src/backend/orchestrator-instructions.js';
 import { Runtime } from '../../src/core/runtime/index.js';
 import { fixtureRunner } from './fixture-runner.js';
 import { LlmRunner as ProductionRunner } from '../../src/runners/llm-loop/index.js';
@@ -1046,11 +1047,15 @@ test('hire supports stepBack:true and gate for zero-overhead single-worker deliv
   assert.ok(yields.some(y => y.reason === 'stepped_back'));
 });
 
-test('DEFAULT_PRIME_PROMPT stays byte-identical to src/prompts/prime.txt, trace renders avgTtftMs, and MCP servers connect concurrently', async t => {
-  // 1. Guard against prompt drift between src/prompts/prime.txt and CLI embedded fallback
-  const primeFile = await readFile(join(process.cwd(), 'src', 'prompts', 'prime.txt'), 'utf8');
-  assert.equal(DEFAULT_PRIME_PROMPT, primeFile);
-  assert.equal(DEFAULT_PRIME_PROMPT.trim(), "You are the orchestrator. Form a team to achieve the user's goal.");
+test('default orchestrator instructions are embedded, trace renders avgTtftMs, and MCP servers connect concurrently', async t => {
+  // 1. Default instructions work without an external asset; explicit prompt files still override them.
+  assert.equal(DEFAULT_PRIME_PROMPT, "You are the orchestrator. Form a team to achieve the user's goal.\n");
+  assert.equal(await loadPrimeInstructions(), DEFAULT_PRIME_PROMPT);
+  const promptDir = await mkdtemp(join(tmpdir(), 'claw-prime-'));
+  t.after(() => rm(promptDir, { recursive: true, force: true }));
+  const promptFile = join(promptDir, 'custom.txt');
+  await writeFile(promptFile, 'Custom orchestrator instructions.\n');
+  assert.equal(await loadPrimeInstructions(promptFile), 'Custom orchestrator instructions.\n');
 
   // 2. Verify trace analyzer aggregates avgTtftMs and bottleneck ttftMs
   const traceDir = await mkdtemp(join(tmpdir(), 'claw-trace-ttft-'));

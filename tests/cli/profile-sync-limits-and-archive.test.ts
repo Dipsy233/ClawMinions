@@ -4,14 +4,19 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { ModelAdapter, ModelRequest, ModelResponse } from '../../src/core/types/index.js';
-import type { ClawPlugin, CliRuntimeBridge } from '../../src/host/index.js';
+import type {
+  ClawPlugin,
+} from '../../src/plugins/index.js';
+import type {
+  CliRuntimeBridge,
+} from '../../src/backend/contracts.js';
 import { main } from '../../src/cli/index.js';
 import {
   exportRunArchive,
   importRunArchive,
   listRecentRuns,
   type ClawRunArchiveV1,
-} from '../../src/config/index.js';
+} from '../../src/runs/index.js';
 
 function createTempEnv(t: test.TestContext): Promise<{ root: string; workspace: string; globalDir: string }> {
   return mkdtemp(join(tmpdir(), 'claw-batch-a-')).then(async root => {

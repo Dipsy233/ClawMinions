@@ -1,9 +1,14 @@
 import { open, readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { loadClawEnvironment, parseJsonc } from '../../config/index.js';
-import { resolveLatestRunDir } from '../../shared/run-locator.js';
-import { legacyWorkspaceStateDir, workspaceStateDir } from '../../shared/workspace-paths.js';
+import {
+  loadClawEnvironment,
+} from '../../backend/index.js';
+import {
+  parseJsonc,
+} from '../../config/index.js';
+import { resolveLatestRunDir } from '../../runs/index.js';
+import { legacyWorkspaceStateDir, workspaceStateDir } from '../../workspace/index.js';
 import type { Prices, RawEvent } from '../../shared/view/index.js';
 import type { RunSource } from './types.js';
 

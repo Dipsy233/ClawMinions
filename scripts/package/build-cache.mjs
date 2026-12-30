@@ -86,7 +86,7 @@ export function isCacheHit(stampPath, key, requiredOutputs = []) {
 export function cliBuildCache(rootDir) {
   const cliStamp = join(rootDir, '.clawminions-cache', 'cli.json');
   const cliHash = computeInputsHash(rootDir, ['src', 'package.json', 'package-lock.json', 'tsconfig.json', 'scripts/build']);
-  const cliOutputs = ['index.js', 'index.d.ts', 'prompts/prime.txt', 'bundle/clawminions.mjs']
+  const cliOutputs = ['index.js', 'index.d.ts', 'bundle/clawminions.mjs']
     .map(file => join(rootDir, 'dist', file));
   return { cliStamp, cliHash, cliOutputs };
 }

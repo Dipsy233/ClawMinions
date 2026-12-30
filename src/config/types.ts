@@ -59,21 +59,3 @@ export interface ClawConfig extends ClawLimitsConfig, ModelDefaults {
   /** Optional free-form UI personalization object forwarded to TUI / presentation plugins. */
   ui?: JsonObject;
 }
-
-export interface RecentRunSummary {
-  runId: string;
-  directory: string;
-  status: string;
-  goal: string;
-  createdAt?: string;
-  updatedAt: string;
-  totalTokens: number;
-  minions?: number;
-  lastPreview?: string;
-}
-
-export interface ListRecentRunsOptions {
-  limit?: number;
-  offset?: number;
-  query?: string;
-}

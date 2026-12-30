@@ -8,10 +8,12 @@ import { chatEndpoint, reply, tool } from '../helpers/chat-endpoint.js';
 import { setWorkspaceTrust } from '../../src/config/index.js';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-before(() => {
+before(async () => {
   execFileSync(process.execPath, ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.json'], { cwd: process.cwd() });
-  execFileSync(process.execPath, ['scripts/build/copy-assets.mjs'], { cwd: process.cwd() });
+  const { DEFAULT_PRIME_PROMPT } = await import(pathToFileURL(resolve('dist/backend/index.js')).href);
+  assert.equal(DEFAULT_PRIME_PROMPT, "You are the orchestrator. Form a team to achieve the user's goal.\n");
 });
 
 test('built CLI formats delivery, summary, resume --log and trace reports', { timeout: 30000 }, async t => {

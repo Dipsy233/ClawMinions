@@ -6,8 +6,14 @@ import { basename, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import {
-  discoverMcpServers, discoverPlugins, getWorkspaceTrustDir, readWorkspaceTrust, setWorkspaceTrust,
+  discoverMcpServers,
+  getWorkspaceTrustDir,
+  readWorkspaceTrust,
+  setWorkspaceTrust,
 } from '../../src/config/index.js';
+import {
+  discoverPlugins,
+} from '../../src/plugins/index.js';
 import { loadDotEnvFile, loadTrustedDotEnvFiles } from '../../src/backend/index.js';
 import { runCliTrust } from '../../src/cli/trust.js';
 

@@ -5,20 +5,23 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  buildRunSummaryFromState,
   deleteModelProfileFile,
-  exportRunArchive,
   inspectRunDirectory,
-  listRecentRuns,
   readModelProfileRaw,
+  saveModelProfileFile,
+} from '../../src/config/index.js';
+import {
+  buildRunSummaryFromState,
+  exportRunArchive,
+  listRecentRuns,
   rebuildRunsIndex,
   removeRunIndexEntry,
-  saveModelProfileFile,
   upsertRunIndexEntry,
+} from '../../src/runs/index.js';
+import {
   workspaceRunsIndexFile,
-} from '../../src/config/index.js';
-import { SessionManager } from '../../src/backend/session-manager.js';
-import type { LiveSession } from '../../src/backend/session-types.js';
+} from '../../src/workspace/index.js';
+import { SessionManager, type LiveSession } from '../../src/backend/sessions/index.js';
 import { initialView, reduce } from '../../src/shared/view/index.js';
 
 test('run index and archive preserve cumulative tokens and never reuse an earlier continuation preview', async t => {

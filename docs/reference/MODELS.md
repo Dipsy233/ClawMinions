@@ -43,8 +43,8 @@
 
 - 领队和其他成员都能使用当前授权且已激活的全部工具。[模型工具列表与调用分发](../../src/runners/llm-loop/tool-batch.ts) 使用同一套授权规则，调用时再次检查实时授权并经 `context.invoke` 执行。新运行不再记录 `metadata.toolView`，冷恢复时忽略旧档中的 `coordination` 标记。`configure` 只接受其 Schema 声明的字段。
 - [系统提示](../../src/runners/llm-loop/prompt.ts) 按权限列出可转授的活跃工具、延迟能力包和技能索引。`activate_tools` 可激活已持有的延迟能力。`RunnerContext.delegableBundles` 只列出所有注册工具均可转授的包，成员获授 `bundle:<name>` 后可直接使用。成员自带的 [`sleep` 和 `send`](ORG_CAPABILITIES.md) 从转授清单中省略。
-- 领队及可使用 `hire` 或 `configure` 的成员会看到可用模型别名和[选型信息](../../src/backend/prompt.ts)。`models.<alias>.description` 是用户对该模型特点的说明，供成员自主选择；别名不对应固定岗位，也不触发自动分工。
-- [内置入口](../../src/prompts/prime.txt) 只说明领队身份和组队目标。自定义 `promptFile` 提供自己的入口指令。通用系统提示说明显式投递、私有历史、休眠与共享工作区，按权限补充默认能力、转授限制及 `"user"` 联系信息，不规定团队分工、汇报频率、`stepBack` 或收尾方式。见[交流逻辑](../交流逻辑.md)。
+- 领队及可使用 `hire` 或 `configure` 的成员会看到可用模型别名和[选型信息](../../src/backend/resources/model-hints.ts)。`models.<alias>.description` 是用户对该模型特点的说明，供成员自主选择；别名不对应固定岗位，也不触发自动分工。
+- [内置入口指令](../../src/backend/orchestrator-instructions.ts) 只说明领队身份和组队目标。自定义 `promptFile` 提供自己的入口指令。通用系统提示说明显式投递、私有历史、休眠与共享工作区，按权限补充默认能力、转授限制及 `"user"` 联系信息，不规定团队分工、汇报频率、`stepBack` 或收尾方式。见[交流逻辑](../交流逻辑.md)。
 
 1. **静态前缀 + Append-Only 尾态（KV 缓存保活）**：
    - `buildSystemPrompt` 按当前持有能力生成领域中性 `messages[0]`，**共享内容在前**（协议规则 → 工作区 → 能力/模型提示/技能索引 → `AGENTS.md` → `Team brief`），**个人身份/指令在后**，且不在 `messages[0]` 中写入易变运行时状态；`acceptanceGate` 由 `buildSystemPrompt` 格式化并附加在系统提示末尾（见 `src/runners/llm-loop/prompt.ts`）。

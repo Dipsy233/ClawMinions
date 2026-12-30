@@ -1,7 +1,9 @@
 import { DEFAULT_RUNTIME_LIMITS } from '../../core/types/index.js';
 import { hasSupportedImageExtension } from '../../shared/image-ext.js';
-import type { PluginSlashCommand } from '../../host/index.js';
-import type { RecentRunSummary } from '../../config/index.js';
+import type { PluginSlashCommand } from '../../plugins/index.js';
+import type {
+  RecentRunSummary,
+} from '../../runs/index.js';
 import type { RunSource } from '../source/types.js';
 import type { UiSkin } from '../skin/types.js';
 import { listThemeNames } from '../skin/presets.js';

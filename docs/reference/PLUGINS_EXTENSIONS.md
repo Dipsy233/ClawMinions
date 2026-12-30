@@ -1,6 +1,6 @@
 # 插件、MCP 与 Skill 扩展参考
 
-实现：[`src/host/index.ts`](../../src/host/index.ts)（内聚 `plugin-types.ts`、`plugins.ts`、`plugin-config.ts`、`plugin-scaffold.ts`）、[`src/shared/plugin-entry.ts`](../../src/shared/plugin-entry.ts)、[`src/capabilities/mcp/index.ts`](../../src/capabilities/mcp/index.ts)、[`src/capabilities/skills/index.ts`](../../src/capabilities/skills/index.ts)。端口类型定义见 [`src/core/types/index.ts`](../../src/core/types/index.ts) 与 `src/host/index.ts`，不在此复抄。
+实现：[`src/plugins/index.ts`](../../src/plugins/index.ts)（清单与 Schema、发现、模块加载、注册表、配置与脚手架）、[`src/capabilities/mcp/index.ts`](../../src/capabilities/mcp/index.ts)、[`src/capabilities/skills/index.ts`](../../src/capabilities/skills/index.ts)。插件清单叶入口为 [`src/plugins/manifest.ts`](../../src/plugins/manifest.ts)；后台控制端口独立定义于纯类型入口 [`src/backend/contracts.ts`](../../src/backend/contracts.ts)，核心端口见 [`src/core/types/index.ts`](../../src/core/types/index.ts)，不在此复抄。
 
 ---
 
@@ -62,7 +62,8 @@
 - **`Runner`**：`run(ctx)` 不得原地修改 `ctx.history`；必须保证 `assistant.toolCalls` 与 `tool` 消息配对完整。每次请求前在安全边界调用 `ctx.drainMessages?.()` 纳入新消息；自行返回历史时保留已处理消息的 `source`，供持久化确认。
   - 普通文本只写入成员自身历史。`await ctx.invoke('send', args)` 只投递消息；`wait` 返回 `waiting: true` 后应交还控制权；正常结束本轮须先 `await ctx.invoke('sleep', {})` 再返回。不能用 Runner 返回值代替工具授权和正常结算。
 - **`SnapshotAdapter`**：`capture(label?, signal?)`、`diff(id, signal?)`、`restore(id, signal?, paths?)` 仅操作工作区文件（须跳过 `.git`/`.claw`/`.clawminions`）；历史重置由上层 `Runtime.resetHistory` 负责。
-- **交互命令执行端口**：`CliRuntimeBridge.runCommand` 是可选宿主能力；TUI 仅经此端口执行用户输入的 `!` 命令，不直接依赖工作区执行模块。未提供该端口的自定义 TUI Host 显示“Shell commands are unavailable”。
+- **后台控制端口**：`BackendBridge` 与插件 API 分属独立公开入口；`CliRuntimeBridge` 为保留的兼容类型别名，`CliTuiHost` 仍接收同一精确端口类型。插件与后台契约之间仅允许类型引用，不通过后台组合根加载实现。
+- **交互命令执行端口**：`BackendBridge.runCommand` 是可选宿主能力；TUI 仅经此端口执行用户输入的 `!` 命令，不直接依赖工作区执行模块。未提供该端口的自定义 TUI Host 显示“Shell commands are unavailable”。
 
 ---
 
@@ -101,7 +102,7 @@ export default {
 };
 ```
 
-信任边界回归见 [`tests/config/workspace-trust.test.ts`](../../tests/config/workspace-trust.test.ts) 与 [`tests/cli/workspace-trust.test.ts`](../../tests/cli/workspace-trust.test.ts)（默认拒绝、realpath、项目内存储拒绝、全局同名保留、`.env` 来源批准/宿主主动全局来源/HOME 工作区/软链接去重/未知启动键、CLI 只读与执行/重载阻断）。其余测试参考 [`tests/runtime/mcp-and-skills-fixes.test.ts`](../../tests/runtime/mcp-and-skills-fixes.test.ts)（MCP 传输、手动技能、脚手架与重载关闭互斥）、[`tests/frontend/plugins.test.ts`](../../tests/frontend/plugins.test.ts)（注册事务、配置与脚手架、`setRunner` 显式睡眠与等待、监听器异常隔离、热重载）、[`tests/frontend/model-fetch.test.ts`](../../tests/frontend/model-fetch.test.ts)（传输链、SSE 与 CLI 禁用还原）与 [`desktop/bridge/plugins-bridge.test.mjs`](../../desktop/bridge/plugins-bridge.test.mjs)（扩展中心、LAN 脱敏与权限、桌面桥接与真实 SDK 端到端）。
+信任边界回归见 [`tests/config/workspace-trust.test.ts`](../../tests/config/workspace-trust.test.ts) 与 [`tests/cli/workspace-trust.test.ts`](../../tests/cli/workspace-trust.test.ts)（默认拒绝、realpath、项目内存储拒绝、全局同名保留、`.env` 来源批准/宿主主动全局来源/HOME 工作区/软链接去重/未知启动键、CLI 只读与执行/重载阻断）。其余测试参考 [`tests/integration/mcp-and-skills-fixes.test.ts`](../../tests/integration/mcp-and-skills-fixes.test.ts)（MCP 传输、手动技能、脚手架与重载关闭互斥）、[`tests/plugins/plugins.test.ts`](../../tests/plugins/plugins.test.ts)（注册事务、配置与脚手架、`setRunner` 显式睡眠与等待、监听器异常隔离、热重载）、[`tests/plugins/model-fetch.test.ts`](../../tests/plugins/model-fetch.test.ts)（传输链、SSE 与 CLI 禁用还原）与 [`desktop/bridge/plugins-bridge.test.mjs`](../../desktop/bridge/plugins-bridge.test.mjs)（扩展中心、LAN 脱敏与权限、桌面桥接与真实 SDK 端到端）。
 
 ---
 

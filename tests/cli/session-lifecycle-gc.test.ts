@@ -4,13 +4,15 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { buildRunSummaryFromState, pruneOldRuns, upsertRunIndexEntry } from '../../src/config/index.js';
+import {
+  buildRunSummaryFromState,
+  pruneOldRuns,
+  upsertRunIndexEntry,
+} from '../../src/runs/index.js';
 import { Runtime } from '../../src/core/runtime/index.js';
 import { openBackend } from '../../src/backend/index.js';
-import { RuntimeBridgeController, type RuntimeBridgeControllerOptions } from '../../src/backend/runtime-bridge.js';
-import { createRunSession, type RunSessionInitHost } from '../../src/backend/session-factory.js';
-import { SessionManager } from '../../src/backend/session-manager.js';
-import type { LiveSession } from '../../src/backend/session-types.js';
+import { RuntimeBridgeController, type RuntimeBridgeControllerOptions } from '../../src/backend/bridge/index.js';
+import { createRunSession, SessionManager, type RunSessionInitHost, type LiveSession } from '../../src/backend/sessions/index.js';
 
 function gate() {
   let open!: () => void;

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileTelemetry } from '../../src/adapters/telemetry/index.js';
 import { analyzeRun } from '../../src/backend/index.js';
-import { readEventsFromDisk } from '../../src/backend/runtime-bridge.js';
+import { readEventsFromDisk } from '../../src/backend/sessions/index.js';
 
 async function runDir(t: TestContext) {
   const dir = await files.mkdtemp(join(tmpdir(), 'claw-telemetry-resume-'));

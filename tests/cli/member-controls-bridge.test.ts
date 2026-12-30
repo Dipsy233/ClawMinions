@@ -4,7 +4,12 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../../src/cli/index.js';
-import type { ClawPlugin, CliRuntimeBridge } from '../../src/host/index.js';
+import type {
+  ClawPlugin,
+} from '../../src/plugins/index.js';
+import type {
+  CliRuntimeBridge,
+} from '../../src/backend/contracts.js';
 import type { ModelAdapter, ModelRequest, ModelResponse, RuntimeEvent } from '../../src/core/types/index.js';
 import { initialView, reduce } from '../../src/shared/view/index.js';
 

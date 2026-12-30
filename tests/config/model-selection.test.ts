@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadClawEnvironment } from '../../src/config/index.js';
+import {
+  loadClawEnvironment,
+} from '../../src/backend/index.js';
 import { openBackend } from '../../src/backend/index.js';
 
 async function fixture(t: { after(fn: () => Promise<unknown>): void }) {

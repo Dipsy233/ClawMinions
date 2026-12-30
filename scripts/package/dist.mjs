@@ -113,22 +113,17 @@ if (!skipCheck) {
   process.stdout.write('\n==> [1/5] Typecheck & unit tests (skipped via --skip-check)\n');
 }
 
-// 2. Clean, compile TypeScript, copy assets, build single-file bundle
+// 2. Clean, compile TypeScript, build single-file bundle
 const { cliStamp, cliHash, cliOutputs } = cliBuildCache(rootDir);
 const bundlePath = join(rootDir, 'dist', 'bundle', 'clawminions.mjs');
 
 if (!forceBuild && isCacheHit(cliStamp, cliHash, cliOutputs)) {
-  process.stdout.write('\n==> [2/5] Compile TypeScript, copy prompts & pack single-file bundle (cache hit, skipped)\n');
+  process.stdout.write('\n==> [2/5] Compile TypeScript & pack single-file bundle (cache hit, skipped)\n');
 } else {
   const tBuild = performance.now();
-  process.stdout.write('\n==> [2/5] Compile TypeScript, copy prompts & pack single-file bundle\n');
+  process.stdout.write('\n==> [2/5] Compile TypeScript & pack single-file bundle\n');
   rmSync(join(rootDir, 'dist'), { recursive: true, force: true });
   execFileSync(process.execPath, [tscBin, '-p', 'tsconfig.json'], {
-    cwd: rootDir,
-    stdio: 'inherit',
-    windowsHide: true,
-  });
-  execFileSync(process.execPath, [join(rootDir, 'scripts', 'build', 'copy-assets.mjs')], {
     cwd: rootDir,
     stdio: 'inherit',
     windowsHide: true,

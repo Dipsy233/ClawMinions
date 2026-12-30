@@ -1,4 +1,10 @@
-import type { ClawPlugin, CliRuntimeBridge, CliTuiHost } from '../host/index.js';
+import type {
+  ClawPlugin,
+} from '../plugins/index.js';
+import type {
+  CliRuntimeBridge,
+  CliTuiHost,
+} from '../backend/contracts.js';
 import { Store } from '../shared/view/index.js';
 import { BridgeSource } from './source/bridge-source.js';
 import { loadOptionalPrices, resolveWatchRunDir, TelemetrySource } from './source/telemetry-source.js';

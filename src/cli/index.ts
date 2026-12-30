@@ -5,7 +5,12 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stderr, stdin, stdout } from 'node:process';
 import type { AttachmentRef } from '../core/types/index.js';
-import type { ClawPlugin, CliRuntimeBridge } from '../host/index.js';
+import type {
+  ClawPlugin,
+} from '../plugins/index.js';
+import type {
+  CliRuntimeBridge,
+} from '../backend/contracts.js';
 import { analyzeRun, openBackend, renderTraceHtml, renderTraceText, resolveRunDirectory } from '../backend/index.js';
 import { APP_VERSION } from '../shared/update.js';
 import { launchCliTui, loadCliSkinOverrides, watchRunTui } from '../tui/index.js';

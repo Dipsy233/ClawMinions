@@ -5,7 +5,9 @@ import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadClawEnvironment } from '../../src/config/index.js';
+import {
+  loadClawEnvironment,
+} from '../../src/backend/index.js';
 import { loadConfig, parseCompactConfig } from '../../src/config/schema.js';
 import { Runtime } from '../../src/core/runtime/index.js';
 import { OpenAIAdapter } from '../../src/adapters/llm/index.js';

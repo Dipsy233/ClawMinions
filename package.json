@@ -59,7 +59,7 @@
   ],
   "scripts": {
     "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
-    "build": "npm run clean && tsc -p tsconfig.json && node scripts/build/copy-assets.mjs && node scripts/build/build-bundle.mjs",
+    "build": "npm run clean && tsc -p tsconfig.json && node scripts/build/build-bundle.mjs",
     "build:bundle": "node scripts/build/build-bundle.mjs",
     "build:release": "npm run build && node scripts/package/build-release.mjs",
     "pack": "node scripts/package/pack.mjs",

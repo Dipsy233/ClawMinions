@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { SnapshotAdapter } from '../../core/types/index.js';
 import { HASH_CONCURRENCY, hashFile, idPattern, inspectScope, makeExcludeMatcher, normalizeSegment, runPool, safeRelative, walk } from './files.js';
 import { git, gitBlobHashes, oidPattern, replaceSnapshotFile } from './git.js';
-import { workspaceSnapshotsDir } from '../../shared/workspace-paths.js';
+import { workspaceSnapshotsDir } from '../../workspace/index.js';
 import type { Entry, Manifest, SnapshotAdapterOptions } from './types.js';
 
 const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;

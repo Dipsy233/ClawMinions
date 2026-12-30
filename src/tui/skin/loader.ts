@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { parseJsonc } from '../../shared/jsonc.js';
-import { workspaceUiFile } from '../../shared/workspace-paths.js';
+import { workspaceUiFile } from '../../workspace/index.js';
 import type {
   AvatarProvider, CharsetMode, GlyphSet, ThemePalette, UiLayout, UiSkin, UserSkinConfig,
 } from './types.js';
