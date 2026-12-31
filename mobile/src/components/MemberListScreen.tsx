@@ -114,7 +114,7 @@ export function MemberListScreen({
 
     const draftFor = (room: ChatRoomId) => {
       const draft = drafts[buildMobileDraftKey(view.runId, room, draftScope)];
-      return [draft?.attachments?.length ? `[图片 ×${draft.attachments.length}]` : '', draft?.text || (draft?.replyTo ? `回复 @${draft.replyTo.senderName}` : '')]
+      return [draft?.attachments?.length ? `[附件 ×${draft.attachments.length}]` : '', draft?.text || (draft?.replyTo ? `回复 @${draft.replyTo.senderName}` : '')]
         .filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
     };
 

@@ -295,13 +295,45 @@ test('uploadAttachment sends raw binary with Bearer auth and fetchAttachmentBlob
     assert.equal(seenRequests[0]?.bodyLen, rawImage.length);
     assert.equal(seenRequests[0]?.url.includes('secret-bearer-token'), false);
 
-    const blob = await client.fetchAttachmentBlob(ref.uri, { workspaceKey: 'ws_1' });
+    const blob = await client.fetchAttachmentBlob(ref, { workspaceKey: 'ws_1' });
+    const path = new URL(seenRequests[1]!.url, server.address);
+    assert.equal(path.searchParams.get('workspaceKey'), 'ws_1');
+    assert.equal(path.searchParams.get('sha256'), ref.sha256);
     assert.equal(blob.type, 'image/png');
     assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), rawImage);
     assert.equal(seenRequests[1]?.method, 'GET');
     assert.equal(seenRequests[1]?.auth, 'Bearer secret-bearer-token');
     assert.equal(seenRequests[1]?.url.includes('secret-bearer-token'), false);
+    await assert.rejects(client.uploadAttachment(rawImage, { mime: 'text/plain', name: 'report.txt' }), /仅支持上传/);
+    await assert.rejects(client.fetchAttachmentBlob({ ...ref, kind: 'workspace', sha256: undefined }), /缺少原附件版本/);
+    assert.equal(seenRequests.length, 2);
   } finally {
     await server.close();
   }
+});
+
+test('attachment GET scopes workspace paths and staged text to the selected session and version', async () => {
+  const requests: URL[] = [];
+  const client = new LanTransport({ address: 'http://example.test', token: 'bearer' }, async (input, init) => {
+    const url = new URL(String(input));
+    requests.push(url);
+    assert.equal(init?.cache, 'no-store');
+    return url.pathname.endsWith('.txt')
+      ? new Response('hello', { headers: { 'Content-Type': 'text/plain' } })
+      : new Response('', { status: 404 });
+  });
+  const scope = { workspaceKey: 'ws_1', sessionKey: 'ws_1:run-1' };
+  const sha256 = 'b'.repeat(64);
+  const uri = 'notes/final #1.png';
+  await assert.rejects(client.fetchAttachmentBlob({
+    id: 'png', kind: 'workspace', uri, sha256, mime: 'image/png', bytes: 200,
+  }, scope), /404/);
+  assert.equal(requests[0]?.pathname, `/v1/attachments/${encodeURIComponent(uri)}`);
+  const id = `${sha256}.txt`;
+  const blob = await client.fetchAttachmentBlob({
+    id, kind: 'staged', uri: `attachment://${id}`, mime: 'text/plain', bytes: 5, sha256, name: 'notes.md',
+  }, scope);
+  assert.equal(await blob.text(), 'hello');
+  assert.equal(requests[1]?.pathname, `/v1/attachments/${id}`);
+  for (const req of requests) assert.deepEqual(Object.fromEntries(req.searchParams), { ...scope, sha256 });
 });

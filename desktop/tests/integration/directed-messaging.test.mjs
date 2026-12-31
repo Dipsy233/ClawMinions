@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from '../helpers/bundle.mjs';
+import { stageWorkspaceAttachmentBytes } from '../../bridge/media/attachments.mjs';
 
 const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const scratch = await mkdtemp(join(tmpdir(), 'claw-desktop-routing-'));
@@ -148,11 +149,13 @@ test('NDJSON bridge acknowledges follow-ups before completion, forwards targets,
   const rejected = await waitFor(f => f.id === 'missing');
   assert.equal(rejected.ok, false);
   assert.match(rejected.error, /Unknown member/);
-  const batch = { sessionKey, targetIds: ['alpha', ' beta ', 'alpha'], attachments: [{ uri: 'pic.png' }] };
+  const image = await stageWorkspaceAttachmentBytes(scratch,
+    Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'), { name: 'pic.gif', caption: 'sample' });
+  const batch = { sessionKey, targetIds: ['alpha', ' beta ', 'alpha'], attachments: [image] };
   child.stdin.write(JSON.stringify({ id: 'resume', method: 'continueRun', params: { ...batch, followUp: 'again', onlyTarget: true } }) + '\n');
   const followUp = await waitFor(frame => frame.type === 'captured');
   const { attachments, ...options } = followUp.options;
-  assert.equal(attachments[0].uri, 'pic.png');
+  assert.deepEqual(attachments, [image]);
   assert.deepEqual(options, { targetIds: ['alpha', 'beta'], onlyTarget: true, runId: 'run-a', detached: true });
   assert.equal((await waitFor(frame => frame.id === 'resume')).result.sessionKey, sessionKey);
   child.stdin.write(JSON.stringify({ id: 'inject', method: 'sendFromUser', params: { ...batch, content: 'note' } }) + '\n');

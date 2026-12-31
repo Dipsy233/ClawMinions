@@ -2,7 +2,8 @@
  * LAN security projection, secret redaction, UI state slimming, and per-run artifact registry.
  */
 import { sanitizeSessionSnapshot, validateArtifactPath } from './index.mjs';
-import { parseAttachmentUri } from '../media/attachments.mjs';
+import { LanAttachmentAccess } from './attachment-access.mjs';
+import { parseAttachmentUri, sanitizeAttachmentRefs } from '../media/attachments.mjs';
 
 export function computeEventsLastSeq(events) {
   if (!Array.isArray(events) || events.length === 0) return 0;
@@ -103,6 +104,7 @@ export class ArtifactRegistry {
   constructor() {
     this.allPaths = new Set();
     this.byRun = new Map();
+    this.attachments = new LanAttachmentAccess();
   }
 
   record(runIdKey, rawPath) {
@@ -142,6 +144,7 @@ export class ArtifactRegistry {
   removeRun(runIdKey) {
     if (!runIdKey) return;
     this.byRun.delete(runIdKey);
+    this.attachments.removeRun(runIdKey);
     this.allPaths.clear();
     for (const set of this.byRun.values()) {
       for (const p of set) this.allPaths.add(p);
@@ -168,7 +171,7 @@ export class ArtifactRegistry {
 }
 
 export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
-  const redact = (value) => {
+  const redact = (value, workspaceKey) => {
     if (typeof value === 'string') {
       let text = value
         .replace(/([?&](?:api[_-]?key|key|token|secret|access_token)=)[^&\s]+/gi, '$1[redacted]')
@@ -185,6 +188,10 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
         }
       };
       maskConfiguredSecrets(bridge.models);
+      if (typeof workspaceKey === 'string' && workspaceKey !== bridge.workspaceKey && bridge.resolveEntry) {
+        const target = bridge.resolveEntry({ workspaceKey });
+        maskConfiguredSecrets(target.entry.worker?.ready?.models);
+      }
       return typeof claw.redactSecrets === 'function' ? claw.redactSecrets(text) : text;
     }
     if (Array.isArray(value)) return value.map(redact);
@@ -229,38 +236,19 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
     const copyAttachments = () => {
       if (!Array.isArray(d.attachments) || d.attachments.length === 0) return;
       const safeList = [];
+      const workspaceKey = SESSION_KEY_RE.exec(recordKey)?.[1] ?? bridge.workspaceKey ?? bridge.workspace;
       for (const item of d.attachments.slice(0, 16)) {
-        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-        const rawUri = typeof item.uri === 'string' ? item.uri.trim() : '';
-        const rawId = typeof item.id === 'string' ? item.id.trim() : '';
-        if (!rawUri || /^data:/i.test(rawUri) || /^data:/i.test(rawId)) continue;
-        const parsed = parseAttachmentUri(rawUri, false) || (item.kind === 'staged' ? parseAttachmentUri(rawId, true) : undefined);
-        const isSafeWs = !parsed && isSafeLanWorkspacePath(rawUri);
-        if (!parsed && !isSafeWs) continue;
-        const cleanUri = parsed ? parsed.uri : rawUri.replaceAll('\\', '/');
-        const mime = parsed ? parsed.mime : (typeof item.mime === 'string' && /^image\/(?:png|jpeg|gif|webp)$/i.test(item.mime.trim()) ? item.mime.trim().toLowerCase() : 'image/png');
-        const sha256 = parsed ? parsed.sha256 : (typeof item.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(item.sha256.trim()) ? item.sha256.trim().toLowerCase() : undefined);
-        const bytes = typeof item.bytes === 'number' && Number.isFinite(item.bytes) && item.bytes >= 0 ? Math.floor(item.bytes) : 0;
-        const width = typeof item.width === 'number' && Number.isFinite(item.width) && item.width > 0 ? Math.floor(item.width) : undefined;
-        const height = typeof item.height === 'number' && Number.isFinite(item.height) && item.height > 0 ? Math.floor(item.height) : undefined;
-        const name = typeof item.name === 'string' && item.name.trim() && !/^data:/i.test(item.name.trim())
-          ? redact(item.name.trim()).slice(0, 180)
-          : undefined;
-        const caption = typeof item.caption === 'string' && item.caption.trim() && !/^data:/i.test(item.caption.trim())
-          ? redact(item.caption.trim()).slice(0, 512)
-          : undefined;
-        safeList.push({
-          id: parsed ? parsed.id : (rawId || cleanUri),
-          kind: parsed ? 'staged' : 'workspace',
-          uri: cleanUri,
-          mime,
-          bytes,
-          ...(sha256 ? { sha256 } : {}),
-          ...(width !== undefined ? { width } : {}),
-          ...(height !== undefined ? { height } : {}),
-          ...(name ? { name } : {}),
-          ...(caption ? { caption } : {}),
-        });
+        let ref;
+        try {
+          [ref] = sanitizeAttachmentRefs([item]);
+        } catch {
+          continue; // A malformed legacy ref must not hide the rest of the event.
+        }
+        if (ref.kind === 'workspace' && !isSafeLanWorkspacePath(ref.uri)) continue;
+        if (ref.name) ref.name = redact(ref.name, workspaceKey);
+        if (ref.caption) ref.caption = redact(ref.caption, workspaceKey);
+        if (workspaceKey && recordKey) artifacts?.attachments?.record(workspaceKey, ref, recordKey);
+        safeList.push(ref);
       }
       if (safeList.length > 0) data.attachments = safeList;
     };

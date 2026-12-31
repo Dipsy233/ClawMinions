@@ -13,6 +13,8 @@ import {
   type RunView,
   type TreeNode,
 } from '@claw-view';
+import { attachmentVersion } from '@claw-web/lib/attachments';
+import { quoteExcerpt } from '@claw-web/lib/chatModel';
 import { DesktopAttachmentCards } from '../../ui/AttachmentCards';
 import { Avatar } from '@claw-web/components/Avatar';
 import { Icon, type IconName } from '@claw-web/components/Icons';
@@ -218,7 +220,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
           key: `tr_${item.seq}`,
           actorId: item.from,
           title: '发给你的消息',
-          text: item.text || (item.attachments?.length ? '[图片]' : ''),
+          text: item.text || quoteExcerpt('', item.attachments),
           time,
         });
       }
@@ -348,21 +350,18 @@ export function WorkDrawer(props: WorkDrawerProps) {
       for (const it of view.items) {
         if (!it.attachments) continue;
         for (const att of it.attachments) {
-          if (!seen.has(att.uri)) {
-            seen.add(att.uri);
+          const version = attachmentVersion(att);
+          if (!seen.has(version)) {
+            seen.add(version);
             list.push(att);
           }
         }
       }
       return list;
     })();
-    const attachmentRouting =
-      activeSessionKey || activeWorkspaceKey
-        ? {
-            ...(activeSessionKey ? { sessionKey: activeSessionKey } : {}),
-            ...(activeWorkspaceKey ? { workspaceKey: activeWorkspaceKey } : {}),
-          }
-        : undefined;
+    const attachmentRouting = {
+      workspacePath, workspaceKey: activeWorkspaceKey || undefined, sessionKey: activeSessionKey || undefined,
+    };
 
     const hasBrowser = touchedFiles.length > 0 || runAttachments.length > 0;
     return (
@@ -371,7 +370,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
           <aside className="file-browser" id="file-browser" aria-label="文件与附件" hidden={!!activePath && !filesOpen}>
             {runAttachments.length > 0 && (
               <details className="file-attachments" open={!activePath}>
-                <summary>会话图片附件 ({runAttachments.length})</summary>
+                <summary>会话附件 ({runAttachments.length})</summary>
                 <DesktopAttachmentCards attachments={runAttachments} routing={attachmentRouting} />
               </details>
             )}

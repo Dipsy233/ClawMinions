@@ -1,8 +1,11 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { MAX_ATTACHMENT_IMAGE_BYTES, readWorkspaceAttachmentBytes, stageWorkspaceAttachmentBytes } from './attachments.mjs';
+import {
+  MAX_ATTACHMENT_IMAGE_BYTES, parseAttachmentUri, readWorkspaceAttachmentBytes,
+  sanitizeAttachmentRefs, stageWorkspaceAttachmentBytes,
+} from './attachments.mjs';
 
-/** Local-only binary media plane. NDJSON carries scoped, expiring tickets, never image bytes. */
+/** Local-only binary media plane. NDJSON carries scoped, expiring tickets, never attachment bytes. */
 export function createDesktopMediaServer() {
   const tickets = new Map();
   let origin;
@@ -22,7 +25,13 @@ export function createDesktopMediaServer() {
     try {
       const url = new URL(req.url, origin);
       if (req.method === 'GET' && url.pathname === '/image') {
-        const loaded = await readWorkspaceAttachmentBytes(ticket.workspace, url.searchParams.get('uri') || '');
+        const uri = url.searchParams.get('uri');
+        const [ref] = sanitizeAttachmentRefs([{
+          uri: parseAttachmentUri(uri, true)?.uri ?? uri,
+          sha256: url.searchParams.get('sha256') ?? undefined,
+        }]);
+        const loaded = await readWorkspaceAttachmentBytes(ticket.workspace, ref.uri, { sha256: ref.sha256 });
+        if (!loaded) { res.writeHead(404).end(); return; }
         res.writeHead(200, { 'Content-Type': loaded.mime });
         res.end(loaded.bytes);
       } else if (req.method === 'POST' && url.pathname === '/image') {
@@ -33,7 +42,9 @@ export function createDesktopMediaServer() {
           if (size > MAX_ATTACHMENT_IMAGE_BYTES) throw Object.assign(new Error('Image exceeds 8 MiB'), { status: 413 });
           chunks.push(chunk);
         }
-        const attachment = await stageWorkspaceAttachmentBytes(ticket.workspace, Buffer.concat(chunks), { name: url.searchParams.get('name') || undefined });
+        const attachment = await stageWorkspaceAttachmentBytes(ticket.workspace, Buffer.concat(chunks), {
+          name: url.searchParams.get('name'), caption: url.searchParams.get('caption'),
+        });
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(attachment));
       } else { res.writeHead(404).end(); }

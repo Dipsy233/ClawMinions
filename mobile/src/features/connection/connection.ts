@@ -1,3 +1,5 @@
+import { attachmentOnlyText } from '@claw-web/lib/attachments';
+import { attachmentScope } from '../../lib/attachments';
 import { initialView, syncPricingView, type Prices } from '@claw-view';
 import type {
   AttachmentRef,
@@ -421,12 +423,12 @@ export class LanConnection {
       this.enterStandby(workspaceKey);
       return { ok: true };
     }
-    return this.startGoal(trimmed || '请查看附件图片。', workspaceKey, cleanAttachments);
+    return this.startGoal(trimmed || '', workspaceKey, cleanAttachments);
   };
 
   startGoal = async (goal: string, workspaceKey?: string, attachments?: AttachmentRef[]) => {
     const cleanAttachments = attachments && attachments.length > 0 ? attachments : undefined;
-    const trimmed = goal.trim() || (cleanAttachments ? '请查看附件图片。' : '');
+    const trimmed = goal.trim() || attachmentOnlyText(cleanAttachments);
     if (!trimmed) throw new LanError('任务内容不能为空', 'INPUT');
     const resolvedWsKey = (workspaceKey ?? this.state.activeWorkspaceKey ?? '').trim();
     const res = await this.rpc<{ ok: boolean; runId?: string; sessionKey?: string; workspaceKey?: string; workspaceName?: string }>(
@@ -447,7 +449,7 @@ export class LanConnection {
 
   send = async (content: string, targetId?: string, attachments?: AttachmentRef[]) => {
     const cleanAttachments = attachments && attachments.length > 0 ? attachments : undefined;
-    const trimmed = content.trim() || (cleanAttachments ? '请查看附件图片。' : '');
+    const trimmed = content.trim() || attachmentOnlyText(cleanAttachments);
     if (!trimmed) throw new LanError('消息不能为空', 'INPUT');
     const runId = this.activeRunId();
     if (!runId || this.state.view.status === 'idle') {
@@ -483,11 +485,12 @@ export class LanConnection {
     });
   };
 
-  fetchAttachmentBlob = async (idOrUri: string, signal?: AbortSignal): Promise<Blob> => {
+  fetchAttachmentBlob = async (ref: AttachmentRef, scope: string, signal?: AbortSignal): Promise<Blob> => {
     if (!this.client || this.state.status !== 'connected') {
-      throw new LanError('当前离线，暂无法加载图片', 'NOT_READY');
+      throw new LanError('当前离线，暂无法加载附件', 'NOT_READY');
     }
-    return this.client.fetchAttachmentBlob(idOrUri, {
+    if (scope !== attachmentScope(this.state)) throw new LanError('工作区或会话已变更', 'NOT_READY');
+    return this.client.fetchAttachmentBlob(ref, {
       workspaceKey: this.state.activeWorkspaceKey || undefined,
       sessionKey: this.state.activeSessionKey || undefined,
       signal,
@@ -528,7 +531,7 @@ export class LanConnection {
     void this.refreshSessions().catch(() => {});
     return res;
   };
-  reply = (answer: string, attachments?: AttachmentRef[]) => this.runActions.reply(answer, attachments);
+  reply = (answer: string, attachments?: AttachmentRef[]) => this.runActions.reply(answer || attachmentOnlyText(attachments), attachments);
   stop = () => this.runActions.stop();
   stopMinion = (targetId: string, reason?: string) => this.runActions.stopMinion(targetId, reason);
   retryMinion = (targetId: string) => this.runActions.retryMinion(targetId);

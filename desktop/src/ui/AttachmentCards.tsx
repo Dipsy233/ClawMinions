@@ -2,55 +2,55 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { AttachmentView } from '@claw-view';
 import { formatAttachmentBytes } from '@claw-web/lib/imageResize';
-import { isTauriRuntime, transport, type SessionRoutingOptions } from '../bridge/transport';
+import { isSupportedAttachment, previewAttachmentText } from '@claw-web/lib/attachments';
+import { previewKey, readPreview, type AttachmentRouting } from './attachmentPreview';
 import { Icon } from '@claw-web/components/Icons';
 
-const previewCache = new Map<string, Blob>();
-const MAX_PREVIEW_CACHE = 48;
-
-function cachePreview(key: string, blob: Blob) {
-  if (previewCache.has(key)) previewCache.delete(key);
-  previewCache.set(key, blob);
-  while (previewCache.size > MAX_PREVIEW_CACHE) {
-    const first = previewCache.keys().next().value;
-    if (first === undefined) break;
-    previewCache.delete(first);
-  }
+interface Preview {
+  key: string;
+  url?: string;
+  text?: string;
+  truncated?: boolean;
+  failed?: boolean;
 }
 
-export function rememberDesktopAttachmentPreview(uriOrId: string, blob: Blob, workspaceKey?: string | null) {
-  if (!uriOrId) return;
-  cachePreview(`${workspaceKey || 'default'}:${uriOrId}`, blob);
-}
-
-function useDesktopAttachmentUrl(att: AttachmentView, routing?: SessionRoutingOptions) {
-  const cacheKey = `${routing?.workspaceKey || routing?.sessionKey || 'default'}:${att.uri}`;
-  const [url, setUrl] = useState('');
-  const [failed, setFailed] = useState(false);
+/** Keep object URLs local to the mounted preview, not in the shared cache. */
+function useAttachmentPreview(att: AttachmentView, routing?: AttachmentRouting, enabled = true) {
+  const key = previewKey(att, routing);
+  const [preview, setPreview] = useState<Preview>();
+  const [attempt, setAttempt] = useState(0);
+  const fail = () => setPreview({ key, failed: true });
+  const retry = () => {
+    setPreview(undefined);
+    setAttempt(n => n + 1);
+  };
 
   useEffect(() => {
+    if (!enabled) return;
     let cancelled = false;
-    let ownedUrl = '';
-    setUrl('');
-    setFailed(false);
+    let ownedUrl: string | undefined;
     void (async () => {
       try {
-        const blob = previewCache.get(cacheKey) ?? (isTauriRuntime() ? await transport.readAttachmentBlob(att.uri, routing) : undefined);
-        if (cancelled || !blob) return;
-        cachePreview(cacheKey, blob);
-        ownedUrl = URL.createObjectURL(blob);
-        setUrl(ownedUrl);
+        const blob = await readPreview(att, routing, attempt > 0);
+        if (cancelled) return;
+        if (att.mime === 'text/plain') {
+          const { text, truncated } = await previewAttachmentText(blob);
+          if (!cancelled) setPreview({ key, text, truncated });
+        } else {
+          ownedUrl = URL.createObjectURL(blob);
+          setPreview({ key, url: ownedUrl });
+        }
       } catch {
-        if (!cancelled) setFailed(true);
+        if (!cancelled) fail();
       }
     })();
     return () => {
       cancelled = true;
       if (ownedUrl) URL.revokeObjectURL(ownedUrl);
     };
-  }, [att.id, att.uri, cacheKey, routing?.sessionKey, routing?.workspaceKey]);
+  }, [key, att.mime, routing?.sessionKey, enabled, attempt]);
 
-  return { url, failed };
+  return { ...(preview?.key === key ? preview : {}), fail, retry };
 }
 
 const MIN_ZOOM = 0.25;
@@ -58,7 +58,6 @@ const MAX_ZOOM = 4;
 
 export function AttachmentLightbox({
   attachment,
-  src,
   attachments,
   activeIndex = 0,
   routing,
@@ -66,18 +65,17 @@ export function AttachmentLightbox({
   onClose,
 }: {
   attachment: AttachmentView;
-  src?: string;
   attachments?: AttachmentView[];
   activeIndex?: number;
-  routing?: SessionRoutingOptions;
+  routing?: AttachmentRouting;
   onSelectIndex?: (index: number) => void;
   onClose: () => void;
 }) {
   const list = attachments && attachments.length > 0 ? attachments : [attachment];
   const safeIndex = Math.max(0, Math.min(list.length - 1, activeIndex));
   const current = list[safeIndex] ?? attachment;
-  const { url: resolvedUrl, failed } = useDesktopAttachmentUrl(current, routing);
-  const displaySrc = (current === attachment && src) ? src : (resolvedUrl || src || '');
+  const isText = current.mime === 'text/plain';
+  const preview = useAttachmentPreview(current, routing);
 
   const [scale, setScale] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -136,6 +134,8 @@ export function AttachmentLightbox({
       } else if (ev.key === 'ArrowRight' && canNavigate) {
         ev.preventDefault();
         onSelectIndex?.((safeIndex + 1) % list.length);
+      } else if (isText) {
+        return;
       } else if (ev.key === '+' || ev.key === '=') {
         ev.preventDefault();
         adjustZoom(0.25);
@@ -149,7 +149,7 @@ export function AttachmentLightbox({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [canNavigate, list.length, onClose, onSelectIndex, safeIndex]);
+  }, [canNavigate, list.length, onClose, onSelectIndex, safeIndex, isText]);
 
   const label = current.name || current.uri.replace(/^attachment:\/\//, '');
   const dims = current.width && current.height ? `${current.width}×${current.height}` : '';
@@ -199,7 +199,7 @@ export function AttachmentLightbox({
       className="att-lightbox-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={`预览图片 ${label}`}
+      aria-label={`预览${isText ? '文本文件' : '图片'} ${label}`}
       onClick={(event) => { event.stopPropagation(); onClose(); }}
     >
       <div className="att-lightbox-panel" onClick={(e) => e.stopPropagation()}>
@@ -217,8 +217,8 @@ export function AttachmentLightbox({
                   type="button"
                   className="att-lightbox-btn att-lightbox-close"
                   onClick={goPrev}
-                  title="上一张 (←)"
-                  aria-label="上一张图片"
+                  title="上一个附件 (←)"
+                  aria-label="上一个附件"
                 >
                   ←
                 </button>
@@ -226,78 +226,96 @@ export function AttachmentLightbox({
                   type="button"
                   className="att-lightbox-btn att-lightbox-close"
                   onClick={goNext}
-                  title="下一张 (→)"
-                  aria-label="下一张图片"
+                  title="下一个附件 (→)"
+                  aria-label="下一个附件"
                 >
                   →
                 </button>
               </>
             )}
-            <button
-              type="button"
-              className="att-lightbox-btn att-lightbox-close"
-              onClick={() => adjustZoom(-0.25)}
-              disabled={scale <= MIN_ZOOM}
-              title="缩小 (-)"
-              aria-label="缩小图片"
-            >
-              −
-            </button>
-            <button
-              type="button"
-              className="att-lightbox-btn att-lightbox-zoom-reset"
-              onClick={resetZoom}
-              title="适应窗口 (0)"
-              aria-label="适应窗口"
-              style={{ padding: '0 7px', height: 28, borderRadius: 'var(--r-m)', fontSize: 'var(--text-xs)', fontFamily: 'var(--mono)', color: 'var(--mute)' }}
-            >
-              {scale === 1 ? '适应' : `${Math.round(scale * 100)}%`}
-            </button>
-            <button
-              type="button"
-              className="att-lightbox-btn att-lightbox-close"
-              onClick={() => adjustZoom(0.25)}
-              disabled={scale >= MAX_ZOOM}
-              title="放大 (+)"
-              aria-label="放大图片"
-            >
-              +
-            </button>
+            {!isText && <>
+              <button
+                type="button"
+                className="att-lightbox-btn att-lightbox-close"
+                onClick={() => adjustZoom(-0.25)}
+                disabled={scale <= MIN_ZOOM}
+                title="缩小 (-)"
+                aria-label="缩小图片"
+              >
+                −
+              </button>
+              <button
+                type="button"
+                className="att-lightbox-btn att-lightbox-zoom-reset"
+                onClick={resetZoom}
+                title="适应窗口 (0)"
+                aria-label="适应窗口"
+                style={{ padding: '0 7px', height: 28, borderRadius: 'var(--r-m)', fontSize: 'var(--text-xs)', fontFamily: 'var(--mono)', color: 'var(--mute)' }}
+              >
+                {scale === 1 ? '适应' : `${Math.round(scale * 100)}%`}
+              </button>
+              <button
+                type="button"
+                className="att-lightbox-btn att-lightbox-close"
+                onClick={() => adjustZoom(0.25)}
+                disabled={scale >= MAX_ZOOM}
+                title="放大 (+)"
+                aria-label="放大图片"
+              >
+                +
+              </button>
+            </>}
             <button ref={closeButtonRef} type="button" className="att-lightbox-close" onClick={onClose} aria-label="关闭预览" title="关闭预览 (Esc)">
               <Icon name="x" />
             </button>
           </div>
         </div>
-        <div
-          className={`att-lightbox-body ${scale > 1 ? 'is-zoomed' : ''} ${dragging ? 'is-dragging' : ''}`}
-          onWheel={handleWheel}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          onDoubleClick={() => (scale > 1 ? resetZoom() : setScale(2))}
-          style={{
-            overflow: 'hidden',
-            position: 'relative',
-            cursor: scale > 1 ? (dragging ? 'grabbing' : 'grab') : 'zoom-in',
-            userSelect: 'none',
-          }}
-        >
-          {displaySrc ? (
-            <img
-              src={displaySrc}
-              alt={label}
-              draggable={false}
-              style={{
-                transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale})`,
-                transformOrigin: 'center center',
-                transition: dragging ? 'none' : 'transform 120ms ease-out',
-              }}
-            />
-          ) : (
-            <div className="d mono">{failed ? '无法加载图片预览' : '正在加载图片…'}</div>
-          )}
-        </div>
+        {preview.failed ? (
+          <div className="att-lightbox-body">
+            <div role="alert">附件不可用或版本已变。 <button type="button" className="att-lightbox-btn" onClick={preview.retry}>重试</button></div>
+          </div>
+        ) : isText ? (
+          <div className="att-text-body">
+            {preview.text === undefined ? <span role="status">正在加载文本…</span> : (
+              <>
+                {preview.truncated && <div role="note">仅预览前 256 KiB</div>}
+                <pre>{preview.text || '（空文件）'}</pre>
+              </>
+            )}
+          </div>
+        ) : (
+          <div
+            className={`att-lightbox-body ${scale > 1 ? 'is-zoomed' : ''} ${dragging ? 'is-dragging' : ''}`}
+            onWheel={handleWheel}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            onDoubleClick={() => (scale > 1 ? resetZoom() : setScale(2))}
+            style={{
+              overflow: 'hidden',
+              position: 'relative',
+              cursor: scale > 1 ? (dragging ? 'grabbing' : 'grab') : 'zoom-in',
+              userSelect: 'none',
+            }}
+          >
+            {preview.url ? (
+              <img
+                src={preview.url}
+                onError={preview.fail}
+                alt={label}
+                draggable={false}
+                style={{
+                  transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale})`,
+                  transformOrigin: 'center center',
+                  transition: dragging ? 'none' : 'transform 120ms ease-out',
+                }}
+              />
+            ) : (
+              <div className="d mono">正在加载图片…</div>
+            )}
+          </div>
+        )}
         {current.caption && <div className="att-lightbox-caption">{current.caption}</div>}
       </div>
     </div>,
@@ -311,14 +329,31 @@ function AttachmentThumbCard({
   onOpen,
 }: {
   attachment: AttachmentView;
-  routing?: SessionRoutingOptions;
-  onOpen: (att: AttachmentView, src: string) => void;
+  routing?: AttachmentRouting;
+  onOpen: () => void;
 }) {
-  const { url, failed } = useDesktopAttachmentUrl(attachment, routing);
+  const supported = isSupportedAttachment(attachment);
+  const isFile = !supported || attachment.mime === 'text/plain';
+  const card = useRef<HTMLButtonElement>(null);
+  const [visible, setVisible] = useState(false);
+  // A drawer may contain the entire history. Do not read those images up front.
+  useEffect(() => {
+    if (isFile || !card.current) return;
+    if (typeof IntersectionObserver === 'undefined') return setVisible(true);
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setVisible(true);
+        observer.disconnect();
+      }
+    });
+    observer.observe(card.current);
+    return () => observer.disconnect();
+  }, [isFile]);
+  const { url, failed, retry, fail } = useAttachmentPreview(attachment, routing, visible && !isFile);
   const label = attachment.name || attachment.uri.replace(/^attachment:\/\//, '').slice(0, 20);
   const dims = attachment.width && attachment.height ? `${attachment.width}×${attachment.height}` : '';
   const size = attachment.bytes > 0 ? formatAttachmentBytes(attachment.bytes) : '';
-  const meta = [dims, size].filter(Boolean).join(' · ');
+  const meta = supported ? [isFile ? '文本文件' : dims, size].filter(Boolean).join(' · ') : '不支持此格式或缺少版本';
   const hasAspect = Boolean(attachment.width && attachment.height && attachment.width > 0 && attachment.height > 0);
   const thumbStyle: React.CSSProperties | undefined = hasAspect
     ? {
@@ -332,29 +367,35 @@ function AttachmentThumbCard({
   return (
     <button
       type="button"
-      className={`msg-att-card ${!url && !failed ? 'is-loading-skeleton' : ''}`}
+      ref={card}
+      disabled={!supported}
+      className={`msg-att-card ${isFile ? 'is-file' : !url && !failed ? 'is-loading-skeleton' : ''}`}
       onClick={(e) => {
         e.stopPropagation();
-        onOpen(attachment, url);
+        if (failed) retry();
+        else onOpen();
       }}
-      title={`${label}${meta ? ` (${meta})` : ''} — 点击查看大图`}
+      title={supported ? `${label}${meta ? ` (${meta})` : ''} — ${failed ? '点击重试' : isFile ? '预览文本' : '点击查看大图'}` : `${label} — ${meta}`}
     >
-      <div className="msg-att-thumb" style={thumbStyle}>
-        {url ? (
-          <img
-            src={url}
-            alt={label}
-            loading="lazy"
-            width={attachment.width}
-            height={attachment.height}
-          />
-        ) : (
-          <div className="msg-att-placeholder">
-            <Icon name="image" />
-            <span>{failed ? '无预览' : '图片'}</span>
-          </div>
-        )}
-      </div>
+      {isFile ? <Icon name="file" /> : (
+        <div className="msg-att-thumb" style={thumbStyle}>
+          {url ? (
+            <img
+              src={url}
+              onError={fail}
+              alt={label}
+              loading="lazy"
+              width={attachment.width}
+              height={attachment.height}
+            />
+          ) : (
+            <div className="msg-att-placeholder">
+              <Icon name="image" />
+              <span>{failed ? '加载失败，点击重试' : '图片'}</span>
+            </div>
+          )}
+        </div>
+      )}
       <div className="msg-att-info">
         <span className="msg-att-name">{label}</span>
         {meta && <span className="msg-att-meta">{meta}</span>}
@@ -368,34 +409,36 @@ export function MessageAttachments({
   routing,
 }: {
   attachments?: AttachmentView[];
-  routing?: SessionRoutingOptions;
+  routing?: AttachmentRouting;
 }) {
-  const [active, setActive] = useState<{ index: number; src: string } | null>(null);
+  const [active, setActive] = useState<string>();
   if (!attachments || attachments.length === 0) return null;
 
-  const activeAtt = active ? attachments[active.index] : undefined;
+  const gallery = active ? attachments.filter(isSupportedAttachment) : [];
+  const activeIndex = gallery.findIndex(att => previewKey(att, routing) === active);
+  const activeAtt = gallery[activeIndex];
 
   return (
     <>
       <div className="msg-att-grid">
         {attachments.map((att, idx) => (
           <AttachmentThumbCard
-            key={`${att.id || att.uri}_${idx}`}
+            key={`${previewKey(att, routing)}_${idx}`}
             attachment={att}
             routing={routing}
-            onOpen={(_target, src) => setActive({ index: idx, src })}
+            onOpen={() => setActive(previewKey(att, routing))}
           />
         ))}
       </div>
       {active && activeAtt && (
         <AttachmentLightbox
           attachment={activeAtt}
-          src={active.src}
-          attachments={attachments}
-          activeIndex={active.index}
+          key={active}
+          attachments={gallery}
+          activeIndex={activeIndex}
           routing={routing}
-          onSelectIndex={(nextIndex) => setActive({ index: nextIndex, src: '' })}
-          onClose={() => setActive(null)}
+          onSelectIndex={(nextIndex) => setActive(previewKey(gallery[nextIndex]!, routing))}
+          onClose={() => setActive(undefined)}
         />
       )}
     </>

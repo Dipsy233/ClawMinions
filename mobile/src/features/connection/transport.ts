@@ -1,3 +1,4 @@
+import { SUPPORTED_IMAGE_MIMES } from '@claw-web/lib/imageResize';
 import type {
   AttachmentRef,
   Credentials,
@@ -138,6 +139,7 @@ export class LanTransport {
     bytes: Uint8Array,
     options: { mime: string; name?: string; workspaceKey?: string; sessionKey?: string; signal?: AbortSignal },
   ): Promise<AttachmentRef> {
+    if (!SUPPORTED_IMAGE_MIMES.has(options.mime)) throw new LanError('仅支持上传 PNG、JPEG、GIF 或 WebP 图片', 'INPUT');
     const controller = new AbortController();
     const abort = () => controller.abort();
     options.signal?.addEventListener('abort', abort, { once: true });
@@ -186,17 +188,19 @@ export class LanTransport {
   }
 
   async fetchAttachmentBlob(
-    idOrUri: string,
+    ref: AttachmentRef,
     options?: { workspaceKey?: string; sessionKey?: string; signal?: AbortSignal },
   ): Promise<Blob> {
+    if (ref.kind === 'workspace' && !ref.sha256) throw new LanError('缺少原附件版本，无法预览', 'INPUT');
     const controller = new AbortController();
     const abort = () => controller.abort();
     options?.signal?.addEventListener('abort', abort, { once: true });
     if (options?.signal?.aborted) controller.abort();
     const timer = setTimeout(abort, Math.max(this.timeoutMs, 30000));
     try {
-      const normalizedId = idOrUri.startsWith('attachment://') ? idOrUri.slice('attachment://'.length) : idOrUri;
+      const normalizedId = ref.kind === 'staged' ? ref.uri.replace(/^attachment:\/\//, '') : ref.uri;
       const qs = new URLSearchParams();
+      if (ref.sha256) qs.set('sha256', ref.sha256);
       if (options?.workspaceKey?.trim()) qs.set('workspaceKey', options.workspaceKey.trim());
       if (options?.sessionKey?.trim()) qs.set('sessionKey', options.sessionKey.trim());
       const query = qs.toString();
@@ -205,6 +209,7 @@ export class LanTransport {
         `${this.credentials.address}/v1/attachments/${encodeURIComponent(normalizedId)}${query ? `?${query}` : ''}`,
         {
           method: 'GET',
+          cache: 'no-store',
           headers: {
             Authorization: `Bearer ${this.credentials.token}`,
           },
@@ -213,7 +218,7 @@ export class LanTransport {
       );
       if (!response.ok) {
         throw new LanError(
-          `加载图片失败 (${response.status})`,
+          `加载附件失败 (${response.status})`,
           response.status === 401 ? 'UNAUTHORIZED' : `HTTP_${response.status}`,
         );
       }
@@ -221,7 +226,7 @@ export class LanTransport {
     } catch (error) {
       if (error instanceof LanError) throw error;
       throw new LanError(
-        controller.signal.aborted ? '图片加载超时或已取消' : '无法加载图片，请检查局域网连接',
+        controller.signal.aborted ? '附件加载超时或已取消' : '无法加载附件，请检查局域网连接',
         'NETWORK',
       );
     } finally {

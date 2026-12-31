@@ -62,8 +62,9 @@ test('desktop renders GFM, quoted replies and dimensioned image previews', async
   await expect(page.getByRole('dialog', { name: /预览图片/ })).toBeVisible();
   await page.screenshot({ path: info.outputPath('desktop-image-preview.png') });
   await page.keyboard.press('Escape');
-  await page.locator('#feed').getByRole('button', { name: /引用回复/ }).click();
-  await expect(page.locator('.composer-reply-bar')).toContainText(/@领队.*Image UI.*Ready/);
+  await page.locator('#feed').getByRole('button', { name: '引用文字', exact: true }).click();
+  await expect(page.locator('.composer-reply-bar')).toContainText(/@领队.*Image UI.*Ready.*integration\.png/);
+  await expect(page.locator('.composer-att-chip')).toHaveCount(0);
   await page.getByRole('textbox', { name: '输入消息', exact: true }).fill('请继续核对');
   await page.screenshot({ path: info.outputPath('desktop-gfm-quote.png') });
   expect(errors).toEqual([]);

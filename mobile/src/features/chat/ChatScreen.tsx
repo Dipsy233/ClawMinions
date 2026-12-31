@@ -11,10 +11,14 @@ import {
   resolveRoomMemberId,
 } from '@claw-web/lib/chatModel';
 import { actorLabel, extractQuestionChoices, memberStatusText, uiTerm } from '@claw-web/lib/format';
-import { prepareImageForUpload } from '@claw-web/lib/imageResize';
+import { inferMimeFromFilename, prepareImageForUpload, SUPPORTED_IMAGE_MIMES } from '@claw-web/lib/imageResize';
 import { ScrollFollowState } from '@claw-web/lib/scrollFollow';
 import { canReadRoom, mobileDelivery, submissionKey } from './chatControls';
-import { answerDraftKey, beginMobileDraftSend, buildMobileDraftKey, releaseMobileAttachment, updateMobileDraft, useMobileDrafts } from './mobileDrafts';
+import {
+  MAX_DRAFT_ATTACHMENTS, answerDraftKey, beginMobileDraftSend, buildMobileDraftKey, collectMobileAttachments,
+  forwardMobileAttachments, releaseMobileAttachment, updateMobileDraft, useMobileDrafts,
+} from './mobileDrafts';
+import type { AttachmentLoader } from '../../lib/attachments';
 import { useMobileSettings } from '../settings/preferences';
 import type { AttachmentRef, ConnectionStatus, MobileDraftAttachment } from '../../types/lan';
 import type { ChatRoomId } from '../../components/MemberListScreen';
@@ -39,7 +43,7 @@ export interface ChatScreenProps {
   onOpenArtifacts?: (filePath?: string) => void;
   onRetryConnect?: () => void;
   onUploadAttachment?: (bytes: Uint8Array, options: { mime: string; name?: string }) => Promise<AttachmentRef>;
-  onFetchAttachmentBlob?: (idOrUri: string, signal?: AbortSignal) => Promise<Blob>;
+  attachmentLoader: AttachmentLoader;
   onSend: (text: string, targetId?: string, attachments?: AttachmentRef[]) => Promise<void>;
   onAnswer: (text: string, attachments?: AttachmentRef[]) => Promise<void>;
   onStop: () => Promise<void>;
@@ -64,7 +68,7 @@ export function ChatScreen({
   onOpenArtifacts,
   onRetryConnect,
   onUploadAttachment,
-  onFetchAttachmentBlob,
+  attachmentLoader,
   onSend,
   onAnswer,
   onStop,
@@ -84,6 +88,8 @@ export function ChatScreen({
   const [showTraces, setShowTraces] = useState(defaultShowTraces);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [onlyAttachments, setOnlyAttachments] = useState(false);
+  const filtered = onlyAttachments || Boolean(query.trim());
   const [limit, setLimit] = useState(120);
   const [stopping, setStopping] = useState(false);
   const [confirmStop, setConfirmStop] = useState<'run' | 'member' | null>(null);
@@ -126,8 +132,8 @@ export function ChatScreen({
   const setDirectedTarget = (targetId: string) => updateMobileDraft(draftKey, { targetId });
 
   const entries = useMemo(
-    () => buildRoomFeed(view, room, { showTraces, searchQuery: query }),
-    [view, view.items, view.items.length, view.seq, rId, room, showTraces, query],
+    () => buildRoomFeed(view, room, { showTraces, searchQuery: query, typeFilter: onlyAttachments ? 'attachment' : '' }),
+    [view, view.items, view.items.length, view.seq, rId, room, showTraces, query, onlyAttachments],
   );
 
   const lastEntry = entries.at(-1);
@@ -137,7 +143,7 @@ export function ChatScreen({
   const latestRoomSeqRef = useRef(latestRoomEntrySeq);
   latestRoomSeqRef.current = latestRoomEntrySeq;
 
-  const unreadBelowCount = atBottom || detachFloorSeq < 0 || query.trim()
+  const unreadBelowCount = atBottom || detachFloorSeq < 0 || filtered
     ? 0 : countRoomUnread(view, room, detachFloorSeq);
 
   useEffect(() => {
@@ -147,6 +153,7 @@ export function ChatScreen({
   useEffect(() => {
     setLimit(120);
     setQuery('');
+    setOnlyAttachments(false);
     setSearchOpen(false);
     setConfirmStop(null);
     setError('');
@@ -164,7 +171,7 @@ export function ChatScreen({
       event.preventDefault();
       event.stopImmediatePropagation();
       if (confirmStop) setConfirmStop(null);
-      else if (searchOpen) { setSearchOpen(false); setQuery(''); }
+      else if (searchOpen) { setSearchOpen(false); setQuery(''); setOnlyAttachments(false); }
     };
     window.addEventListener('android-back', onBackEvent, true);
     return () => window.removeEventListener('android-back', onBackEvent, true);
@@ -196,18 +203,18 @@ export function ChatScreen({
       el.scrollTop = el.scrollHeight;
       requestAnimationFrame(() => scrollFollowRef.current.clearProgrammatic());
     }
-  }, [entries.length, view.seq, room, limit, query]);
+  }, [entries.length, view.seq, room, limit, query, onlyAttachments]);
 
   useEffect(() => {
     const markVisible = () => {
-      if (canReadRoom(canSend, document.visibilityState === 'visible', atBottom && scrollFollowRef.current.pinned, query)) {
+      if (canReadRoom(canSend, document.visibilityState === 'visible', atBottom && scrollFollowRef.current.pinned, query, onlyAttachments)) {
         onRead(latestRoomEntrySeq);
       }
     };
     markVisible();
     document.addEventListener('visibilitychange', markVisible);
     return () => document.removeEventListener('visibilitychange', markVisible);
-  }, [canSend, atBottom, query, latestRoomEntrySeq, onRead]);
+  }, [canSend, atBottom, query, onlyAttachments, latestRoomEntrySeq, onRead]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -236,8 +243,15 @@ export function ChatScreen({
 
   async function handlePickImages(files: FileList) {
     if (!onUploadAttachment || preparingImages || sending) return;
-    const picked = Array.from(files).filter(f => f.type.startsWith('image/') || /\.(?:png|jpe?g|gif|webp)$/i.test(f.name));
-    if (!picked.length) return;
+    const picked = Array.from(files);
+    if (picked.length + currentAttachments.length > MAX_DRAFT_ATTACHMENTS) {
+      setError(`每条消息最多可添加 ${MAX_DRAFT_ATTACHMENTS} 个附件`);
+      return;
+    }
+    if (picked.some(file => !SUPPORTED_IMAGE_MIMES.has(file.type.toLowerCase() || inferMimeFromFilename(file.name) || ''))) {
+      setError('仅支持上传 PNG、JPEG、GIF 或 WebP 图片');
+      return;
+    }
     updateMobileDraft(draftKey, { preparing: true });
     setError('');
     const preparedItems: MobileDraftAttachment[] = [];
@@ -256,9 +270,9 @@ export function ChatScreen({
         });
       }
       updateMobileDraft(draftKey, previous => {
-        const available = Math.max(0, 12 - (previous.attachments?.length ?? 0));
-        preparedItems.slice(available).forEach(releaseMobileAttachment);
-        return { ...previous, attachments: [...(previous.attachments ?? []), ...preparedItems.slice(0, available)] };
+        const attachments = [...(previous.attachments ?? []), ...preparedItems];
+        if (attachments.length > MAX_DRAFT_ATTACHMENTS) throw new Error(`每条消息最多可添加 ${MAX_DRAFT_ATTACHMENTS} 个附件`);
+        return { ...previous, attachments };
       });
     } catch (reason) {
       preparedItems.forEach(releaseMobileAttachment);
@@ -293,22 +307,10 @@ export function ChatScreen({
       const verify = () => {
         if (!isCurrentSubmission(sendKey)) throw new Error('会话、连接、领队或问题已变更，未发送。请核对后重试。');
       };
-      let uploadedRefs: AttachmentRef[] | undefined;
-      if (currentAttachments.length > 0 && onUploadAttachment) {
-        uploadedRefs = [];
-        for (const item of currentAttachments) {
-          verify();
-          const ref = await onUploadAttachment(item.bytes, {
-            mime: item.mime,
-            name: item.name,
-          });
-          uploadedRefs.push(ref);
-        }
-      }
-      const effectiveText = composed || (uploadedRefs?.length ? '请查看附件图片。' : '');
+      const refs = await collectMobileAttachments(currentAttachments, attachmentLoader.scope, verify, onUploadAttachment);
       verify();
-      if (answering) await onAnswer(effectiveText, uploadedRefs);
-      else await onSend(effectiveText, delivery.targetId, uploadedRefs);
+      if (answering) await onAnswer(composed, refs);
+      else await onSend(composed, delivery.targetId, refs);
     } catch (reason) {
       finish(false);
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -415,8 +417,13 @@ export function ChatScreen({
         onSwitchRoom={onSwitchRoom}
         onOpenArtifacts={onOpenArtifacts ? () => onOpenArtifacts() : undefined}
         onToggleTraces={() => setShowTraces(v => !v)}
-        onToggleSearch={() => { if (searchOpen) setQuery(''); setSearchOpen(v => !v); }}
+        onToggleSearch={() => {
+          if (searchOpen) { setQuery(''); setOnlyAttachments(false); }
+          setSearchOpen(v => !v);
+        }}
         onChangeQuery={setQuery}
+        onlyAttachments={onlyAttachments}
+        onToggleAttachmentFilter={() => setOnlyAttachments(v => !v)}
         onRetryMinion={
           memberId && onRetryMinion
             ? () => {
@@ -435,13 +442,21 @@ export function ChatScreen({
         view={view}
         entries={entries}
         limit={limit}
-        query={query}
+        filtered={filtered}
         draftKey={ordinaryKey}
         expandedGroups={expandedGroups}
         atBottom={atBottom}
         unreadBelowCount={unreadBelowCount}
         feedRef={feedRef}
-        fetchAttachmentBlob={onFetchAttachmentBlob}
+        attachmentLoader={attachmentLoader}
+        onForwardAttachments={sending || preparingImages ? undefined : refs => {
+          try {
+            forwardMobileAttachments(draftKey, attachmentLoader.scope, refs);
+            setError('');
+          } catch (reason) {
+            setError(reason instanceof Error ? reason.message : String(reason));
+          }
+        }}
         onUserDetach={handleUserDetach}
         onScroll={() => {
           const el = feedRef.current;

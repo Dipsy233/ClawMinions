@@ -51,6 +51,7 @@ export function createDraftSessions() {
 export function formatDraftPreview(draft: Draft | undefined, english: boolean): string {
   if (!draft) return '';
   const text = draft.text.replace(/\s+/g, ' ').trim();
-  const image = draft.attachments?.length ? (english ? '[Image]' : '[图片]') : '';
-  return [image, text].filter(Boolean).join(' ').slice(0, 140);
+  const hasFiles = draft.attachments?.some(att => att.mime === 'text/plain');
+  const label = hasFiles ? (english ? '[Attachment]' : '[附件]') : (english ? '[Image]' : '[图片]');
+  return [draft.attachments?.length ? label : '', text].filter(Boolean).join(' ').slice(0, 140);
 }

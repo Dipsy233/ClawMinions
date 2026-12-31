@@ -227,8 +227,9 @@ function ChatRoom(
   const frozenStamp = frozenLast?.kind === 'item'
     ? `${frozenLast.item.seq}:${frozenLast.mergedTo?.join(',') ?? ''}`
     : frozenLast?.key;
-  const decoration = JSON.stringify([expandedTraces, getActiveWordConfig(), allMentionOptions.map(member => [member.id, member.label, member.canDirectReply]), pairFilter, searchQuery, typeFilter, unreadBaseline]);
-  const frozenRevision = useMemo(() => ({}), [frozenEnd, frozenStamp, decoration]);
+  const decoration = JSON.stringify([activeWorkspaceKey, activeSessionKey, view.status === 'waiting', expandedTraces, getActiveWordConfig(), allMentionOptions.map(member => [member.id, member.label, member.canDirectReply]), pairFilter, searchQuery, typeFilter, unreadBaseline]);
+  // Attachment backfills replace view.items without advancing the last sequence.
+  const frozenRevision = useMemo(() => ({}), [view.items, frozenEnd, frozenStamp, decoration]);
   if (historyRender) {
     conversation.renderPage = (start, end) => <>
       <FrozenFeedChunk start={start} end={Math.min(end, frozenEnd)} revision={frozenRevision} decoration={decoration} render={historyRender} />

@@ -1,8 +1,10 @@
 import { useSyncExternalStore } from 'react';
 import type { ReplyQuoteRef } from '@claw-web/lib/chatModel';
-import type { MobileDraftAttachment } from '../../types/lan';
+import { attachmentVersion, isSupportedAttachment } from '@claw-web/lib/attachments';
+import type { AttachmentRef, MobileDraftAttachment } from '../../types/lan';
 
 const DRAFT_STORAGE_KEY = 'clawminions.mobile.drafts.v2';
+export const MAX_DRAFT_ATTACHMENTS = 12;
 
 export interface MobileRoomDraft {
   text: string;
@@ -55,9 +57,9 @@ export function updateMobileDraft(
 ): void {
   const previous = currentDrafts[key] ?? { text: '' };
   const next = typeof update === 'function' ? update(previous) : { ...previous, ...update };
-  const retained = new Set(next.attachments?.map(item => item.previewUrl));
+  const retained = new Set(next.attachments?.map(item => item.localId));
   for (const item of previous.attachments ?? []) {
-    if (!retained.has(item.previewUrl)) releaseMobileAttachment(item);
+    if (!retained.has(item.localId)) releaseMobileAttachment(item);
   }
   currentDrafts = { ...currentDrafts, [key]: next };
   if (!next.text && !next.attachments?.length && !next.replyTo && !next.targetId && !next.choice && !next.preparing && !next.sending) {
@@ -94,7 +96,42 @@ export function beginMobileDraftSend(key: string, resetTarget: boolean) {
 }
 
 export function releaseMobileAttachment(item: MobileDraftAttachment): void {
-  if (item.previewUrl.startsWith('blob:')) URL.revokeObjectURL(item.previewUrl);
+  if ('previewUrl' in item && item.previewUrl.startsWith('blob:')) URL.revokeObjectURL(item.previewUrl);
+}
+
+/** Forwarding appends only references. It does not quote, retarget or submit the draft. */
+export function forwardMobileAttachments(key: string, scope: string, refs: AttachmentRef[]): void {
+  updateMobileDraft(key, previous => {
+    const attachments = [...(previous.attachments ?? [])];
+    for (const ref of refs) {
+      if (!isSupportedAttachment(ref)) throw new Error('附件类型不支持或缺少版本信息，无法转发');
+      const localId = `forward:${attachmentVersion(ref)}`;
+      if (attachments.some(item => item.localId === localId)) continue;
+      attachments.push({ localId, ref, scope });
+    }
+    if (attachments.length > MAX_DRAFT_ATTACHMENTS) throw new Error(`每条消息最多可添加 ${MAX_DRAFT_ATTACHMENTS} 个附件`);
+    return { ...previous, attachments };
+  });
+}
+
+export async function collectMobileAttachments(
+  items: MobileDraftAttachment[],
+  scope: string,
+  verify: () => void,
+  upload?: (bytes: Uint8Array, options: { mime: string; name?: string }) => Promise<AttachmentRef>,
+): Promise<AttachmentRef[] | undefined> {
+  if (!items.length) return;
+  if (items.some(item => 'ref' in item && item.scope !== scope)) throw new Error('不能跨工作区或会话转发附件，请移除后重试');
+  const refs: AttachmentRef[] = [];
+  for (const item of items) {
+    verify();
+    if ('ref' in item) refs.push(item.ref);
+    else {
+      if (!upload) throw new Error('当前连接不支持上传图片');
+      refs.push(await upload(item.bytes, { mime: item.mime, name: item.name }));
+    }
+  }
+  return refs;
 }
 
 export function setMobileRoomDraft(runId: string | undefined, room: string, value: string, scope = ''): void {

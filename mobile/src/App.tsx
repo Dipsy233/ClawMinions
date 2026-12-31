@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { attachmentScope, createAttachmentLoader } from './lib/attachments';
 import { questionKey } from '@claw-web/lib/chatModel';
 import { submissionKey } from './features/chat/chatControls';
 import { useLanConnection } from './features/connection/useLanConnection';
@@ -152,7 +153,9 @@ export default function App() {
   }
 
   const draftScope = JSON.stringify([conn.address, conn.activeSessionKey || conn.activeWorkspaceKey]);
-  const stageKey = screen === 'chat' ? `chat:${draftScope}:${conn.view.runId}:${room}` : screen;
+  const scope = attachmentScope(conn);
+  const attachmentLoader = useMemo(() => createAttachmentLoader(scope, conn.fetchAttachmentBlob), [scope, conn.fetchAttachmentBlob]);
+  const stageKey = screen === 'chat' ? `chat:${scope}:${conn.view.runId}:${room}` : screen;
 
   return (
     <div className="mobile-root">
@@ -225,8 +228,8 @@ export default function App() {
             onRead={markRead}
             isCurrentSubmission={key => {
               const state = conn.getSnapshot();
-              const scope = JSON.stringify([state.address, state.activeSessionKey || state.activeWorkspaceKey]);
-              return state.canSend && key === submissionKey(state.view, scope);
+              const liveDraftScope = JSON.stringify([state.address, state.activeSessionKey || state.activeWorkspaceKey]);
+              return state.canSend && scope === attachmentScope(state) && key === submissionKey(state.view, liveDraftScope);
             }}
             canSend={conn.canSend}
             connectionStatus={conn.status}
@@ -239,7 +242,7 @@ export default function App() {
             onOpenArtifacts={filePath => handleOpenArtifacts('chat', filePath)}
             onRetryConnect={() => { void conn.connect(); }}
             onUploadAttachment={conn.uploadAttachment}
-            onFetchAttachmentBlob={conn.fetchAttachmentBlob}
+            attachmentLoader={attachmentLoader}
             onSend={async (text, targetId, attachments) => { await conn.send(text, targetId, attachments); }}
             onAnswer={async (text, attachments) => { await conn.reply(text, attachments); }}
             onStop={async () => { await conn.stop(); }}

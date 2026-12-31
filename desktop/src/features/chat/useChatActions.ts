@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { type RunView, rootId } from '@claw-view';
+import { attachmentOnlyText } from '@claw-web/lib/attachments';
 import { transport } from '../../bridge/transport';
 import type { BridgeSession } from '../../bridge/bridgeSession';
 import { questionKey, resolveDefaultDmTarget, resolveRoomMemberId } from '@claw-web/lib/chatModel';
@@ -164,7 +165,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
         const targetSessionKey = activeSessionKeyRef.current || undefined;
         const targetWorkspaceKey = activeWorkspaceKeyRef.current || undefined;
         const cleanAttachments = attachments && attachments.length > 0 ? attachments : undefined;
-        const effectiveText = text.trim() || (cleanAttachments ? '请查看附件图片。' : '');
+        const effectiveText = text.trim() || attachmentOnlyText(cleanAttachments);
         const target = targetIds && targetIds.length > 1 ? targetIds : targetIds?.[0];
         if (currentView.status === 'idle' || !targetRunId) {
           const loadSeq = ++snapshotLoadSeqRef.current;
@@ -223,7 +224,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
           throw new Error('会话或问题已变更，未发送。请核对后重试。');
         }
         const cleanAttachments = attachments && attachments.length > 0 ? attachments : undefined;
-        const effectiveAnswer = answer.trim() || (cleanAttachments ? '请查看附件图片。' : '');
+        const effectiveAnswer = answer.trim() || attachmentOnlyText(cleanAttachments);
         await transport.replyQuestion(effectiveAnswer, targetRunId, {
           expectedQuestion: { text: current.question.text, at: current.question.at },
           sessionKey: activeSessionKeyRef.current || undefined,

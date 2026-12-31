@@ -119,26 +119,115 @@ async function nativeDrop(shell: Locator, paths: string[], hint: string, outside
 }
 
 // Hold just this file RPC, then let mockBridge deliver its normal response.
-async function pauseFileDrop(shell: Locator) {
-  const page = shell.page();
-  await page.evaluate(() => {
+async function pauseStaging(page: Page, method: string, trigger: () => Promise<void>) {
+  await page.evaluate(method => {
     const { __TAURI_INTERNALS__: bridge, __qa: qa } = window as any;
     const invoke = bridge.invoke;
     bridge.invoke = async (cmd: string, args: any) => {
-      if (cmd === 'bridge_send' && args.message.method === 'attachment.stageFile') {
+      if (cmd === 'bridge_send' && args.message.method === method) {
         bridge.invoke = invoke;
         await new Promise<void>(resume => { qa.releaseFile = resume; });
       }
       return invoke(cmd, args);
     };
-  });
-  await nativeDrop(shell, [filePath], '松开发送给 领队');
+  }, method);
+  await trigger();
   await page.waitForFunction(() => Boolean((window as any).__qa.releaseFile));
   return async () => {
     await page.evaluate(() => (window as any).__qa.releaseFile());
-    await expect.poll(async () => (await calls(page)).filter(c => c.method === 'attachment.stageFile')).toHaveLength(1);
+    await expect.poll(async () => (await calls(page)).filter(c => c.method === method)).toHaveLength(1);
   };
 }
+
+function pauseFileDrop(shell: Locator) {
+  return pauseStaging(shell.page(), 'attachment.stageFile', () => nativeDrop(shell, [filePath], '松开发送给 领队'));
+}
+
+test('answer staging preserves edits made while the image is being prepared', async ({ page }) => {
+  await openComposer(page);
+  await page.evaluate(path => { (window as any).__qa.pickedFolder = path; }, imagePath);
+  await emitFrame(page, { type: 'state', state: {
+    runId, rootId: 'root', status: 'waiting', askingActor: 'root', question: '确认图片',
+    minions: [{ id: 'root', name: '验收领队', status: 'waiting', parentId: null }],
+  } });
+  const answer = page.getByRole('textbox', { name: '回复 领队' });
+  await answer.fill('准备中');
+  const release = await pauseStaging(page, 'attachment.stagePath', () => page.getByTitle('添加图片附件（也可粘贴图片）').click());
+  await answer.fill('确认最新版');
+  await expect(page.locator('.answer-send')).toBeDisabled();
+  await release();
+  await expect(page.locator('.composer-att-chip')).toHaveCount(1);
+  await expect(answer).toHaveValue('确认最新版');
+  await answer.press('Enter');
+  await expect(answer).toHaveValue('');
+  expect((await calls(page)).find(c => c.method === 'replyQuestion')?.params).toMatchObject({ answer: '确认最新版', attachments: [image] });
+});
+
+test('text snapshots are searchable, retry on demand and forward once to the chosen recipient', async ({ page }) => {
+  const { shell, input, picker, send } = await openComposer(page);
+  const sha256 = 'c'.repeat(64);
+  const file = { id: `${sha256}.txt`, kind: 'staged', uri: `attachment://${sha256}.txt`, name: 'notes.md', mime: 'text/plain', bytes: 13, sha256 };
+  const requests: URL[] = [];
+  await page.route('**/image?uri=**', async route => {
+    requests.push(new URL(route.request().url()));
+    await route.fulfill({ status: requests.length === 1 ? 404 : 200, contentType: 'text/plain', body: '<b>literal</b>' });
+  });
+  await page.evaluate(file => {
+    (window as any).__qa.rpcResults['attachment.read'] = { ...file, origin: location.origin, token: 'mock-media' };
+  }, file);
+  const message = { to: 'user', messageId: 'reply-file', content: '待核对' };
+  const feed = page.locator('#feed');
+  const card = feed.locator('.msg-att-card');
+  // The earlier message can gain its attachments after a later message froze the feed prefix.
+  for (const data of [message, { to: 'user', content: '无附件对照' }]) {
+    await emitFrame(page, { type: 'event', event: { type: 'mailbox.send', runId, minionId: 'root', data } });
+  }
+  await expect(feed).toContainText('无附件对照');
+  await expect(card).toHaveCount(0);
+  await emitFrame(page, { type: 'event', event: { type: 'user.message', runId, minionId: 'root', data: { ...message, attachments: [file] } } });
+  await expect(card).toContainText(file.name);
+  await expect(feed.getByText('待核对', { exact: true })).toHaveCount(1);
+  await page.keyboard.press('Control+f');
+  await page.getByLabel('按消息类型筛选').selectOption('attachment');
+  await expect(feed).not.toContainText('无附件对照');
+  const search = page.getByRole('searchbox', { name: '搜索聊天记录' });
+  await search.fill(file.name);
+  await expect(card).toContainText(file.name);
+  await search.press('Escape');
+  expect((await calls(page)).filter(c => c.method === 'attachment.read')).toHaveLength(0);
+  await card.click();
+  const preview = page.getByRole('dialog', { name: /预览文本文件/ });
+  await preview.getByRole('button', { name: '重试' }).click();
+  await expect(preview.locator('pre')).toHaveText('<b>literal</b>');
+  expect(requests.map(url => url.searchParams.get('sha256'))).toEqual([sha256, sha256]);
+  expect((await calls(page)).find(c => c.method === 'attachment.read')?.params).toMatchObject({ idOrUri: file.uri, sha256 });
+  await page.keyboard.press('Escape');
+  await input.fill('单独检查');
+  await picker.click();
+  await shell.getByRole('option').filter({ hasText: '成员甲' }).click();
+  const forward = feed.getByRole('button', { name: '转发附件', exact: true });
+  await card.hover();
+  await forward.click();
+  await card.hover();
+  await forward.click();
+  await expect(shell.locator('.composer-att-chip')).toHaveCount(1);
+  await expect(shell.locator('.composer-reply-bar')).toHaveCount(0);
+  await expect(input).toHaveValue('单独检查');
+  await expect(picker).toHaveAccessibleName('发给 成员甲');
+  expect(await sends(page)).toHaveLength(0);
+  await send.click();
+  await expect(input).toHaveValue('');
+  const sent = await sends(page);
+  expect(sent).toMatchObject([{ method: 'continueRun', params: { followUp: '单独检查', targetId: 'alice' } }]);
+  expect(sent[0]!.params.attachments).toEqual([file]);
+  await card.hover();
+  await forward.click();
+  await expect(shell.locator('.composer-att-chip')).toHaveCount(1);
+  expect(await sends(page)).toHaveLength(1);
+  await send.click();
+  await expect(shell.locator('.composer-att-chip')).toHaveCount(0);
+  expect((await sends(page))[1]?.params).toMatchObject({ followUp: '[Attachments]', attachments: [file] });
+});
 
 test.describe('native file drops', () => {
   test.use({ deviceScaleFactor: 2 });

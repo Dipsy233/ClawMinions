@@ -480,7 +480,7 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
           const outputPath = await transport.pickSaveFile(suggested);
           if (!outputPath) return;
           const res = await transport.exportRunArchive({ runId, directory, outputPath, ...routing });
-          showToast(`已导出会话至 ${res.path || outputPath}`);
+          showToast(`已导出会话（不含附件原文件）至 ${res.path || outputPath}`);
         } else {
           const res = await transport.exportRunArchive({ runId, directory, ...routing });
           if (!res.archive) return;
@@ -491,7 +491,7 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
           a.download = res.suggestedName || suggested;
           a.click();
           URL.revokeObjectURL(url);
-          showToast(`已导出会话 ${res.suggestedName || suggested}`);
+          showToast(`已导出会话（不含附件原文件）${res.suggestedName || suggested}`);
         }
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);

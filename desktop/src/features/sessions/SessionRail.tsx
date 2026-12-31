@@ -315,7 +315,7 @@ export function SessionRail({
                                   e.stopPropagation();
                                   onExportSession(group, r.runId, r.directory, r.sessionKey);
                                 }}
-                                title="导出会话归档 (.clawrun.json)"
+                                title="导出会话归档 (.clawrun.json)，不含附件原文件"
                                 aria-label="导出此会话"
                               >
                                 <Icon name="download" className="ico-xs" />

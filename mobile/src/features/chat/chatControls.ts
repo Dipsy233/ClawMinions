@@ -34,6 +34,6 @@ export function submissionKey(view: RunView, scope: string): string {
   return JSON.stringify([scope, view.runId, view.status, rootId(view), questionKey(view)]);
 }
 
-export function canReadRoom(connected: boolean, visible: boolean, pinned: boolean, query: string): boolean {
-  return connected && visible && pinned && !query.trim();
+export function canReadRoom(connected: boolean, visible: boolean, pinned: boolean, query: string, onlyAttachments = false): boolean {
+  return connected && visible && pinned && !query.trim() && !onlyAttachments;
 }

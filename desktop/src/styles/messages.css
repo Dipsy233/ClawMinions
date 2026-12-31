@@ -595,7 +595,9 @@ button.trace-agent:hover,
   .trace-cursor { animation: none; }
 }
 
-/* Image attachment cards & lightbox modal */
+/* Attachment cards & lightbox modal */
+.chat-bubble-act .forward-icon { transform: scaleX(-1); }
+
 .msg-att-grid {
   display: flex;
   flex-wrap: wrap;
@@ -619,7 +621,19 @@ button.trace-agent:hover,
   transition: background-color .14s ease, transform .14s ease;
 }
 
-.msg-att-card:hover {
+.msg-att-card.is-file {
+  width: min(228px, 100%);
+  align-self: start;
+  flex-direction: row;
+  align-items: center;
+  padding: 6px 4px 6px 12px;
+  color: var(--mute);
+  border-color: var(--line);
+}
+
+.msg-att-card.is-file > svg { flex: none; }
+
+.msg-att-card:hover:not(:disabled) {
   background: var(--sel);
   transform: translateY(-1px);
 }
@@ -770,6 +784,25 @@ button.trace-agent:hover,
   overscroll-behavior: contain;
   background: var(--bg);
 }
+
+.att-text-body {
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+  background: var(--bg);
+  color: var(--fg);
+  user-select: text;
+}
+
+.att-text-body pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--text-sm)/1.6 var(--mono);
+}
+
+.att-text-body [role="note"] { margin-bottom: 10px; color: var(--mute); }
 
 .att-lightbox-body img {
   display: block;

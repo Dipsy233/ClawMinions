@@ -5,6 +5,7 @@
  * workspaceKey / sessionKey validation, per-session artifact allowlist checks,
  * secret redaction, and safe response projection on top of the core Host RPC handler.
  */
+import { sanitizeAttachmentRefs } from '../media/attachments.mjs';
 import {
   getFileDiff,
   readWorkspaceFile,
@@ -132,6 +133,20 @@ export function createLanRpcDispatcher({
         // Validate workspaceKey exists in registry (throws 404 UNKNOWN_WORKSPACE if unregistered)
         resolveLanTarget({ workspaceKey: params.workspaceKey });
       }
+    }
+    if (params.attachments !== undefined && ['startGoal', 'startNewSession', 'continueRun', 'sendFromUser', 'replyQuestion'].includes(method)) {
+      const refs = sanitizeAttachmentRefs(params.attachments);
+      const target = resolveLanTarget(params);
+      const scope = target.workspaceKey ?? target.entry.workspace;
+      for (const ref of refs ?? []) {
+        if (ref.mime === 'text/plain') {
+          await artifacts.attachments.read(target.entry.workspace, scope, ref.uri, ref.sha256, projector.redact);
+        } else {
+          artifacts.attachments.assertAllowed(scope, ref.uri, ref.sha256);
+        }
+      }
+      // Pin the workspace used for permission checks even if the active workspace changes during a read.
+      params = { ...params, workspaceKey: target.workspaceKey, attachments: refs };
     }
     if (method === 'listRecentRuns') {
       const wsKey = typeof params.workspaceKey === 'string' && params.workspaceKey.trim() ? params.workspaceKey.trim() : undefined;

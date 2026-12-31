@@ -15,6 +15,7 @@ import {
   isPeerMessageInMemberRoom,
   memberToRoomId,
   parseLeadingReplyQuote,
+  quoteExcerpt,
   resolveDefaultDmTarget,
   type FeedEntry,
   type ReplyQuoteRef,
@@ -84,13 +85,6 @@ const fullDateTimeFmt = new Intl.DateTimeFormat('zh-CN', {
   hour12: false,
 });
 
-function summarizeForQuote(rawText: string, hasAttachments: boolean): string {
-  const { body } = parseLeadingReplyQuote(rawText);
-  const clean = body.replace(/\s+/g, ' ').trim();
-  if (clean) return clean.slice(0, 110);
-  return hasAttachments ? '[图片]' : '';
-}
-
 export function buildLiveConversation(input: LiveRoomInput): Conversation {
   const {
     props, safeLiveRoom, inbox, group, searchQuery,
@@ -105,12 +99,9 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     onRetryMinion,
     onOpenModal,
   } = props;
-  const attachmentRouting = (activeSessionKey || activeWorkspaceKey)
-    ? {
-        ...(activeSessionKey ? { sessionKey: activeSessionKey } : {}),
-        ...(activeWorkspaceKey ? { workspaceKey: activeWorkspaceKey } : {}),
-      }
-    : undefined;
+  const attachmentRouting = {
+    workspacePath, workspaceKey: activeWorkspaceKey || undefined, sessionKey: activeSessionKey || undefined,
+  };
   const {
     answerDrafts, liveFeedEntries, activeRoom, activeMember, baseline, unreadBaseline = -1, composerRef,
   } = input;
@@ -315,6 +306,10 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     const keyStr = `it_${item.seq}`;
     const time = clock.format(item.at);
     const bodyText = item.text || renderPhrase(view, item.phrase);
+    const attachments = item.attachments;
+    const forward = canUseQuoteInRoom && attachments?.length && item.kind !== 'private'
+      ? () => composerRef.current?.forwardAttachments(attachments, activeWorkspaceKey || workspacePath)
+      : undefined;
     const shouldPop = item.seq > baseline;
 
     if (item.kind === 'user') {
@@ -337,7 +332,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         senderId: 'user',
         senderName: uiTerm('you'),
         senderColor: 'var(--y)',
-        excerpt: summarizeForQuote(bodyText, Boolean(item.attachments?.length)),
+        excerpt: quoteExcerpt(parseLeadingReplyQuote(bodyText).body, attachments),
       };
       return (
         <ChatBubble
@@ -353,6 +348,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
               ? () => onTogglePairFilter('user', rcpt.id!)
               : undefined
           }
+          onForwardAttachments={forward}
           onQuoteReply={
             canUseQuoteInRoom
               ? () => composerRef.current?.quoteReply(userQuoteRef, item.to ?? rId)
@@ -452,7 +448,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       senderHandle: sender?.name,
       senderName: senderDisplayName,
       senderColor: vis.color,
-      excerpt: summarizeForQuote(bodyText, Boolean(item.attachments?.length)),
+      excerpt: quoteExcerpt(parseLeadingReplyQuote(bodyText).body, attachments),
     };
 
     const pairActive = Boolean(
@@ -483,6 +479,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         }
         onClickSender={canClickSender ? () => onSelectRoom(senderRoom!) : undefined}
         onMentionSender={canMention ? () => composerRef.current?.mention(fromId!) : undefined}
+        onForwardAttachments={forward}
         onQuoteReply={canQuote ? () => composerRef.current?.quoteReply(agentQuoteRef, fromId) : undefined}
         onJumpToQuote={onJumpToEntry ? handleJumpToQuote : undefined}
         onRetrySender={
@@ -558,7 +555,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     milestones.push({
       key: `it_${it.seq}`,
       kind: it.kind === 'user' ? 'user' : 'msg',
-      tip: `${clock.format(it.at)} · ${prefix}${snippet || (it.attachments?.length ? '[图片]' : '记录')}`,
+      tip: `${clock.format(it.at)} · ${prefix}${snippet || quoteExcerpt('', it.attachments) || '记录'}`,
     });
   }
 

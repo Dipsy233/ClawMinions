@@ -220,6 +220,7 @@ export function RoomShell(props: RoomShellProps) {
           <select aria-label="按消息类型筛选" value={typeFilter} onChange={(e) => onTypeFilter(e.target.value as MessageFilter)}>
             <option value="">全部类型</option>
             <option value="message">消息</option>
+            <option value="attachment">含附件</option>
             <option value="inbox">用户收件</option>
             <option value="trace">执行过程</option>
             <option value="system">系统与错误</option>
@@ -245,7 +246,7 @@ export function RoomShell(props: RoomShellProps) {
         <div className="chat-filter-tags" aria-label="当前聊天筛选">
           {typeFilter && (
             <button type="button" onClick={() => onTypeFilter('')} aria-label="清除消息类型筛选">
-              {({ message: '消息', inbox: '用户收件', trace: '执行过程', system: '系统与错误' } as Record<string, string>)[typeFilter]} <Icon name="x" className="ico-xs" />
+              {({ message: '消息', attachment: '含附件', inbox: '用户收件', trace: '执行过程', system: '系统与错误' } as Record<string, string>)[typeFilter]} <Icon name="x" className="ico-xs" />
             </button>
           )}
           {teamMemberFilter && (

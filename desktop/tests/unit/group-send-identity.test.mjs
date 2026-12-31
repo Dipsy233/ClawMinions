@@ -16,7 +16,10 @@ await build({
     contents: `export { buildRoomFeed } from '@claw-web/lib/chatModel';
       export { tokenizeMentions, buildMemberIdentities, getViewIdentities } from '@claw-web/lib/mentions';
       export { ChatPane } from './src/features/chat/ChatPane';
-      export { createDraftSessions } from './src/features/chat/roomDrafts';
+      export { createDraftSessions, formatDraftPreview } from './src/features/chat/roomDrafts';
+      export { mergeAttachments } from './src/features/chat/useComposerFiles';
+      export { stripPreviewFields } from './src/features/chat/ChatComposer';
+      export { previewKey, readPreview, rememberPreview } from './src/ui/attachmentPreview';
       export { ensureMember, initialView } from '../src/presentation/view/index';
       export { createElement } from 'react';
       export { renderToStaticMarkup } from 'react-dom/server';`,
@@ -30,6 +33,7 @@ await build({
 const {
   buildRoomFeed, tokenizeMentions, buildMemberIdentities, getViewIdentities,
   ChatPane, createDraftSessions, ensureMember, initialView, createElement, renderToStaticMarkup,
+  formatDraftPreview, mergeAttachments, stripPreviewFields, previewKey, readPreview, rememberPreview,
 } = await import(pathToFileURL(entry).href);
 
 function makeView() {
@@ -163,6 +167,46 @@ function renderChat(view, room, overrides = {}) {
     ...overrides,
   }));
 }
+
+test('attachment cards separate quoting text from forwarding metadata, including attachment-only messages', () => {
+  const view = makeView();
+  const sha256 = 'd'.repeat(64);
+  const file = { id: `${sha256}.txt`, kind: 'staged', uri: `attachment://${sha256}.txt`, name: 'notes.md', mime: 'text/plain', bytes: 13, sha256 };
+  view.items = [{ seq: 1, at: 10_000, kind: 'msg', from: 'minion-0', to: 'user', text: '', attachments: [file] }];
+  view.seq = 1;
+  const html = renderChat(view, 'dm');
+  assert.match(html, /class="msg-att-card is-file"/);
+  assert.match(html, /notes\.md/);
+  assert.match(html, /aria-label="引用文字"/);
+  assert.match(html, /aria-label="转发附件"/);
+  assert.doesNotMatch(html, /class="msg-att-thumb"/);
+  assert.equal(formatDraftPreview({ text: '', attachments: [file] }, false), '[附件]');
+});
+
+test('attachment batches dedupe exact versions, preserve the existing preview and reject overflow atomically', () => {
+  const original = { kind: 'workspace', uri: 'art/pic.png', id: 'pic.png', mime: 'image/png', sha256: 'a'.repeat(64), bytes: 8 };
+  const updated = { ...original, sha256: 'b'.repeat(64) };
+  const pending = [{ ...original, previewUrl: 'blob:local' }];
+  const merged = mergeAttachments(pending, [original, updated, updated]);
+  assert.equal(merged[0], pending[0]);
+  assert.deepEqual(stripPreviewFields(merged), [original, updated]);
+  let error;
+  assert.equal(mergeAttachments(pending, Array.from({ length: 12 }, (_, i) => ({ ...original, uri: `${i}.png` })), message => { error = message; }), undefined);
+  assert.match(error, /12/);
+  assert.equal(pending.length, 1);
+});
+
+test('preview cache cannot serve another workspace or version of the same path', async () => {
+  const file = { kind: 'workspace', uri: 'art/pic.png', mime: 'image/png', sha256: 'a'.repeat(64) };
+  const original = new Blob(['original']);
+  const scope = { workspaceKey: 'one', sessionKey: 'run-1' };
+  rememberPreview(previewKey(file, scope), original);
+  assert.equal(await readPreview(file, { ...scope, sessionKey: 'run-2' }), original);
+  // With no native bridge in Node, a genuine cache miss must reject, not return stale bytes.
+  await assert.rejects(readPreview(file, { ...scope, workspaceKey: 'two' }));
+  await assert.rejects(readPreview({ ...file, sha256: 'b'.repeat(64) }, scope));
+  assert.notEqual(previewKey(file, { workspacePath: '/one' }), previewKey(file, { workspacePath: '/two' }));
+});
 
 test('live chat omits role and peer-channel decorations but preserves names, text, routes and message meaning', () => {
   const view = makeView();

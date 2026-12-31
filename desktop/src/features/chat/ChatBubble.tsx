@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { sameAttachments, type AttachmentView } from '@claw-view';
 import type { MemberIdentity } from '@claw-web/lib/mentions';
 import { parseLeadingReplyQuote } from '@claw-web/lib/chatModel';
-import type { SessionRoutingOptions } from '../../bridge/transport';
+import type { AttachmentRouting } from '../../ui/attachmentPreview';
 import { DesktopAttachmentCards } from '../../ui/AttachmentCards';
 import { Avatar } from '@claw-web/components/Avatar';
 import { Icon } from '@claw-web/components/Icons';
@@ -52,10 +52,10 @@ export interface ChatBubbleProps {
   badge?: string;
   /** Raw text used for Markdown rendering (when children not passed) and Copy action */
   text: string;
-  /** Optional image attachments carried as lazy metadata refs */
+  /** Optional attachments carried as lazy metadata refs */
   attachments?: AttachmentView[];
   /** Routing context for resolving attachment thumbnails in multi-workspace sessions */
-  attachmentRouting?: SessionRoutingOptions;
+  attachmentRouting?: AttachmentRouting;
   /** Optional custom content (e.g. text + inline action button); if omitted, renders trimmed MarkdownText */
   children?: React.ReactNode;
   /** Play a short entry animation on mount */
@@ -78,6 +78,7 @@ export interface ChatBubbleProps {
   onMentionSender?: () => void;
   /** Quote reply to this specific message */
   onQuoteReply?: () => void;
+  onForwardAttachments?: () => void;
   /** Click leading reply quote card to jump to quoted sequence */
   onJumpToQuote?: (seq?: number) => void;
   /** Optional quick retry action rendered inside the action bar (e.g. on failed member error bubbles) */
@@ -174,6 +175,7 @@ const ChatBubbleImpl = function ChatBubble({
   onTogglePairFilter,
   onMentionSender,
   onQuoteReply,
+  onForwardAttachments,
   onJumpToQuote,
   onRetrySender,
 }: ChatBubbleProps) {
@@ -181,6 +183,7 @@ const ChatBubbleImpl = function ChatBubble({
   const cleanedText = text.trim();
   const parsedQuote = useMemo(() => parseLeadingReplyQuote(cleanedText), [cleanedText]);
   const quote = parsedQuote.quote;
+  const quoteAction = attachments?.length ? '引用文字' : `引用回复 ${isUser ? '这条消息' : `@${senderName}`}`;
   const bodyText = parsedQuote.body.trim();
   const userRich = isUser && shouldRenderUserMarkdown(bodyText);
 
@@ -382,10 +385,21 @@ const ChatBubbleImpl = function ChatBubble({
                   type="button"
                   className="chat-bubble-act"
                   onClick={onQuoteReply}
-                  title={`引用回复 ${isUser ? '这条消息' : `@${senderName}`}`}
-                  aria-label={`引用回复 ${isUser ? '这条消息' : `@${senderName}`}`}
+                  title={attachments?.length ? '引用文字和附件名，不附带文件' : quoteAction}
+                  aria-label={quoteAction}
                 >
                   <Icon name="chat" />
+                </button>
+              )}
+              {onForwardAttachments && (
+                <button
+                  type="button"
+                  className="chat-bubble-act"
+                  onClick={onForwardAttachments}
+                  title="转发附件：仅添加到当前草稿"
+                  aria-label="转发附件"
+                >
+                  <Icon name="reply" className="forward-icon" />
                 </button>
               )}
               {onMentionSender && !isUser && (
@@ -451,6 +465,8 @@ export const ChatBubble = React.memo(ChatBubbleImpl, (prev, next) => (
   prev.text === next.text &&
   sameAttachments(prev.attachments, next.attachments) &&
   prev.attachmentRouting?.workspaceKey === next.attachmentRouting?.workspaceKey &&
+  prev.attachmentRouting?.workspacePath === next.attachmentRouting?.workspacePath &&
+  prev.attachmentRouting?.sessionKey === next.attachmentRouting?.sessionKey &&
   prev.compact === next.compact &&
   prev.grouped === next.grouped &&
   prev.groupPos === next.groupPos &&
@@ -462,6 +478,7 @@ export const ChatBubble = React.memo(ChatBubbleImpl, (prev, next) => (
   Boolean(prev.onTogglePairFilter) === Boolean(next.onTogglePairFilter) &&
   Boolean(prev.onMentionSender) === Boolean(next.onMentionSender) &&
   Boolean(prev.onQuoteReply) === Boolean(next.onQuoteReply) &&
+  Boolean(prev.onForwardAttachments) === Boolean(next.onForwardAttachments) &&
   Boolean(prev.onJumpToQuote) === Boolean(next.onJumpToQuote) &&
   Boolean(prev.onRetrySender) === Boolean(next.onRetrySender)
 ));

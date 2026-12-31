@@ -1416,10 +1416,31 @@ p.alert-banner::before,
 .ask-strip > strong { font-size: var(--text-xs); }
 
 .chat-search-strip {
+  display: flex;
+  gap: 8px;
   flex: none;
   padding: 8px 12px;
   background: var(--bar);
   border-bottom: 1px solid var(--line);
+}
+
+.chat-search-strip .im-search-box,
+.chat-search-strip input {
+  flex: 1;
+  min-width: 0;
+}
+
+.mobile-att-filter {
+  padding: 0 10px;
+  border-radius: var(--r-m);
+  background: var(--paper);
+  color: var(--fg);
+  font-size: var(--text-sm);
+}
+
+.mobile-att-filter[aria-pressed="true"] {
+  background: var(--accent-fill);
+  color: var(--accent-fill-ink);
 }
 
 .chat-feed-wrap {
@@ -1660,6 +1681,7 @@ button.id-chip:active { background: var(--sel); }
 
 .msg-bubble-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
@@ -2090,6 +2112,8 @@ button.id-chip:active { background: var(--sel); }
 }
 
 .mobile-att-thumb {
+  display: grid;
+  place-items: center;
   width: 36px;
   height: 36px;
   flex: none;
@@ -2204,6 +2228,16 @@ button.id-chip:active { background: var(--sel); }
   text-overflow: ellipsis;
 }
 
+.mobile-msg-att-caption {
+  font-size: var(--text-xs);
+  color: var(--fg);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
 .mobile-msg-att-meta {
   font-size: var(--text-xs);
   font-family: var(--mono);
@@ -2258,6 +2292,12 @@ button.id-chip:active { background: var(--sel); }
   color: rgba(255, 255, 255, 0.75);
 }
 
+.mobile-att-lightbox-caption {
+  overflow-wrap: anywhere;
+  max-height: 15vh;
+  overflow-y: auto;
+}
+
 .mobile-att-lightbox-close {
   width: 34px;
   height: 34px;
@@ -2278,6 +2318,27 @@ button.id-chip:active { background: var(--sel); }
   padding: 12px;
   overflow: hidden;
   overscroll-behavior: contain;
+}
+
+.mobile-att-text-preview {
+  width: 100%;
+  max-height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.mobile-att-text-preview pre {
+  font: var(--text-sm)/1.55 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mobile-att-text-preview button {
+  padding: 10px;
+  background: var(--preview-control);
+  border-radius: var(--r-m);
 }
 
 .mobile-att-lightbox-body img {

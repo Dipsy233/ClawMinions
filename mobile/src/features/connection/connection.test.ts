@@ -480,7 +480,7 @@ test('connection forwards stopMinion, retryMinion, compactMinion with activeRunI
       method: 'continueRun',
       params: {
         runId: 'run-m',
-        followUp: '请查看附件图片。',
+        followUp: '[Attached image]',
         targetId: 'minion-0',
         onlyTarget: true,
         attachments: [sampleAttachment],
@@ -494,6 +494,20 @@ test('connection forwards stopMinion, retryMinion, compactMinion with activeRunI
         attachments: [sampleAttachment],
       },
     });
+    const id = `${'d'.repeat(64)}.txt`;
+    const stagedText = {
+      id, kind: 'staged' as const, uri: `attachment://${id}`, sha256: 'd'.repeat(64),
+      bytes: 1234, mime: 'text/plain', name: 'notes.md', caption: 'review',
+    };
+    await connection.send('', undefined, [stagedText]);
+    await connection.reply('', [sampleAttachment, stagedText]);
+    assert.deepEqual(rpcs[6], {
+      method: 'continueRun', params: { runId: 'run-m', followUp: '[Attachments]', attachments: [stagedText] },
+    });
+    assert.deepEqual(rpcs[7], {
+      method: 'replyQuestion', params: { runId: 'run-m', answer: '[Attachments]', attachments: [sampleAttachment, stagedText] },
+    });
+    await assert.rejects(connection.fetchAttachmentBlob(stagedText, 'old-workspace'), /工作区或会话已变更/);
   } finally {
     connection.disconnect();
     for (const s of streams) s.close();

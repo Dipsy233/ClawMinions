@@ -13,6 +13,7 @@ import {
 import {
   memberToRoomId,
   parseLeadingReplyQuote,
+  quoteExcerpt,
   type FeedEntry,
   type ReplyQuoteRef,
 } from '@claw-web/lib/chatModel';
@@ -22,6 +23,9 @@ import { Avatar } from '@claw-web/components/Avatar';
 import { Icon } from '@claw-web/components/Icons';
 import { MarkdownText } from '@claw-web/components/MarkdownText';
 import type { ChatRoomId } from '../../components/MemberListScreen';
+import { attachmentVersion } from '@claw-web/lib/attachments';
+import type { AttachmentLoader } from '../../lib/attachments';
+import { AttachmentImage, AttachmentTextPreview, MobileAttachmentCards, type LightboxGalleryItem } from './MobileAttachmentCards';
 
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 
@@ -30,144 +34,6 @@ const BADGE_LABEL: Partial<Record<ConvItem['kind'], string>> = {
   warn: '警告',
   err: '错误',
 };
-
-const MAX_MOBILE_BLOB_CACHE = 48;
-const mobileAttachmentBlobUrlCache = new Map<string, string>();
-const mobileAttachmentInFlight = new Map<string, Promise<string>>();
-
-export function rememberMobileAttachmentBlobUrl(uri: string, blobUrl: string): void {
-  if (!uri || !blobUrl) return;
-  if (mobileAttachmentBlobUrlCache.has(uri)) {
-    const prev = mobileAttachmentBlobUrlCache.get(uri)!;
-    if (prev !== blobUrl && prev.startsWith('blob:')) {
-      try { URL.revokeObjectURL(prev); } catch { /* ignore */ }
-    }
-    mobileAttachmentBlobUrlCache.delete(uri);
-  }
-  mobileAttachmentBlobUrlCache.set(uri, blobUrl);
-  while (mobileAttachmentBlobUrlCache.size > MAX_MOBILE_BLOB_CACHE) {
-    const oldest = mobileAttachmentBlobUrlCache.keys().next().value;
-    if (oldest === undefined) break;
-    const evicted = mobileAttachmentBlobUrlCache.get(oldest);
-    mobileAttachmentBlobUrlCache.delete(oldest);
-    if (evicted && evicted.startsWith('blob:')) {
-      try { URL.revokeObjectURL(evicted); } catch { /* ignore */ }
-    }
-  }
-}
-
-export interface LightboxGalleryItem {
-  att: AttachmentView;
-  url: string;
-}
-
-function MobileAttachmentCards({
-  attachments,
-  fetchAttachmentBlob,
-  onPreviewGallery,
-}: {
-  attachments: AttachmentView[];
-  fetchAttachmentBlob?: (idOrUri: string, signal?: AbortSignal) => Promise<Blob>;
-  onPreviewGallery: (items: LightboxGalleryItem[], startIndex: number) => void;
-}) {
-  const [urls, setUrls] = useState<Record<string, string>>(() => {
-    const init: Record<string, string> = {};
-    for (const att of attachments) {
-      const hit = mobileAttachmentBlobUrlCache.get(att.uri);
-      if (hit) init[att.uri] = hit;
-    }
-    return init;
-  });
-
-  useEffect(() => {
-    if (!fetchAttachmentBlob) return;
-    let cancelled = false;
-    for (const att of attachments) {
-      const cached = mobileAttachmentBlobUrlCache.get(att.uri);
-      if (cached) {
-        setUrls(prev => (prev[att.uri] === cached ? prev : { ...prev, [att.uri]: cached }));
-        continue;
-      }
-      let pending = mobileAttachmentInFlight.get(att.uri);
-      if (!pending) {
-        pending = fetchAttachmentBlob(att.uri)
-          .then(blob => {
-            const url = URL.createObjectURL(blob);
-            rememberMobileAttachmentBlobUrl(att.uri, url);
-            return url;
-          })
-          .finally(() => {
-            mobileAttachmentInFlight.delete(att.uri);
-          });
-        mobileAttachmentInFlight.set(att.uri, pending);
-      }
-      void pending
-        .then(url => {
-          if (!cancelled && url) {
-            setUrls(prev => ({ ...prev, [att.uri]: url }));
-          }
-        })
-        .catch(() => { /* fallback placeholder */ });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [attachments, fetchAttachmentBlob]);
-
-  if (!attachments.length) return null;
-
-  return (
-    <div className="mobile-msg-att-grid">
-      {attachments.map((att, idx) => {
-        const url = urls[att.uri] || '';
-        const label = att.name || att.uri.replace(/^attachment:\/\//, '').slice(0, 16) || 'image';
-        const dims = att.width && att.height ? `${att.width}×${att.height}` : '';
-        const size = att.bytes > 0 ? formatAttachmentBytes(att.bytes) : '';
-        const meta = [dims, size].filter(Boolean).join(' · ');
-        const ratio = att.width && att.height && att.width > 0 && att.height > 0
-          ? `${att.width} / ${att.height}`
-          : '138 / 92';
-        return (
-          <button
-            key={`${att.id}_${idx}`}
-            type="button"
-            className="mobile-msg-att-card"
-            disabled={!url}
-            onClick={() => {
-              if (!url) return;
-              const gallery: LightboxGalleryItem[] = [];
-              let targetIdx = 0;
-              for (let k = 0; k < attachments.length; k++) {
-                const candidate = attachments[k]!;
-                const cUrl = urls[candidate.uri];
-                if (cUrl) {
-                  if (k === idx) targetIdx = gallery.length;
-                  gallery.push({ att: candidate, url: cUrl });
-                }
-              }
-              onPreviewGallery(gallery.length > 0 ? gallery : [{ att, url }], targetIdx);
-            }}
-          >
-            <div className="mobile-msg-att-thumb" style={{ aspectRatio: ratio }}>
-              {url ? (
-                <img src={url} alt={label} loading="lazy" width={att.width || undefined} height={att.height || undefined} />
-              ) : (
-                <div className="mobile-msg-att-placeholder">
-                  <Icon name="image" className="ico-xs" />
-                  <span>加载中…</span>
-                </div>
-              )}
-            </div>
-            <div className="mobile-msg-att-info">
-              <span className="mobile-msg-att-name">{label}</span>
-              {meta && <span className="mobile-msg-att-meta">{meta}</span>}
-            </div>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
 
 function TraceRow({ view, item, identities }: { view: RunView; item: ConvItem; identities: MemberIdentity[] }) {
   const [open, setOpen] = useState(false);
@@ -219,7 +85,8 @@ function MessageItem({
   grouped,
   mergedTo,
   identities,
-  fetchAttachmentBlob,
+  attachmentLoader,
+  onForwardAttachments,
   onPreviewGallery,
   onClickMember,
   onQuoteReply,
@@ -231,7 +98,8 @@ function MessageItem({
   /** Ordered recipient IDs when consecutive group-sent items were merged into one bubble. */
   mergedTo?: string[];
   identities: MemberIdentity[];
-  fetchAttachmentBlob?: (idOrUri: string, signal?: AbortSignal) => Promise<Blob>;
+  attachmentLoader: AttachmentLoader;
+  onForwardAttachments?: (attachments: AttachmentView[]) => void;
   onPreviewGallery: (items: LightboxGalleryItem[], startIndex: number) => void;
   onClickMember: (room: ChatRoomId) => void;
   onQuoteReply?: (quote: ReplyQuoteRef) => void;
@@ -283,7 +151,7 @@ function MessageItem({
   function handleQuote() {
     if (item.kind === 'private' || !onQuoteReply) return;
     const senderName = isUser ? actorLabel(view, 'user') : actorLabel(view, item.from);
-    const excerpt = (bodyText || (item.attachments?.length ? '[图片]' : '')).replace(/\s+/g, ' ').trim().slice(0, 100);
+    const excerpt = quoteExcerpt(bodyText, item.attachments);
     onQuoteReply({
       seq: item.seq,
       senderId: isUser ? 'user' : item.from,
@@ -391,8 +259,9 @@ function MessageItem({
             ) : null}
             {item.attachments && item.attachments.length > 0 && (
               <MobileAttachmentCards
+                key={JSON.stringify([attachmentLoader.scope, item.attachments.map(attachmentVersion)])}
                 attachments={item.attachments}
-                fetchAttachmentBlob={fetchAttachmentBlob}
+                loader={attachmentLoader}
                 onPreviewGallery={onPreviewGallery}
               />
             )}
@@ -406,9 +275,15 @@ function MessageItem({
               </button>
             )}
             {item.kind !== 'private' && onQuoteReply && (bodyText || (item.attachments?.length ?? 0) > 0) && (
-              <button type="button" className="bubble-mini-btn" onClick={handleQuote} aria-label="引用回复此消息">
+              <button type="button" className="bubble-mini-btn" onClick={handleQuote} aria-label={item.attachments?.length ? '引用文字' : '引用回复此消息'}>
                 <Icon name="reply" className="ico-xs" />
-                <span>引用</span>
+                <span>{item.attachments?.length ? '引用文字' : '引用'}</span>
+              </button>
+            )}
+            {item.kind !== 'private' && onForwardAttachments && Boolean(item.attachments?.length) && (
+              <button type="button" className="bubble-mini-btn" onClick={() => onForwardAttachments(item.attachments!)}>
+                <Icon name="paperclip" className="ico-xs" />
+                <span>转发附件</span>
               </button>
             )}
             {(bodyText || rawText) && (
@@ -427,13 +302,14 @@ export interface ChatFeedProps {
   view: RunView;
   entries: FeedEntry[];
   limit: number;
-  query: string;
+  filtered: boolean;
   draftKey: string;
   expandedGroups: Record<string, boolean>;
   atBottom: boolean;
   unreadBelowCount?: number;
   feedRef: RefObject<HTMLDivElement | null>;
-  fetchAttachmentBlob?: (idOrUri: string, signal?: AbortSignal) => Promise<Blob>;
+  attachmentLoader: AttachmentLoader;
+  onForwardAttachments?: (attachments: AttachmentView[]) => void;
   onScroll: () => void;
   onUserDetach?: () => void;
   onLoadOlder: () => void;
@@ -447,13 +323,14 @@ export function ChatFeed({
   view,
   entries,
   limit,
-  query,
+  filtered,
   draftKey,
   expandedGroups,
   atBottom,
   unreadBelowCount = 0,
   feedRef,
-  fetchAttachmentBlob,
+  attachmentLoader,
+  onForwardAttachments,
   onScroll,
   onUserDetach,
   onLoadOlder,
@@ -507,7 +384,7 @@ export function ChatFeed({
   let prevToKey = '';
   for (let i = 0; i < visible.length; i++) {
     const entry = visible[i]!;
-    if (!query.trim() && isCompletedTrace(entry)) {
+    if (!filtered && isCompletedTrace(entry)) {
       let end = i;
       while (end + 1 < visible.length && isCompletedTrace(visible[end + 1])) end++;
       if (end > i && entry.kind === 'item') {
@@ -586,7 +463,8 @@ export function ChatFeed({
         grouped={grouped}
         mergedTo={mergedTo}
         identities={identities}
-        fetchAttachmentBlob={fetchAttachmentBlob}
+        attachmentLoader={attachmentLoader}
+        onForwardAttachments={onForwardAttachments}
         onPreviewGallery={(items, startIndex) => setLightbox({ items, index: startIndex, zoom: 1 })}
         onClickMember={onSwitchRoom}
         onQuoteReply={onQuoteReply}
@@ -620,7 +498,7 @@ export function ChatFeed({
         {entries.length === 0 ? (
           <div className="chat-empty">
             <p>
-              {query
+              {filtered
                 ? '没有找到匹配的消息'
                 : !view.runId || view.status === 'idle'
                   ? '在下方输入任务目标（支持上传手机相册图片），电脑端的 AI 团队会立即开始协作。'
@@ -632,7 +510,7 @@ export function ChatFeed({
         )}
       </div>
 
-      {!atBottom && !query.trim() && entries.length > 0 && (
+      {!atBottom && !filtered && entries.length > 0 && (
         <div className="chat-float-stack">
           <button
             type="button"
@@ -653,7 +531,7 @@ export function ChatFeed({
           className="mobile-att-lightbox"
           role="dialog"
           aria-modal="true"
-          aria-label={currentLb.att.name || '图片预览'}
+          aria-label={currentLb.att.name || '附件预览'}
           onClick={event => { event.stopPropagation(); setLightbox(null); }}
         >
           <div className="mobile-att-lightbox-head" onClick={e => e.stopPropagation()}>
@@ -668,9 +546,10 @@ export function ChatFeed({
                   currentLb.att.bytes > 0 ? formatAttachmentBytes(currentLb.att.bytes) : '',
                 ].filter(Boolean).join(' · ')}
               </span>
+              {currentLb.att.caption && <span className="mobile-att-lightbox-caption">{currentLb.att.caption}</span>}
             </div>
             <div className="mobile-att-lightbox-tools">
-              <button
+              {currentLb.blob && <button
                 type="button"
                 className="mobile-att-lightbox-tool"
                 aria-label={lightbox.zoom > 1 ? '还原 1x 缩放' : '放大 2x'}
@@ -678,7 +557,7 @@ export function ChatFeed({
               >
                 <Icon name={lightbox.zoom > 1 ? 'zoomOut' : 'zoomIn'} className="ico-xs" />
                 <span>{lightbox.zoom}x</span>
-              </button>
+              </button>}
               <button
                 type="button"
                 ref={closeLightboxRef}
@@ -699,14 +578,14 @@ export function ChatFeed({
               }
             }}
             onTouchStart={e => {
-              if (e.touches.length === 2) {
+              if (currentLb.blob && e.touches.length === 2) {
                 const dx = e.touches[0]!.clientX - e.touches[1]!.clientX;
                 const dy = e.touches[0]!.clientY - e.touches[1]!.clientY;
                 pinchDistRef.current = Math.hypot(dx, dy);
               }
             }}
             onTouchMove={e => {
-              if (e.touches.length === 2 && pinchDistRef.current) {
+              if (currentLb.blob && e.touches.length === 2 && pinchDistRef.current) {
                 const dx = e.touches[0]!.clientX - e.touches[1]!.clientX;
                 const dy = e.touches[0]!.clientY - e.touches[1]!.clientY;
                 const nextDist = Math.hypot(dx, dy);
@@ -738,8 +617,9 @@ export function ChatFeed({
               </button>
             )}
 
-            <img
-              src={currentLb.url}
+            {currentLb.blob ? <AttachmentImage
+              key={lightbox.index}
+              blob={currentLb.blob}
               alt={currentLb.att.name || currentLb.att.uri}
               style={lightbox.zoom > 1 ? { width: `${lightbox.zoom * 94}vw`, maxWidth: 'none', maxHeight: 'none' } : undefined}
               onClick={e => {
@@ -756,7 +636,7 @@ export function ChatFeed({
                 e.stopPropagation();
                 setLightbox(prev => (prev ? { ...prev, zoom: prev.zoom > 1 ? 1 : 2 } : null));
               }}
-            />
+            /> : <AttachmentTextPreview att={currentLb.att} loader={attachmentLoader} />}
 
             {lightbox.items.length > 1 && (
               <button

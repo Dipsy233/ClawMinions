@@ -22,6 +22,8 @@ export interface ChatHeaderProps {
   showTraces: boolean;
   searchOpen: boolean;
   query: string;
+  onlyAttachments: boolean;
+  onToggleAttachmentFilter: () => void;
   canSend: boolean;
   stopping: boolean;
   activeRun: boolean;
@@ -53,6 +55,8 @@ export function ChatHeader({
   showTraces,
   searchOpen,
   query,
+  onlyAttachments,
+  onToggleAttachmentFilter,
   canSend,
   stopping,
   activeRun,
@@ -287,7 +291,7 @@ export function ChatHeader({
             <input
               autoFocus
               type="search"
-              placeholder="搜索当前对话消息"
+              placeholder="搜索消息、附件名或说明"
               value={query}
               onChange={event => onChangeQuery(event.target.value)}
             />
@@ -297,6 +301,9 @@ export function ChatHeader({
               </button>
             )}
           </div>
+          <button type="button" className="mobile-att-filter" aria-pressed={onlyAttachments} onClick={onToggleAttachmentFilter}>
+            仅附件
+          </button>
         </div>
       )}
     </>

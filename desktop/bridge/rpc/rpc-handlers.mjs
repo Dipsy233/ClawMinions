@@ -26,6 +26,7 @@ import {
 } from '../lan/lan-projector.mjs';
 import { sanitizeProfileId, fetchRemoteModels } from './remote-models.mjs';
 import {
+  prepareAttachmentRefs,
   resolveWorkspaceAttachmentFileInfo,
   sanitizeAttachmentRefs,
   stageWorkspaceAttachmentBytes,
@@ -82,6 +83,10 @@ export function createBridgeRpcHandler({
 }) {
   const isHostMode = !isWorker && typeof bridge.resolveEntry === 'function';
   const claimQuestion = createQuestionClaims(loadRawRunSnapshot);
+  // The host only routes metadata. Verify bytes exactly once, in the selected workspace worker.
+  const submittedRefs = refs => isHostMode ? sanitizeAttachmentRefs(refs) : prepareAttachmentRefs(bridge.workspace, refs);
+  // Protocol fallback for bridges that run without the SDK (see core/types attachmentPlaceholder).
+  const attachmentGoal = refs => refs.every(ref => ref.mime.startsWith('image/')) ? '[Attached image]' : '[Attachments]';
 
   const extractTargetSpec = (params, remote) => ({
     sessionKey: typeof params?.sessionKey === 'string' && params.sessionKey.trim() ? params.sessionKey.trim() : undefined,
@@ -346,12 +351,12 @@ export function createBridgeRpcHandler({
         }
         case 'startGoal': {
           if (!bridge.startGoal) throw new Error('startGoal unavailable');
-          const attachments = sanitizeAttachmentRefs(params.attachments);
+          const attachments = params.attachments !== undefined ? await submittedRefs(params.attachments) : undefined;
           const rawGoal = typeof params.goal === 'string' ? params.goal.trim() : '';
           if ((!rawGoal && !attachments?.length) || (typeof params.goal === 'string' && params.goal.length > 20000)) {
             throw new Error('Invalid goal');
           }
-          const effectiveGoal = rawGoal || '[Attached image]';
+          const effectiveGoal = rawGoal || attachmentGoal(attachments);
           const detached = remote || params.detached === true;
           if (isHostMode) {
             result = await bridge.startGoal(effectiveGoal, {
@@ -378,13 +383,13 @@ export function createBridgeRpcHandler({
         }
         case 'startNewSession': {
           if (!bridge.startNewSession) throw new Error('startNewSession unavailable');
-          const attachments = sanitizeAttachmentRefs(params.attachments);
+          const attachments = params.attachments !== undefined ? await submittedRefs(params.attachments) : undefined;
           if (params.goal !== undefined && (typeof params.goal !== 'string' || params.goal.length > 20000)) {
             throw new Error('Invalid goal');
           }
           const trimmedGoal = typeof params.goal === 'string' && params.goal.trim()
             ? params.goal.trim()
-            : (attachments?.length ? '[Attached image]' : undefined);
+            : (attachments?.length ? attachmentGoal(attachments) : undefined);
           if (isHostMode) {
             result = await bridge.startNewSession(trimmedGoal, {
               remote,
@@ -401,7 +406,7 @@ export function createBridgeRpcHandler({
         }
         case 'replyQuestion': {
           const target = extractTargetSpec(params, remote);
-          const attachments = sanitizeAttachmentRefs(params.attachments);
+          const attachments = params.attachments !== undefined ? await submittedRefs(params.attachments) : undefined;
           const answer = String(params.answer ?? '');
           if (isHostMode) {
             const resolved = bridge.resolveEntry(target);
@@ -441,7 +446,7 @@ export function createBridgeRpcHandler({
           const resolved = isHostMode ? bridge.resolveEntry(target) : target;
           const { runId } = resolved;
           if (runId === 'latest' || (isHostMode && runId && !resolved.sessionKey)) throw new Error('Invalid runId');
-          const attachments = sanitizeAttachmentRefs(params.attachments);
+          const attachments = params.attachments !== undefined ? await submittedRefs(params.attachments) : undefined;
           if (method === 'sendFromUser') {
             const content = String(params.content ?? '');
             const to = recipients.targetIds ?? recipients.targetId;
@@ -526,7 +531,7 @@ export function createBridgeRpcHandler({
           if (remote) throw Object.assign(new Error('Method not allowed over LAN'), { status: 403 });
           const ws = isHostMode ? bridge.resolveEntry(extractTargetSpec(params, remote)).entry.workspace : bridge.workspace;
           const idOrUri = String(params.idOrUri ?? params.uri ?? params.id ?? '').trim();
-          const info = await resolveWorkspaceAttachmentFileInfo(ws, idOrUri);
+          const info = await resolveWorkspaceAttachmentFileInfo(ws, idOrUri, params.sha256);
           if (!info) throw Object.assign(new Error(`Attachment not found: ${idOrUri}`), { code: 'ATTACHMENT_NOT_FOUND', status: 404 });
           result = info;
           break;
@@ -544,8 +549,9 @@ export function createBridgeRpcHandler({
           if (!desktopMedia) throw new Error('Desktop media is unavailable');
           const ws = isHostMode ? bridge.resolveEntry(extractTargetSpec(params, remote)).entry.workspace : bridge.workspace;
           const uri = String(params.idOrUri ?? params.uri ?? params.id ?? '').trim();
-          const info = await resolveWorkspaceAttachmentFileInfo(ws, uri);
-          result = { ...await desktopMedia.open(ws), uri, mime: info.mime };
+          const info = await resolveWorkspaceAttachmentFileInfo(ws, uri, params.sha256);
+          if (!info) throw Object.assign(new Error('Attachment unavailable or version changed'), { code: 'ATTACHMENT_NOT_FOUND', status: 404 });
+          result = { ...await desktopMedia.open(ws), uri, mime: info.mime, sha256: info.sha256 };
           break;
         }
         case 'stop': {

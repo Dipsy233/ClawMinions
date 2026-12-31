@@ -10,7 +10,7 @@ ClawMinions 局域网移动端前端，基于 **Capacitor 7 + React 19 + TypeScr
 | :--- | :--- | :--- |
 | 入口与导航 | [`main.tsx`](src/main.tsx)、[`App.tsx`](src/App.tsx) | React 挂载、原生生命周期、底部页签与功能接线；不持有运行内核 |
 | 连接功能 | [`features/connection/`](src/features/connection/)（`useLanConnection.ts`、`ConnectScreen.tsx`、`ConnectionScreen.tsx`） | 配对与连接界面、LAN 客户端、SSE 重连/游标回放、快照水合与 RPC；`sessionKey`/`workspaceKey` 无状态路由与幂等控制 |
-| 聊天功能 | [`features/chat/`](src/features/chat/)（`ChatScreen.tsx`、`ChatHeader.tsx`、`ChatFeed.tsx`、`ChatComposer.tsx`、`chatControls.ts`、`mobileDrafts.ts`） | 房间消息、思考/工具流、定向回复与提问答复；按电脑、工作区/会话、运行和房间隔离草稿，文字持久化，其他状态跨页面导航保留 |
+| 聊天功能 | [`features/chat/`](src/features/chat/)（`ChatScreen.tsx`、`ChatHeader.tsx`、`ChatFeed.tsx`、`MobileAttachmentCards.tsx`、`ChatComposer.tsx`、`chatControls.ts`、`mobileDrafts.ts`） | 房间消息、思考/工具流、定向回复与提问答复；按电脑、工作区/会话、运行和房间隔离草稿，文字持久化，其他状态跨页面导航保留 |
 | 设置功能 | [`features/settings/`](src/features/settings/)（`SettingsScreen.tsx`、`preferences.ts` 与各设置面板） | 本地外观偏好、模型配置、预算、压缩和资源设置；模型表单转换直接复用 `@claw-web/lib/mobileModelDraft` |
 | 独立页面与面板 | [`components/`](src/components/)（`MemberListScreen.tsx`、`HistoryScreen.tsx`、`ArtifactsPanel.tsx`、`SessionTelemetryBar.tsx`） | 成员控制、多工作区历史筛选、按会话/运行隔离的产物预览与吞吐统计 |
 | LAN 类型与版本 | [`types/lan.ts`](src/types/lan.ts)、[`lib/version.ts`](src/lib/version.ts) | 移动端 LAN 客户端的数据契约；版本常量保留为发布脚本的稳定入口 |
@@ -36,9 +36,13 @@ LAN 使用同一份瘦快照恢复领队身份、成员状态、未处理消息�
 
 桌面 LAN 二维码指向网关托管的移动网页 `http://<电脑地址>:<端口>/?pair=<配对码>`，浏览器打开后预填配对信息，确认连接后访问会话。已配对手机在同一浏览器、同一地址（含端口）可复用本地授权；重启、停用与撤销的区别见 [LAN 连接契约](../desktop/bridge/lan/README.md)。开发时先运行 `npm --prefix mobile run build`；桌面发行资源准备步骤会自动构建和复制网页。此路径无需 Android 深链接，但仍需在真实手机及实际局域网、防火墙条件下验收。
 
+附件卡片展示原文件名和说明，搜索支持文件名、说明和「仅附件」筛选。「引用文字」只带正文摘要与附件名；「转发附件」将原引用加入当前草稿，不改变收件人、不自动发送。转发按 URI 和 SHA-256 去重，限定当前电脑、工作区与会话，提交前再次核对；仅本地新选的 PNG、JPEG、GIF、WebP 图片走上传接口。接收的 `text/plain` 快照按需加载为纯文本，只预览开头 256 KiB，转发仍是完整版本。
+
+[`lib/attachments.ts`](src/lib/attachments.ts) 按电脑、工作区和会话隔离图片缓存及在途请求，下载携带原引用的版本信息；旧工作区路径缺哈希时不可预览或转发，加载失败可点按重试。缩略图和全屏预览分别持有自己的 Blob URL，在卸载时释放。
+
 图片预览通过 Portal 挂到 `document.body`，覆盖整个窗口，不受聊天区或页面切换动画的裁剪限制。默认按扣除工具栏、内边距及四边安全区后的空间等比完整显示，旋转屏幕时自动重排，不降低原图分辨率；仍支持缩放、多图切换、关闭按钮、Esc 和 Android 返回键。打开预览时焦点离开输入框，避免软键盘继续遮挡图片。
 
-房间草稿统一由 [`features/chat/mobileDrafts.ts`](src/features/chat/mobileDrafts.ts) 管理，隔离键包含电脑地址、`sessionKey`（无会话时使用 `workspaceKey`）、`runId` 和房间；切房或返回成员列表不会丢失图片、引用或收件人。仅文字写入 v2 localStorage，图片字节和 Blob URL 不持久化，刷新/关闭页面后需重新添加图片。删除或发送成功后释放附件 Blob URL；HTML CSP 明确允许 `img-src blob:`，不将附件内容放入运行账本。
+房间草稿统一由 [`features/chat/mobileDrafts.ts`](src/features/chat/mobileDrafts.ts) 管理，隔离键包含电脑地址、`sessionKey`（无会话时使用 `workspaceKey`）、`runId` 和房间；切房或返回成员列表不会丢失图片、引用或收件人。仅文字写入 v2 localStorage，图片字节、Blob URL 和转发引用不持久化，刷新/关闭页面后需重新添加附件。删除或发送成功后释放附件 Blob URL；HTML CSP 明确允许 `img-src blob:`，不将附件内容放入运行账本。
 
 ---
 

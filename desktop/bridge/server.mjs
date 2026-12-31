@@ -744,6 +744,9 @@ async function boot() {
       lan = createLanServer({
         configPath: join(process.env.CLAWMINIONS_DIR?.trim() || join(homedir(), '.clawminions'), 'desktop-lan.json'),
         workspace: () => bridge.workspace,
+        workspaceKeyFor: bridge.workspaceKeyFor,
+        attachmentAccess: artifacts.attachments,
+        redactAttachment: projector.redact,
         resolveWorkspace: (params = {}) => {
           const target = bridge.resolveEntry({
             sessionKey: typeof params.sessionKey === 'string' && params.sessionKey.trim() ? params.sessionKey.trim() : undefined,

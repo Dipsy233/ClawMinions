@@ -399,30 +399,35 @@ class DesktopTransport {
     });
   }
 
-  resolveAttachmentPath(idOrUri: string, options?: SessionRoutingOptions) {
+  resolveAttachmentPath(idOrUri: string, options?: SessionRoutingOptions & { sha256?: string }) {
     return this.rpc<{ id: string; uri: string; mime: string; sha256?: string; bytes: number; filePath: string }>('attachment.resolvePath', {
       idOrUri,
+      ...(options?.sha256 ? { sha256: options.sha256 } : {}),
       ...routingParams(options),
     });
   }
 
-  async stageAttachmentBlob(blob: Blob, options?: SessionRoutingOptions & { name?: string }) {
+  async stageAttachmentBlob(blob: Blob, options?: SessionRoutingOptions & { name?: string; caption?: string }) {
     const media = await this.rpc<{ origin: string; token: string }>('attachment.openMedia', routingParams(options));
     const url = new URL('/image', media.origin);
     if (options?.name) url.searchParams.set('name', options.name);
+    if (options?.caption) url.searchParams.set('caption', options.caption);
     const response = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${media.token}` }, body: blob });
     if (!response.ok) throw new Error(`Image upload failed (${response.status})`);
     return await response.json() as AttachmentRef;
   }
 
-  async readAttachmentBlob(idOrUri: string, options?: SessionRoutingOptions): Promise<Blob> {
+  async readAttachmentBlob(idOrUri: string, options?: SessionRoutingOptions & { sha256?: string }): Promise<Blob> {
     const media = await this.rpc<{ origin: string; token: string; uri: string }>('attachment.read', {
-      idOrUri, ...routingParams(options),
+      idOrUri,
+      ...(options?.sha256 ? { sha256: options.sha256 } : {}),
+      ...routingParams(options),
     });
     const url = new URL('/image', media.origin);
     url.searchParams.set('uri', media.uri);
+    if (options?.sha256) url.searchParams.set('sha256', options.sha256);
     const response = await fetch(url, { headers: { Authorization: `Bearer ${media.token}` } });
-    if (!response.ok) throw new Error(`Image preview failed (${response.status})`);
+    if (!response.ok) throw new Error(`Attachment preview failed (${response.status})`);
     return response.blob();
   }
 

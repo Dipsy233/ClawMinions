@@ -1,4 +1,4 @@
-import type { Prices, RawEvent } from '@claw-view';
+import type { AttachmentView, Prices, RawEvent } from '@claw-view';
 import type { ModelProfileInfo } from '@claw-web/lib/modelTypes';
 
 export interface Credentials { address: string; token: string; clientId?: string }
@@ -237,20 +237,14 @@ export interface ArtifactDiffPayload {
   truncated?: boolean;
 }
 
-export interface AttachmentRef {
-  id: string;
-  kind: 'workspace' | 'staged';
-  uri: string;
-  mime: string;
-  bytes: number;
-  sha256?: string;
-  width?: number;
-  height?: number;
-  name?: string;
-  caption?: string;
-}
+export type AttachmentRef = AttachmentView;
 
-export interface MobileDraftAttachment {
+export type MobileDraftAttachment = {
+  localId: string;
+  /** Reuse the exact server reference; never upload or persist a preview. */
+  ref: AttachmentRef;
+  scope: string;
+} | {
   localId: string;
   bytes: Uint8Array;
   mime: string;
@@ -258,7 +252,7 @@ export interface MobileDraftAttachment {
   width?: number;
   height?: number;
   previewUrl: string;
-}
+};
 
 export type LanMethod =
   | 'listRecentRuns'

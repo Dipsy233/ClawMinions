@@ -1,14 +1,16 @@
 /**
- * Zero-dependency image attachment staging & reading for the Desktop Bridge & LAN Server.
+ * Zero-dependency attachment staging & reading for the Desktop Bridge & LAN Server.
  *
  * Content-addressed layout (100% compatible with `src/adapters/attachments/index.ts`):
- * - Staged external/pasted/uploaded images: `<workspace>/.clawminions/attachments/<sha2>/<sha256>.<ext>` (0o600)
- * - In-workspace images with matching extensions: zero-copy relative POSIX path (`kind: 'workspace'`)
+ * - Images and staged UTF-8 text snapshots: `<workspace>/.clawminions/attachments/<sha2>/<sha256>.<ext>` (0o600)
+ * - Legacy workspace-relative images require a matching version digest.
  * - Pure JS magic-byte validation & dimension parsing for PNG, JPEG, GIF, and WebP.
  */
-import { createHash } from 'node:crypto';
-import { mkdir, open, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isUtf8 } from 'node:buffer';
+import { constants } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { lstat, mkdir, open, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 
 export const MAX_ATTACHMENT_IMAGE_BYTES = 8 * 1024 * 1024;
 export const ATTACHMENT_URI_PREFIX = 'attachment://';
@@ -28,7 +30,7 @@ const MIME_TO_CANONICAL_EXT = {
   'image/webp': 'webp',
 };
 
-export const ATTACHMENT_ID_RE = /^([0-9a-f]{64})\.(png|jpg|jpeg|gif|webp)$/;
+export const ATTACHMENT_ID_RE = /^([0-9a-f]{64})\.(png|jpg|jpeg|gif|webp|txt)$/;
 const RESERVED_PART_RE = /^(?:node_modules|\.git|\.claw|\.clawminions)$/i;
 const PRIVATE_FILE_RE = /(?:^|\/)(?:\.env(?:\.[^/]+)?|[^/]*\.(?:pem|key|p12|pfx|keystore|jks)|[^/]*(?:credential|secret)[^/]*|id_(?:rsa|ed25519|ecdsa))$/i;
 
@@ -47,7 +49,7 @@ export function parseAttachmentUri(input, allowBareId = false) {
   if (!match) return undefined;
   const sha256 = match[1];
   const ext = match[2];
-  const mime = SUPPORTED_EXT_TO_MIME[ext];
+  const mime = ext === 'txt' ? 'text/plain' : SUPPORTED_EXT_TO_MIME[ext];
   if (!mime) return undefined;
   const id = `${sha256}.${ext}`;
   return { id, sha256, ext, mime, uri: `${ATTACHMENT_URI_PREFIX}${id}` };
@@ -201,57 +203,58 @@ export function inspectImageHeader(bytes) {
   return undefined;
 }
 
-function stagedFilePath(workspace, parsed) {
-  return join(workspace, '.clawminions', 'attachments', parsed.sha256.slice(0, 2), parsed.id);
+// The bridge can run without the SDK. Keep its on-disk format aligned with adapters/attachments.
+async function stagedFilePath(workspace, parsed, create = false) {
+  let dir = await realpath(workspace);
+  for (const part of ['.clawminions', 'attachments', parsed.sha256.slice(0, 2)]) {
+    dir = join(dir, part);
+    if (create) await mkdir(dir, { mode: 0o700 }).catch(err => { if (err.code !== 'EEXIST') throw err; });
+    if (!(await lstat(dir)).isDirectory()) throw new Error('Attachment storage cannot contain links');
+  }
+  return join(dir, parsed.id);
 }
 
-async function readImageFileChecked(filePath, displayPath, maxBytes = MAX_ATTACHMENT_IMAGE_BYTES) {
-  const handle = await open(filePath, 'r').catch((err) => {
-    if (err?.code === 'ENOENT') {
-      throw Object.assign(new Error(`Attachment not found: ${displayPath}`), { code: 'ATTACHMENT_NOT_FOUND', status: 404 });
-    }
-    throw err;
-  });
+function cleanName(value) {
+  if (typeof value !== 'string' || /^data:/i.test(value.trim())) return undefined;
+  const name = win32.basename(value).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, '').trim().slice(0, 255);
+  return name && name !== '.' && name !== '..' && !/^data:/i.test(name) ? name : undefined;
+}
+
+async function readFileChecked(filePath, displayPath, maxBytes, mime) {
+  if (!(await lstat(filePath)).isFile()) return undefined;
+  const handle = await open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
     const info = await handle.stat();
     if (!info.isFile()) return undefined;
-    const probeLen = Math.min(info.size, 64);
-    const probe = Buffer.alloc(probeLen);
-    if (probeLen > 0) await handle.read(probe, 0, probeLen, 0);
-    const quickHeader = inspectImageHeader(probe);
-    if (!quickHeader) {
-      throw Object.assign(
-        new Error(`Unsupported or invalid image: ${displayPath}. Supported formats are PNG, JPEG, GIF, and WebP.`),
-        { code: 'INVALID_IMAGE', status: 415 },
-      );
-    }
     if (info.size > maxBytes) {
-      throw Object.assign(
-        new Error(`Image is too large (${info.size} bytes; limit ${maxBytes}): ${displayPath}.`),
-        { code: 'IMAGE_TOO_LARGE', status: 413 },
-      );
+      throw Object.assign(new Error(`Attachment is too large (${info.size} bytes; limit ${maxBytes}): ${displayPath}.`),
+        { code: 'IMAGE_TOO_LARGE', status: 413 });
     }
     const bytes = Buffer.alloc(info.size);
     let offset = 0;
     while (offset < bytes.length) {
       const res = await handle.read(bytes, offset, bytes.length - offset, offset);
-      if (res.bytesRead === 0) break;
+      if (res.bytesRead === 0) return undefined;
       offset += res.bytesRead;
     }
-    const fullHeader = inspectImageHeader(bytes) ?? quickHeader;
-    return { bytes, header: fullHeader };
+    if ((await handle.read(Buffer.alloc(1), 0, 1, offset)).bytesRead) return undefined;
+    if (mime === 'text/plain') {
+      if (inspectImageHeader(bytes) || !isUtf8(bytes) || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(bytes.toString('utf8'))) return undefined;
+      return { bytes, header: { mime } };
+    }
+    const header = inspectImageHeader(bytes);
+    if (!header?.width || !header.height || (mime && header.mime !== mime)) return undefined;
+    return { bytes, header };
   } finally {
     await handle.close();
   }
 }
 
-let stageTmpSeq = 0;
-
 /**
  * Stage raw image bytes into `<workspace>/.clawminions/attachments/<sha2>/<sha256>.<ext>`.
  */
 export async function stageWorkspaceAttachmentBytes(workspace, rawBytes, options = {}) {
-  const bytes = rawBytes instanceof Uint8Array ? rawBytes : Buffer.from(rawBytes);
+  const bytes = Buffer.from(rawBytes);
   const maxBytes = options.maxBytes ?? MAX_ATTACHMENT_IMAGE_BYTES;
   if (!bytes || bytes.length === 0) {
     throw Object.assign(new Error('Attachment image bytes must be non-empty'), { code: 'EMPTY_IMAGE', status: 400 });
@@ -263,7 +266,7 @@ export async function stageWorkspaceAttachmentBytes(workspace, rawBytes, options
     );
   }
   const header = inspectImageHeader(bytes);
-  if (!header) {
+  if (!header?.width || !header.height) {
     throw Object.assign(
       new Error('Unsupported or invalid image data. Supported formats are PNG, JPEG, GIF, and WebP.'),
       { code: 'INVALID_IMAGE', status: 415 },
@@ -274,34 +277,31 @@ export async function stageWorkspaceAttachmentBytes(workspace, rawBytes, options
   const id = `${sha256}.${ext}`;
   const uri = `${ATTACHMENT_URI_PREFIX}${id}`;
   const parsed = parseAttachmentUri(uri);
-  const target = stagedFilePath(workspace, parsed);
-  const dir = dirname(target);
-  await mkdir(dir, { recursive: true });
-
-  const existing = await stat(target).catch(() => null);
-  if (!existing?.isFile()) {
-    const tmp = join(dir, `.claw-att-${process.pid}-${Date.now()}-${++stageTmpSeq}`);
+  const target = await stagedFilePath(workspace, parsed, true);
+  const existing = await lstat(target).catch(err => { if (err.code !== 'ENOENT') throw err; });
+  const verifyExisting = async () => {
+    const stored = await readFileChecked(target, uri, maxBytes, header.mime);
+    if (!stored?.bytes.equals(bytes)) throw new Error('Staged attachment integrity mismatch');
+  };
+  if (existing) {
+    await verifyExisting();
+  } else {
+    const tmp = join(dirname(target), `.claw-att-${randomUUID()}`);
     try {
-      await writeFile(tmp, bytes, { mode: 0o600 });
-      try {
-        await rename(tmp, target);
-      } catch (renameErr) {
-        const code = renameErr?.code;
-        if (code === 'EEXIST' || (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES'))) {
-          const raced = await stat(target).catch(() => null);
-          if (!raced?.isFile()) throw renameErr;
-          await rm(tmp, { force: true }).catch(() => {});
-        } else {
-          throw renameErr;
-        }
-      }
-    } catch (err) {
+      await writeFile(tmp, bytes, { mode: 0o600, flag: 'wx' });
+      await rename(tmp, target).catch(async err => {
+        if (!['EEXIST', 'EPERM', 'EACCES'].includes(err.code)) throw err;
+        await verifyExisting();
+      });
+    } finally {
       await rm(tmp, { force: true }).catch(() => {});
-      throw err;
     }
   }
-
-  const rawName = typeof options.name === 'string' && options.name.trim() ? basename(options.name.trim()).slice(0, 180) : '';
+  const rawName = cleanName(options.name);
+  if (rawName) {
+    await writeFile(`${target}.json`, JSON.stringify({ name: rawName }), { mode: 0o600, flag: 'wx' })
+      .catch(err => { if (err.code !== 'EEXIST') throw err; });
+  }
   const caption = typeof options.caption === 'string' && options.caption.trim() ? options.caption.trim().slice(0, 512) : '';
   return {
     id,
@@ -318,7 +318,7 @@ export async function stageWorkspaceAttachmentBytes(workspace, rawBytes, options
 }
 
 /**
- * Stage an external file path into `.clawminions/attachments/...` OR reference an in-workspace image zero-copy.
+ * Freeze an image, including an in-workspace image, before returning its reference.
  */
 export async function stageWorkspaceAttachmentPath(workspace, inputPath, options = {}) {
   if (typeof inputPath !== 'string' || !inputPath.trim()) {
@@ -331,27 +331,12 @@ export async function stageWorkspaceAttachmentPath(workspace, inputPath, options
     if (!parsed) {
       throw Object.assign(new Error(`Invalid attachment URI: ${trimmed}`), { code: 'INVALID_ATTACHMENT_ID', status: 400 });
     }
-    const stagedFile = stagedFilePath(workspace, parsed);
-    const loaded = await readImageFileChecked(stagedFile, trimmed, maxBytes);
-    if (!loaded) {
-      throw Object.assign(new Error(`Attachment not found: ${trimmed}`), { code: 'ATTACHMENT_NOT_FOUND', status: 404 });
+    const [ref] = await prepareAttachmentRefs(workspace, [{ ...options, uri: parsed.uri }]);
+    if (ref.bytes > maxBytes) {
+      throw Object.assign(new Error(`Attachment is too large (${ref.bytes} bytes; limit ${maxBytes}).`),
+        { code: 'IMAGE_TOO_LARGE', status: 413 });
     }
-    const sha256 = createHash('sha256').update(loaded.bytes).digest('hex');
-    if (sha256 !== parsed.sha256) {
-      throw Object.assign(new Error(`Attachment integrity mismatch: ${trimmed}`), { code: 'ATTACHMENT_CORRUPT', status: 422 });
-    }
-    const caption = typeof options.caption === 'string' && options.caption.trim() ? options.caption.trim().slice(0, 512) : '';
-    return {
-      id: parsed.id,
-      kind: 'staged',
-      uri: parsed.uri,
-      mime: loaded.header.mime,
-      bytes: loaded.bytes.length,
-      sha256,
-      ...(loaded.header.width !== undefined ? { width: loaded.header.width } : {}),
-      ...(loaded.header.height !== undefined ? { height: loaded.header.height } : {}),
-      ...(caption ? { caption } : {}),
-    };
+    return ref;
   }
 
   const rootReal = await realpath(workspace);
@@ -372,34 +357,18 @@ export async function stageWorkspaceAttachmentPath(workspace, inputPath, options
     throw Object.assign(new Error(`Invalid workspace attachment path: ${relPosix}`), { code: 'INVALID_ATTACHMENTS', status: 400 });
   }
   const displayPath = relPosix ?? trimmed;
-  const loaded = await readImageFileChecked(actualPath, displayPath, maxBytes);
+  const loaded = await readFileChecked(actualPath, displayPath, maxBytes);
   if (!loaded) {
     throw Object.assign(new Error(`Unsupported or invalid image: ${displayPath}`), { code: 'INVALID_IMAGE', status: 415 });
   }
 
-  // Workspace refs infer MIME from the path; otherwise stage under the detected format.
-  if (relPosix && imageMimeFromPath(relPosix) === loaded.header.mime) {
-    const sha256 = createHash('sha256').update(loaded.bytes).digest('hex');
-    const caption = typeof options.caption === 'string' && options.caption.trim() ? options.caption.trim().slice(0, 512) : '';
-    return {
-      id: `${sha256}.${loaded.header.ext}`,
-      kind: 'workspace',
-      uri: relPosix,
-      mime: loaded.header.mime,
-      bytes: loaded.bytes.length,
-      sha256,
-      ...(loaded.header.width !== undefined ? { width: loaded.header.width } : {}),
-      ...(loaded.header.height !== undefined ? { height: loaded.header.height } : {}),
-      name: basename(relPosix),
-      ...(caption ? { caption } : {}),
-    };
-  }
-
-  return stageWorkspaceAttachmentBytes(workspace, loaded.bytes, {
-    name: options.name || basename(actualPath),
+  const ref = await stageWorkspaceAttachmentBytes(workspace, loaded.bytes, {
+    name: basename(actualPath),
     caption: options.caption,
     maxBytes,
   });
+  const label = cleanName(options.name);
+  return label ? { ...ref, name: label } : ref;
 }
 
 export function isSafeRelativeWorkspacePath(raw) {
@@ -417,100 +386,49 @@ function imageMimeFromPath(filePath) {
 }
 
 function safeWorkspaceImageMime(raw) {
-  return isSafeRelativeWorkspacePath(raw) ? imageMimeFromPath(raw) : undefined;
+  return isSafeRelativeWorkspacePath(raw) && !raw.includes(':') ? imageMimeFromPath(raw) : undefined;
 }
 
-/**
- * Read raw image bytes + mime + sha256 for preview serving (`attachment://...`, bare `<64-hex>.<ext>`, or safe workspace-relative image path).
- */
+/** Staged text is only addressable by its digest. Legacy paths are versioned images, never arbitrary text. */
 export async function readWorkspaceAttachmentBytes(workspace, idOrUri, options = {}) {
   if (typeof idOrUri !== 'string' || !idOrUri.trim()) return undefined;
   const trimmed = idOrUri.trim();
-  const maxBytes = options.maxBytes ?? MAX_ATTACHMENT_IMAGE_BYTES;
-
   const parsed = parseAttachmentUri(trimmed, true);
-  if (parsed) {
-    const stagedFile = stagedFilePath(workspace, parsed);
-    const exists = await stat(stagedFile).catch(() => null);
-    if (!exists?.isFile()) return undefined;
-    const loaded = await readImageFileChecked(stagedFile, parsed.uri, maxBytes).catch(() => undefined);
+  const expected = options.sha256 ?? parsed?.sha256;
+  if (typeof expected !== 'string' || !/^[0-9a-f]{64}$/.test(expected) || (parsed && expected !== parsed.sha256)) return undefined;
+  const mime = parsed?.mime ?? safeWorkspaceImageMime(trimmed);
+  if (!mime) return undefined;
+  try {
+    let filePath;
+    if (parsed) {
+      filePath = await stagedFilePath(workspace, parsed);
+    } else {
+      const root = await realpath(workspace);
+      filePath = resolve(root, trimmed);
+      if (relative(filePath, await realpath(filePath))) return undefined;
+    }
+    const loaded = await readFileChecked(filePath, trimmed, options.maxBytes ?? MAX_ATTACHMENT_IMAGE_BYTES, mime);
     if (!loaded) return undefined;
     const sha256 = createHash('sha256').update(loaded.bytes).digest('hex');
-    if (sha256 !== parsed.sha256) return undefined;
-    return {
-      bytes: loaded.bytes,
-      mime: loaded.header.mime,
-      sha256,
-      name: parsed.id,
-      filePath: stagedFile,
-      ...(loaded.header.width !== undefined ? { width: loaded.header.width } : {}),
-      ...(loaded.header.height !== undefined ? { height: loaded.header.height } : {}),
-    };
+    if (sha256 !== expected) return undefined;
+    return { bytes: loaded.bytes, ...loaded.header, sha256, name: basename(filePath), filePath };
+  } catch {
+    return undefined;
   }
-
-  if (isAttachmentUri(trimmed)) return undefined;
-  if (!safeWorkspaceImageMime(trimmed)) return undefined;
-
-  const rootReal = await realpath(workspace).catch(() => '');
-  if (!rootReal) return undefined;
-  const fullPath = await realpath(resolve(rootReal, trimmed)).catch(() => '');
-  if (!fullPath) return undefined;
-  const rel = relative(rootReal, fullPath);
-  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return undefined;
-  if (rel.split(sep).some((p) => p.startsWith('.') || RESERVED_PART_RE.test(p))) return undefined;
-
-  const loaded = await readImageFileChecked(fullPath, trimmed, maxBytes).catch(() => undefined);
-  if (!loaded) return undefined;
-  const sha256 = createHash('sha256').update(loaded.bytes).digest('hex');
-  return {
-    bytes: loaded.bytes,
-    mime: loaded.header.mime,
-    sha256,
-    name: basename(fullPath),
-    filePath: fullPath,
-    ...(loaded.header.width !== undefined ? { width: loaded.header.width } : {}),
-    ...(loaded.header.height !== undefined ? { height: loaded.header.height } : {}),
-  };
 }
 
-/**
- * Resolve a local filesystem path for an attachment without transferring image bytes over IPC.
- */
-export async function resolveWorkspaceAttachmentFileInfo(workspace, idOrUri) {
-  if (typeof idOrUri !== 'string' || !idOrUri.trim()) return undefined;
-  const trimmed = idOrUri.trim();
-  const parsed = parseAttachmentUri(trimmed, true);
-  if (parsed) {
-    const stagedFile = stagedFilePath(workspace, parsed);
-    const info = await stat(stagedFile).catch(() => null);
-    if (!info?.isFile()) return undefined;
-    return {
-      id: parsed.id,
-      uri: parsed.uri,
-      mime: parsed.mime,
-      sha256: parsed.sha256,
-      bytes: info.size,
-      filePath: stagedFile,
-    };
-  }
-  if (isAttachmentUri(trimmed) || !safeWorkspaceImageMime(trimmed)) return undefined;
-  const rootReal = await realpath(workspace).catch(() => '');
-  if (!rootReal) return undefined;
-  const fullPath = await realpath(resolve(rootReal, trimmed)).catch(() => '');
-  if (!fullPath) return undefined;
-  const rel = relative(rootReal, fullPath);
-  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return undefined;
-  if (rel.split(sep).some((p) => p.startsWith('.') || RESERVED_PART_RE.test(p))) return undefined;
-  const info = await stat(fullPath).catch(() => null);
-  if (!info?.isFile()) return undefined;
-  const mime = imageMimeFromPath(fullPath);
-  if (!mime) return undefined;
+/** Resolve a verified local file without transferring its bytes over IPC. */
+export async function resolveWorkspaceAttachmentFileInfo(workspace, idOrUri, sha256) {
+  const loaded = await readWorkspaceAttachmentBytes(workspace, idOrUri, { sha256 });
+  if (!loaded) return undefined;
+  const parsed = parseAttachmentUri(idOrUri, true);
   return {
-    id: basename(fullPath),
-    uri: rel.split(sep).join('/'),
-    mime,
-    bytes: info.size,
-    filePath: fullPath,
+    id: parsed?.id ?? loaded.name,
+    uri: parsed?.uri ?? idOrUri,
+    mime: loaded.mime,
+    sha256: loaded.sha256,
+    bytes: loaded.bytes.length,
+    filePath: loaded.filePath,
   };
 }
 
@@ -538,73 +456,59 @@ export function sanitizeAttachmentRefs(rawList, options = {}) {
     if (!rawUri || /^data:/i.test(rawUri) || /^data:/i.test(rawId) || rawUri.length > 1024 || rawId.length > 256) {
       throw Object.assign(new Error('Invalid attachment URI (base64 data URLs are forbidden)'), { code: 'INVALID_ATTACHMENTS', status: 400 });
     }
-    const parsedStaged = parseAttachmentUri(rawUri, false) || (item.kind === 'staged' ? parseAttachmentUri(rawId, true) : undefined);
-    if (parsedStaged) {
-      const sha256 = typeof item.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(item.sha256.trim())
-        ? item.sha256.trim().toLowerCase()
-        : parsedStaged.sha256;
-      if (sha256 !== parsedStaged.sha256) {
-        throw Object.assign(new Error('Staged attachment sha256 mismatch'), { code: 'INVALID_ATTACHMENTS', status: 400 });
-      }
-      const bytes = typeof item.bytes === 'number' && Number.isFinite(item.bytes) && item.bytes >= 0
-        ? Math.floor(item.bytes)
-        : 0;
-      if (bytes > MAX_ATTACHMENT_IMAGE_BYTES) {
-        throw Object.assign(new Error('Attachment exceeds 8 MiB size limit'), { code: 'IMAGE_TOO_LARGE', status: 413 });
-      }
-      const width = typeof item.width === 'number' && Number.isFinite(item.width) && item.width > 0 ? Math.floor(item.width) : undefined;
-      const height = typeof item.height === 'number' && Number.isFinite(item.height) && item.height > 0 ? Math.floor(item.height) : undefined;
-      const name = typeof item.name === 'string' && item.name.trim() && !/^data:/i.test(item.name.trim())
-        ? basename(item.name.trim()).slice(0, 180)
-        : undefined;
-      const caption = typeof item.caption === 'string' && item.caption.trim() && !/^data:/i.test(item.caption.trim())
-        ? item.caption.trim().slice(0, 512)
-        : undefined;
-      out.push({
-        id: parsedStaged.id,
-        kind: 'staged',
-        uri: parsedStaged.uri,
-        mime: parsedStaged.mime,
-        bytes,
-        sha256: parsedStaged.sha256,
-        ...(width !== undefined ? { width } : {}),
-        ...(height !== undefined ? { height } : {}),
-        ...(name ? { name } : {}),
-        ...(caption ? { caption } : {}),
-      });
-      continue;
+    const staged = parseAttachmentUri(rawUri);
+    const mime = staged?.mime ?? safeWorkspaceImageMime(rawUri);
+    const sha256 = typeof item.sha256 === 'string' ? item.sha256.trim().toLowerCase() : staged?.sha256;
+    const kind = staged ? 'staged' : 'workspace';
+    if (!mime || (item.kind !== undefined && item.kind !== kind)) {
+      throw Object.assign(new Error('Invalid workspace attachment path or kind'), { code: 'INVALID_ATTACHMENTS', status: 400 });
     }
-
-    const mime = safeWorkspaceImageMime(rawUri);
-    if (!mime) {
-      throw Object.assign(new Error(`Invalid workspace attachment path: ${rawUri}`), { code: 'INVALID_ATTACHMENTS', status: 400 });
+    if (!/^[0-9a-f]{64}$/.test(sha256) || (staged && sha256 !== staged.sha256)
+      || (item.mime !== undefined && item.mime !== mime) || (staged && rawId && rawId !== staged.id)) {
+      throw Object.assign(new Error('Invalid attachment version or format'), { code: 'INVALID_ATTACHMENTS', status: 400 });
     }
-    const cleanRel = rawUri.replaceAll('\\', '/');
-    const sha256 = typeof item.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(item.sha256.trim())
-      ? item.sha256.trim().toLowerCase()
-      : '';
-    const id = rawId && !/^data:/i.test(rawId) ? rawId : (sha256 ? `${sha256}.${MIME_TO_CANONICAL_EXT[mime]}` : cleanRel);
-    const bytes = typeof item.bytes === 'number' && Number.isFinite(item.bytes) && item.bytes >= 0 ? Math.floor(item.bytes) : 0;
-    const width = typeof item.width === 'number' && Number.isFinite(item.width) && item.width > 0 ? Math.floor(item.width) : undefined;
-    const height = typeof item.height === 'number' && Number.isFinite(item.height) && item.height > 0 ? Math.floor(item.height) : undefined;
-    const name = typeof item.name === 'string' && item.name.trim() && !/^data:/i.test(item.name.trim())
-      ? basename(item.name.trim()).slice(0, 180)
-      : basename(cleanRel);
-    const caption = typeof item.caption === 'string' && item.caption.trim() && !/^data:/i.test(item.caption.trim())
-      ? item.caption.trim().slice(0, 512)
-      : undefined;
+    const bytes = Number.isSafeInteger(item.bytes) && item.bytes >= 0 ? item.bytes : 0;
+    if (bytes > MAX_ATTACHMENT_IMAGE_BYTES) {
+      throw Object.assign(new Error('Attachment exceeds 8 MiB size limit'), { code: 'IMAGE_TOO_LARGE', status: 413 });
+    }
+    const uri = staged?.uri ?? rawUri.replaceAll('\\', '/');
+    const name = cleanName(item.name) || (staged ? undefined : cleanName(uri));
+    const caption = typeof item.caption === 'string' && !/^data:/i.test(item.caption.trim())
+      ? item.caption.trim().slice(0, 512) : undefined;
     out.push({
-      id,
-      kind: 'workspace',
-      uri: cleanRel,
-      mime,
-      bytes,
-      sha256,
-      ...(width !== undefined ? { width } : {}),
-      ...(height !== undefined ? { height } : {}),
+      id: staged?.id ?? `${sha256}.${MIME_TO_CANONICAL_EXT[mime]}`,
+      kind, uri, mime, bytes, sha256,
+      ...(mime !== 'text/plain' && Number.isSafeInteger(item.width) && item.width > 0 ? { width: item.width } : {}),
+      ...(mime !== 'text/plain' && Number.isSafeInteger(item.height) && item.height > 0 ? { height: item.height } : {}),
       ...(name ? { name } : {}),
       ...(caption ? { caption } : {}),
     });
+  }
+  return out;
+}
+
+/** Verify the whole submission before dispatch. Re-freeze legacy images using the exact bytes checked. */
+export async function prepareAttachmentRefs(workspace, rawList) {
+  const refs = sanitizeAttachmentRefs(rawList);
+  if (!refs) return undefined;
+  const out = [];
+  for (const ref of refs) {
+    const loaded = await readWorkspaceAttachmentBytes(workspace, ref.uri, { sha256: ref.sha256 });
+    if (!loaded || loaded.mime !== ref.mime) {
+      throw Object.assign(new Error('Attachment unavailable or version changed'), { code: 'ATTACHMENT_NOT_FOUND', status: 404 });
+    }
+    if (ref.kind === 'workspace') {
+      out.push(await stageWorkspaceAttachmentBytes(workspace, loaded.bytes, ref));
+      continue;
+    }
+    if (!ref.name) {
+      try {
+        const file = await readFileChecked(`${loaded.filePath}.json`, 'attachment name', 2048, 'text/plain');
+        const stored = file && cleanName(JSON.parse(file.bytes.toString('utf8'))?.name);
+        if (stored) ref.name = stored;
+      } catch { /* Optional name metadata is not part of the snapshot. */ }
+    }
+    out.push({ ...ref, bytes: loaded.bytes.length, ...(loaded.width ? { width: loaded.width, height: loaded.height } : {}) });
   }
   return out;
 }

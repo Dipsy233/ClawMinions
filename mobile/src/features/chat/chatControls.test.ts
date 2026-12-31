@@ -4,7 +4,11 @@ import { initialView } from '@claw-view';
 import { canAnswerInRoom, questionKey } from '@claw-web/lib/chatModel';
 import { memberActivity } from '@claw-web/lib/format';
 import { canReadRoom, mobileDelivery, submissionKey } from './chatControls';
-import { answerDraftKey, beginMobileDraftSend, buildMobileDraftKey, getMobileRoomDraft, updateMobileDraft } from './mobileDrafts';
+import {
+  answerDraftKey, beginMobileDraftSend, buildMobileDraftKey, collectMobileAttachments,
+  forwardMobileAttachments, getMobileRoomDraft, updateMobileDraft,
+} from './mobileDrafts';
+import type { AttachmentRef, MobileDraftAttachment } from '../../types/lan';
 import { hydrateRuntimeSnapshot } from '../connection/runtimeSnapshot';
 
 function collaboration() {
@@ -111,4 +115,41 @@ test('only the visible, synchronized and unfiltered tail advances unread positio
   assert.equal(canReadRoom(true, false, true, ''), false);
   assert.equal(canReadRoom(true, true, false, ''), false);
   assert.equal(canReadRoom(true, true, true, 'query'), false);
+  assert.equal(canReadRoom(true, true, true, '', true), false);
+});
+
+test('forward appends full versioned refs without quoting or retargeting; only local photos upload', async () => {
+  const key = buildMobileDraftKey('run', 'team', 'pc');
+  const local: MobileDraftAttachment = {
+    localId: 'upload', name: 'photo.png', mime: 'image/png', bytes: new Uint8Array([1]), previewUrl: 'local',
+  };
+  const image: AttachmentRef = {
+    id: 'photo', kind: 'workspace', uri: 'photo.png', mime: 'image/png', sha256: 'a'.repeat(64), bytes: 128,
+  };
+  const changed = { ...image, sha256: 'b'.repeat(64) };
+  const id = `${'c'.repeat(64)}.txt`;
+  const text: AttachmentRef = {
+    id, kind: 'staged', uri: `attachment://${id}`, sha256: 'c'.repeat(64), mime: 'text/plain',
+    bytes: 7, name: 'notes.md', caption: 'review',
+  };
+  updateMobileDraft(key, { targetId: 'a', text: 'keep', attachments: [local] });
+  forwardMobileAttachments(key, 'A', [image, text]);
+  forwardMobileAttachments(key, 'A', [{ ...image, name: 'alias' }, changed, text]);
+  assert.throws(() => forwardMobileAttachments(key, 'A', [{ ...image, sha256: undefined }]), /版本/);
+  let items: MobileDraftAttachment[] = [];
+  updateMobileDraft(key, draft => {
+    assert.equal(draft.targetId, 'a');
+    assert.equal(draft.text, 'keep');
+    assert.equal(draft.replyTo, undefined);
+    items = draft.attachments!;
+    return { text: '' };
+  });
+  assert.equal(items.length, 4);
+  let uploads = 0;
+  const upload = async () => { uploads++; return { ...image, id: 'uploaded' }; };
+  await assert.rejects(collectMobileAttachments(items, 'B', () => {}, upload), /跨工作区/);
+  assert.equal(uploads, 0);
+  const refs = await collectMobileAttachments(items, 'A', () => {}, upload);
+  assert.deepEqual(refs, [{ ...image, id: 'uploaded' }, image, text, changed]);
+  assert.equal(uploads, 1);
 });

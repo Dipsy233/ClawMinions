@@ -8,11 +8,12 @@ import {
 } from '@claw-web/lib/chatModel';
 import type { TouchedFileEntry } from '@claw-web/lib/format';
 import { formatAttachmentBytes } from '@claw-web/lib/imageResize';
+import { isSupportedAttachment } from '@claw-web/lib/attachments';
 import { useUserPreferences } from '@claw-web/lib/preferences';
 import { buildSlashSuggestions, type SlashSuggestion, type SlashSuggestionContext } from '../../shell/slashCommands';
-import { isTauriRuntime, transport, type SessionRoutingOptions } from '../../bridge/transport';
+import type { SessionRoutingOptions } from '../../bridge/transport';
 import type { AttachmentRef, StagedDraftAttachment } from '../../bridge/types';
-import { releasePreview, stageDesktopImageBlobs, stageDesktopImagePaths, useComposerFiles } from './useComposerFiles';
+import { mergeAttachments, releasePreview, useComposerFiles } from './useComposerFiles';
 import { Avatar } from '@claw-web/components/Avatar';
 import { Icon } from '@claw-web/components/Icons';
 import { IdentityTag } from '@claw-web/components/Mentions';
@@ -55,6 +56,7 @@ export interface Draft {
 export interface ComposerHandle {
   mention: (id: string) => void;
   quoteReply: (ref: ReplyQuoteRef, targetId: string | undefined) => void;
+  forwardAttachments: (items: AttachmentRef[], workspace: string | undefined) => void;
 }
 
 interface ChatComposerProps {
@@ -155,19 +157,19 @@ export function ComposerAttachmentStrip({
 }) {
   if (attachments.length === 0) return null;
   return (
-    <div className="composer-att-strip" aria-label="已添加图片附件">
+    <div className="composer-att-strip" aria-label="已添加附件">
       {attachments.map((att, idx) => {
         const label = att.name || att.uri.replace(/^attachment:\/\//, '').slice(0, 18);
         const dims = att.width && att.height ? `${att.width}×${att.height}` : '';
         const size = att.bytes > 0 ? formatAttachmentBytes(att.bytes) : '';
-        const meta = [dims, size].filter(Boolean).join(' · ');
+        const meta = [att.mime === 'text/plain' ? '文本文件' : dims, size].filter(Boolean).join(' · ');
         return (
           <div key={`${att.id}_${idx}`} className="composer-att-chip" title={`${label}${meta ? ` (${meta})` : ''}`}>
             <div className="composer-att-thumb">
               {att.previewUrl ? (
                 <img src={att.previewUrl} alt={label} />
               ) : (
-                <Icon name="image" className="ico-xs" />
+                <Icon name={att.mime === 'text/plain' ? 'file' : 'image'} className="ico-xs" />
               )}
             </div>
             <div className="composer-att-copy">
@@ -273,13 +275,13 @@ export function ChatComposer({
   const liveDropTarget = useRef(dropTarget);
   useLayoutEffect(() => { liveDropTarget.current = dropTarget; }, [dropTarget]);
   const { canAttach, dragOver, dragHandlers, onPaste, staging, pickImage } = useComposerFiles({
-    area, routing, workspacePath, disabled: !canMessage, imageCount: attachments.length,
+    area, routing, workspacePath, disabled: !canMessage,
     onReady: addFiles, onError,
   });
   const canSend = !sending && !staging && !busy && hasPayload && (isSlash || (canMessage && !targetWarning));
 
   const effectiveModelName = selectedRecipients.map((m) => m?.modelName || targetModelName).find(isLikelyTextOnlyModel);
-  const showVisionHint = attachments.length > 0 && effectiveModelName;
+  const showVisionHint = attachments.some(att => att.mime.startsWith('image/')) && effectiveModelName;
 
   const currentCommand = commands.findIndex((c) => c.current);
   useLayoutEffect(() => {
@@ -299,19 +301,16 @@ export function ChatComposer({
     return () => document.removeEventListener('pointerdown', close);
   }, [open, actionsOpen]);
 
-  function addFiles(images: StagedDraftAttachment[], paths: string[], drop: boolean) {
+  function addFiles(items: StagedDraftAttachment[], paths: string[], drop: boolean) {
     const current = draftRef.current;
     const cur = current ?? { text: '' };
-    if (paths.length && cur.text.trimStart().startsWith('/')) {
-      images.forEach(releasePreview);
-      onError?.('请先完成斜杠命令，再拖入文件。');
+    if (cur.text.trimStart().startsWith('/')) {
+      items.forEach(releasePreview);
+      onError?.('请先完成斜杠命令，再添加文件。');
       return;
     }
-    const merged = [...(cur.attachments ?? [])];
-    for (const image of images) {
-      if (merged.some(item => item.uri === image.uri)) releasePreview(image);
-      else merged.push(image);
-    }
+    const merged = mergeAttachments(cur.attachments, items, onError);
+    if (!merged) return;
     const next: Draft = {
       ...cur,
       text: [cur.text, ...paths.map(path => `文件：${path}`)].filter(Boolean).join('\n'),
@@ -402,7 +401,20 @@ export function ChatComposer({
     requestAnimationFrame(() => input.current?.focus());
   }
 
-  useImperativeHandle(ref, () => ({ mention: selectMember, quoteReply }));
+  function forwardAttachments(items: AttachmentRef[], workspace: string | undefined) {
+    if (!canMessage) return;
+    if (!workspace || workspace !== (routing?.workspaceKey || workspacePath)) {
+      onError?.('不能跨工作区转发附件。');
+      return;
+    }
+    if (!items.every(isSupportedAttachment)) {
+      onError?.('附件类型不支持或缺少版本信息，无法转发。');
+      return;
+    }
+    addFiles(items, [], false);
+  }
+
+  useImperativeHandle(ref, () => ({ mention: selectMember, quoteReply, forwardAttachments }));
 
   async function pickCommand(item: SlashSuggestion, complete = false) {
     if (sending) return;
@@ -756,9 +768,14 @@ export function AnswerComposer({
   name, choices, selected, note, attachments = [], routing, workspacePath, onError, onSelect, onNote, onAttachments, onSend,
 }: AnswerComposerProps) {
   const [sending, setSending] = useState(false);
-  const [staging, setStaging] = useState(false);
   const input = useAnswerSize(note, 140);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const { onPaste, staging, pickImage } = useComposerFiles({
+    routing, workspacePath, disabled: sending || !onAttachments, onError,
+    onReady(items) {
+      const merged = mergeAttachments(attachments, items, onError);
+      if (merged) onAttachments?.(merged);
+    },
+  });
   const canSend = !sending && !staging && (!!selected || !!note.trim() || attachments.length > 0);
   const send = async () => {
     if (!canSend) return;
@@ -769,26 +786,6 @@ export function AnswerComposer({
       setSending(false);
     }
   };
-
-  async function handleAttachClick() {
-    if (!onAttachments || sending || staging) return;
-    if (isTauriRuntime()) {
-      setStaging(true);
-      try {
-        const paths = await transport.pickImageFiles(workspacePath);
-        if (paths.length) {
-          const staged = await stageDesktopImagePaths(paths, routing);
-          onAttachments([...attachments, ...staged].slice(0, 12));
-        }
-      } catch (err) {
-        onError?.(err instanceof Error ? err.message : String(err));
-      } finally {
-        setStaging(false);
-      }
-      return;
-    }
-    fileInputRef.current?.click();
-  }
 
   return (
     <div className="inbar answer-card">
@@ -814,62 +811,29 @@ export function AnswerComposer({
         <ComposerAttachmentStrip
           attachments={attachments}
           disabled={sending || staging}
-          onRemove={(idx) => onAttachments(attachments.filter((_, i) => i !== idx))}
+          onRemove={(idx) => {
+            releasePreview(attachments[idx]!);
+            onAttachments(attachments.filter((_, i) => i !== idx));
+          }}
         />
       )}
       <div className="answer-foot">
         {onAttachments && (
-          <>
-            <button
-              type="button"
-              className={`slash-btn ${attachments.length ? 'on' : ''}`}
-              disabled={sending || staging}
-              title="添加图片附件（也可粘贴图片）"
-              onClick={() => void handleAttachClick()}
-            >
-              <Icon name="image" /> {staging ? '…' : attachments.length ? `${attachments.length}` : ''}
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/gif,image/webp"
-              multiple
-              hidden
-              onChange={(e) => {
-                const files = e.target.files ? Array.from(e.target.files) : [];
-                e.target.value = '';
-                if (!files.length || !onAttachments) return;
-                setStaging(true);
-                void stageDesktopImageBlobs(files.map((f) => ({ blob: f, name: f.name })), routing)
-                  .then((staged) => onAttachments([...attachments, ...staged].slice(0, 12)))
-                  .catch((err) => onError?.(err instanceof Error ? err.message : String(err)))
-                  .finally(() => setStaging(false));
-              }}
-            />
-          </>
+          <button
+            type="button"
+            className={`slash-btn ${attachments.length ? 'on' : ''}`}
+            disabled={sending || staging}
+            title="添加图片附件（也可粘贴图片）"
+            onClick={() => void pickImage()}
+          >
+            <Icon name="image" /> {staging ? '…' : attachments.length ? `${attachments.length}` : ''}
+          </button>
         )}
         <textarea
           ref={input} rows={1} value={note} readOnly={sending}
           aria-label={`回复 ${name}`}
           placeholder={selected ? '补充说明（可选，支持粘贴图片）' : '输入你的回复（支持粘贴图片）…'}
-          onPaste={(e) => {
-            if (!onAttachments || sending || staging) return;
-            const items = Array.from(e.clipboardData?.items ?? []);
-            const blobs: Array<{ blob: Blob; name?: string }> = [];
-            for (const it of items) {
-              if (it.kind === 'file' && it.type.startsWith('image/')) {
-                const f = it.getAsFile();
-                if (f) blobs.push({ blob: f, name: f.name || `clipboard-${Date.now()}.png` });
-              }
-            }
-            if (!blobs.length) return;
-            e.preventDefault();
-            setStaging(true);
-            void stageDesktopImageBlobs(blobs, routing)
-              .then((staged) => onAttachments([...attachments, ...staged].slice(0, 12)))
-              .catch((err) => onError?.(err instanceof Error ? err.message : String(err)))
-              .finally(() => setStaging(false));
-          }}
+          onPaste={onPaste}
           onChange={(e) => onNote(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {

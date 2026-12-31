@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { LanAttachmentAccess } from './attachment-access.mjs';
 import { serveMobileWeb } from './mobile-web.mjs';
 import { networkInterfaces } from 'node:os';
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
@@ -7,7 +8,7 @@ import { realpath, stat } from 'node:fs/promises';
 import { resolve, relative, isAbsolute } from 'node:path';
 import {
   MAX_ATTACHMENT_IMAGE_BYTES,
-  readWorkspaceAttachmentBytes,
+  parseAttachmentUri,
   stageWorkspaceAttachmentBytes,
 } from '../media/attachments.mjs';
 
@@ -231,7 +232,7 @@ const shouldDeliverToStream = (sub, entry) => {
   return false;
 };
 /** Independent transport. All runtime access is injected by the existing desktop bridge. */
-export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMeta, getRunSnapshot, workspace, resolveWorkspace, mobileWebRoot, allowedOrigins = ORIGINS, tokenTtlMs, pairingTtlMs = 5 * 60 * 1000, replayLimit = 1000, maxClients = 8, configPath } = {}) {
+export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMeta, getRunSnapshot, workspace, resolveWorkspace, workspaceKeyFor, attachmentAccess = new LanAttachmentAccess(), redactAttachment, mobileWebRoot, allowedOrigins = ORIGINS, tokenTtlMs, pairingTtlMs = 5 * 60 * 1000, replayLimit = 1000, maxClients = 8, configPath } = {}) {
   if (![getSnapshot, getSessionId, dispatch].every(fn => typeof fn === 'function')) throw new TypeError('getSnapshot, getSessionId and dispatch are required');
   let servers = [], endpoints = [], sequence = 0, queue = Promise.resolve();
   const preferences = readLanPreferences(configPath, maxClients);
@@ -418,6 +419,7 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
           ...(decodedName ? { name: decodedName } : {}),
           ...(caption ? { caption } : {}),
         });
+        attachmentAccess.record(workspaceKeyFor?.(root) ?? root, attachment);
         return json(res, 200, { attachment: sanitize(attachment) });
       }
       if (req.method === 'GET' && url.pathname.startsWith('/v1/attachments/')) {
@@ -431,14 +433,16 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
           throw fail('INVALID_ATTACHMENT', 'Invalid attachment identifier', 400);
         }
         const root = await resolveLanWorkspaceRoot(url, req.headers);
-        const loaded = await readWorkspaceAttachmentBytes(root, targetId);
-        if (!loaded) throw fail('ATTACHMENT_NOT_FOUND', 'Attachment not found', 404);
+        const loaded = await attachmentAccess.read(root, workspaceKeyFor?.(root) ?? root, targetId,
+          url.searchParams.get('sha256'), redactAttachment);
+        res.appendHeader('Vary', 'Authorization');
+        const cache = parseAttachmentUri(targetId, true) ? 'private, max-age=31536000, immutable' : 'private, no-store';
         const etag = `"${loaded.sha256}"`;
         const inm = req.headers['if-none-match'];
         if (typeof inm === 'string' && inm.split(',').map((s) => s.trim()).some((tag) => tag === etag || tag === `W/${etag}` || tag === '*')) {
           res.writeHead(304, {
             ETag: etag,
-            'Cache-Control': 'private, max-age=31536000, immutable',
+            'Cache-Control': cache,
           });
           return res.end();
         }
@@ -446,7 +450,7 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
           'Content-Type': loaded.mime,
           'Content-Length': String(loaded.bytes.length),
           ETag: etag,
-          'Cache-Control': 'private, max-age=31536000, immutable',
+          'Cache-Control': cache,
         });
         return res.end(loaded.bytes);
       }

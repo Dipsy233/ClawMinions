@@ -3,7 +3,8 @@ import type { DragDropEvent } from '@tauri-apps/api/webview';
 import { prepareImageForUpload } from '@claw-web/lib/imageResize';
 import { isTauriRuntime, transport, type SessionRoutingOptions } from '../../bridge/transport';
 import type { StagedDraftAttachment } from '../../bridge/types';
-import { rememberDesktopAttachmentPreview } from '../../ui/AttachmentCards';
+import { attachmentVersion } from '@claw-web/lib/attachments';
+import { previewKey, readPreview, rememberPreview, type AttachmentRouting } from '../../ui/attachmentPreview';
 
 const IMAGE_PATH_RE = /\.(?:png|jpe?g|gif|webp)$/i;
 
@@ -11,9 +12,33 @@ export function releasePreview(attachment: StagedDraftAttachment) {
   if (attachment.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(attachment.previewUrl);
 }
 
-export async function stageDesktopImageBlobs(
+const ATTACHMENT_LIMIT = 12;
+
+/** Append a complete batch or none. Preserve existing refs, including their preview URL ownership. */
+export function mergeAttachments(
+  existing: StagedDraftAttachment[] = [],
+  batch: StagedDraftAttachment[],
+  onError?: (message: string) => void,
+): StagedDraftAttachment[] | undefined {
+  const keys = new Set(existing.map(attachmentVersion));
+  const merged = [...existing];
+  for (const item of batch) {
+    const key = attachmentVersion(item);
+    if (keys.has(key)) releasePreview(item);
+    else {
+      keys.add(key);
+      merged.push(item);
+    }
+  }
+  if (merged.length <= ATTACHMENT_LIMIT) return merged;
+  merged.slice(existing.length).forEach(releasePreview);
+  onError?.(`每条消息最多 ${ATTACHMENT_LIMIT} 个附件，本次未添加。`);
+  return undefined;
+}
+
+async function stageDesktopImageBlobs(
   blobs: Array<{ blob: Blob; name?: string }>,
-  routing?: SessionRoutingOptions,
+  routing?: AttachmentRouting,
 ): Promise<StagedDraftAttachment[]> {
   if (!isTauriRuntime()) throw new Error('当前浏览器无法连接本机桥接，请打开桌面端上传附件。');
   const out: StagedDraftAttachment[] = [];
@@ -21,7 +46,7 @@ export async function stageDesktopImageBlobs(
     for (const item of blobs) {
       const prepared = await prepareImageForUpload(item.blob, { name: item.name });
       const staged = await transport.stageAttachmentBlob(prepared.blob, { ...routing, name: prepared.name });
-      rememberDesktopAttachmentPreview(staged.uri, prepared.blob, routing?.workspaceKey);
+      rememberPreview(previewKey(staged, routing), prepared.blob);
       out.push({ ...staged, previewUrl: URL.createObjectURL(prepared.blob) });
     }
     return out;
@@ -31,7 +56,7 @@ export async function stageDesktopImageBlobs(
   }
 }
 
-export async function stageDesktopImagePaths(paths: string[], routing?: SessionRoutingOptions) {
+async function stageDesktopImagePaths(paths: string[], routing?: AttachmentRouting) {
   const out: StagedDraftAttachment[] = [];
   try {
     for (const filePath of paths) {
@@ -39,9 +64,8 @@ export async function stageDesktopImagePaths(paths: string[], routing?: SessionR
       const staged = await transport.stageAttachmentPath(filePath, routing);
       let previewUrl: string | undefined;
       try {
-        const loaded = await transport.readAttachmentBlob(staged.uri, routing);
+        const loaded = await readPreview(staged, routing);
         previewUrl = URL.createObjectURL(loaded);
-        rememberDesktopAttachmentPreview(staged.uri, loaded, routing?.workspaceKey);
       } catch {
         /* optional preview */
       }
@@ -55,17 +79,16 @@ export async function stageDesktopImagePaths(paths: string[], routing?: SessionR
 }
 
 interface ComposerFiles {
-  area: RefObject<HTMLDivElement | null>;
+  area?: RefObject<HTMLDivElement | null>;
   routing?: SessionRoutingOptions;
   workspacePath?: string;
   disabled: boolean;
-  imageCount: number;
   onReady: (images: StagedDraftAttachment[], paths: string[], drop: boolean) => void;
   onError?: (message: string) => void;
 }
 
 /** Only a deliberate drop inside this composer can send. Picker and paste always stage. */
-export function useComposerFiles({ area, routing, workspacePath, disabled, imageCount, onReady, onError }: ComposerFiles) {
+export function useComposerFiles({ area, routing, workspacePath, disabled, onReady, onError }: ComposerFiles) {
   const [staging, setStaging] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const pending = useRef<AbortController | null>(null);
@@ -102,8 +125,8 @@ export function useComposerFiles({ area, routing, workspacePath, disabled, image
           throw new Error('请从系统文件管理器拖入文件。');
         }
       }
-      if (files.length > 12 || imageCount + pictures.length + blobs.length > 12) {
-        throw new Error('一次最多添加 12 个文件，每条消息最多 12 张图片。');
+      if (files.length > ATTACHMENT_LIMIT) {
+        throw new Error(`一次最多添加 ${ATTACHMENT_LIMIT} 个文件。`);
       }
       const references: string[] = [];
       for (const path of paths) {
@@ -111,9 +134,10 @@ export function useComposerFiles({ area, routing, workspacePath, disabled, image
         if (signal.aborted) return;
         references.push(file.path);
       }
+      const previewRouting = { ...routing, workspacePath };
       const images = blobs.length
-        ? await stageDesktopImageBlobs(blobs.map(blob => ({ blob, name: blob.name })), routing)
-        : await stageDesktopImagePaths(pictures, routing);
+        ? await stageDesktopImageBlobs(blobs.map(blob => ({ blob, name: blob.name })), previewRouting)
+        : await stageDesktopImagePaths(pictures, previewRouting);
       if (signal.aborted) images.forEach(releasePreview);
       else onReady(images, references, drop);
     } catch (error) {
@@ -128,7 +152,7 @@ export function useComposerFiles({ area, routing, workspacePath, disabled, image
 
   // Suggestions are descendants too, but their popups are outside the drop zone.
   function insideComposer(x: number, y: number) {
-    const shell = area.current;
+    const shell = area?.current;
     if (!shell) return false;
     const rect = shell.getBoundingClientRect();
     return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
@@ -139,7 +163,7 @@ export function useComposerFiles({ area, routing, workspacePath, disabled, image
   const handleNative = useRef<(payload: DragDropEvent) => void>(null);
   useLayoutEffect(() => {
     handleNative.current = payload => {
-      if (!canAttach || payload.type === 'leave' || !area.current) return setDragOver(false);
+      if (!canAttach || payload.type === 'leave' || !area?.current) return setDragOver(false);
       const x = payload.position.x / window.devicePixelRatio;
       const y = payload.position.y / window.devicePixelRatio;
       const inside = insideComposer(x, y);
@@ -148,7 +172,7 @@ export function useComposerFiles({ area, routing, workspacePath, disabled, image
     };
   });
   useEffect(() => {
-    if (!isTauriRuntime()) return;
+    if (!area || !isTauriRuntime()) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     void import('@tauri-apps/api/webview').then(async ({ getCurrentWebview }) => {
@@ -163,7 +187,7 @@ export function useComposerFiles({ area, routing, workspacePath, disabled, image
       disposed = true;
       unlisten?.();
     };
-  }, []);
+  }, [area]);
 
   const dragHandlers: React.HTMLAttributes<HTMLDivElement> = {
     onDragOver(e) {

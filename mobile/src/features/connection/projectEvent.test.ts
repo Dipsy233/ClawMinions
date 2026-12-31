@@ -26,6 +26,11 @@ test('projectEvent preserves lazy AttachmentRef metadata on user and peer messag
     height: 600,
     name: 'screenshot.png',
   };
+  const id = `${'b'.repeat(64)}.txt`;
+  const text = {
+    id, kind: 'staged', uri: `attachment://${id}`, sha256: 'b'.repeat(64), mime: 'text/plain',
+    bytes: 101, name: 'readme.md', caption: '版本说明',
+  };
   projectEvent(view, {
     seq: 1,
     type: 'runtime.start',
@@ -37,13 +42,14 @@ test('projectEvent preserves lazy AttachmentRef metadata on user and peer messag
     type: 'mailbox.send',
     timestamp: new Date().toISOString(),
     minionId: 'orchestrator',
-    data: { from: 'orchestrator', to: 'user', content: 'Fixed layout', attachments: [att] },
+    data: { from: 'orchestrator', to: 'user', content: '[Attachments]', attachments: [att, text] },
   }, {});
 
   assert.equal(view.items.length, 2);
   assert.equal(view.items[0]?.attachments?.[0]?.uri, att.uri);
   assert.equal(view.items[0]?.attachments?.[0]?.width, 800);
-  assert.equal(view.items[1]?.attachments?.[0]?.name, 'screenshot.png');
+  assert.equal(view.items[1]?.text, '');
+  assert.deepEqual(view.items[1]?.attachments, [att, text]);
 });
 
 test('LAN reconnect retains snapshot-only files without crediting the first member and replaces them on session switch', () => {

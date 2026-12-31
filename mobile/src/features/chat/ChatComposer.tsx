@@ -2,7 +2,7 @@ import { useRef, type CSSProperties, type RefObject } from 'react';
 import type { Member, RunView } from '@claw-view';
 import { getAskerIds, getAskerLabel, type ReplyQuoteRef } from '@claw-web/lib/chatModel';
 import { actorLabel, extractQuestionChoices, memberStatusText } from '@claw-web/lib/format';
-import { formatAttachmentBytes } from '@claw-web/lib/imageResize';
+import { formatAttachmentBytes, SUPPORTED_IMAGE_MIMES } from '@claw-web/lib/imageResize';
 import {
   findIdentityById,
   findIdentityByName,
@@ -186,7 +186,7 @@ export function ChatComposer({
                   引用 @{replyQuote.senderName}
                 </strong>
               )}
-              <span>{replyQuote.excerpt || '[图片]'}</span>
+              <span>{replyQuote.excerpt || '[附件]'}</span>
             </div>
             {onClearReplyQuote && (
               <button
@@ -246,18 +246,22 @@ export function ChatComposer({
         )}
 
         {attachments.length > 0 && (
-          <div className="mobile-att-strip" aria-label="待发送图片附件">
+          <div className="mobile-att-strip" aria-label="待发送附件">
             {attachments.map(att => {
-              const dims = att.width && att.height ? `${att.width}×${att.height}` : '';
-              const size = formatAttachmentBytes(att.bytes.length);
-              const meta = [dims, size].filter(Boolean).join(' · ');
+              const info = 'ref' in att ? att.ref : att;
+              const name = info.name || ('uri' in info ? info.uri : '图片');
+              const dims = info.width && info.height ? `${info.width}×${info.height}` : '';
+              const size = formatAttachmentBytes(typeof info.bytes === 'number' ? info.bytes : info.bytes.length);
+              const meta = ['ref' in att ? '转发' : '', dims, size].filter(Boolean).join(' · ');
               return (
                 <div key={att.localId} className="mobile-att-chip">
                   <div className="mobile-att-thumb">
-                    <img src={att.previewUrl} alt={att.name} />
+                    {'ref' in att
+                      ? <Icon name={info.mime === 'text/plain' ? 'file' : 'image'} className="ico" />
+                      : <img src={att.previewUrl} alt={name} />}
                   </div>
                   <div className="mobile-att-copy">
-                    <span className="mobile-att-name">{att.name}</span>
+                    <span className="mobile-att-name">{name}</span>
                     <span className="mobile-att-meta">{meta}</span>
                   </div>
                   {onRemoveAttachment && (
@@ -265,7 +269,7 @@ export function ChatComposer({
                       type="button"
                       className="mobile-att-remove"
                       disabled={sending}
-                      aria-label={`移除附件 ${att.name}`}
+                      aria-label={`移除附件 ${name}`}
                       onClick={() => onRemoveAttachment(att.localId)}
                     >
                       <Icon name="x" className="ico-xs" />
@@ -293,7 +297,7 @@ export function ChatComposer({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*"
+                accept={Array.from(SUPPORTED_IMAGE_MIMES).join(',')}
                 multiple
                 hidden
                 onChange={e => {

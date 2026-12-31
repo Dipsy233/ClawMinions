@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
+import { releasePreview } from './useComposerFiles';
 import { AnswerComposer, stripPreviewFields, type Draft } from './ChatComposer';
 import type { extractQuestionChoices } from '@claw-web/lib/format';
 import type { SessionRoutingOptions } from '../../bridge/transport';
@@ -19,7 +20,10 @@ export function LiveAnswer({ name, choices, initial, routing, workspacePath, onE
   send: (text: string, attachments?: AttachmentRef[]) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState(initial ?? { text: '' });
-  function update(next: Draft) {
+  const latest = useRef(draft);
+  function update(patch: Partial<Draft>) {
+    const next = { ...latest.current, ...patch };
+    latest.current = next;
     save(next);
     setDraft(next);
   }
@@ -31,13 +35,17 @@ export function LiveAnswer({ name, choices, initial, routing, workspacePath, onE
       routing={routing}
       workspacePath={workspacePath}
       onError={onError}
-      onSelect={(key) => update({ ...draft, choiceKey: choice?.key === key ? undefined : key })}
-      onNote={(text) => update({ ...draft, text })}
-      onAttachments={(attachments) => update({ ...draft, attachments: attachments.length ? attachments : undefined })}
+      onSelect={(key) => update({ choiceKey: choice?.key === key ? undefined : key })}
+      onNote={(text) => update({ text })}
+      onAttachments={(attachments) => update({ attachments: attachments.length ? attachments : undefined })}
       onSend={async () => {
         const selected = choice ? `${choice.key}: ${choice.label}` : '';
         const sent = await send([selected, draft.text.trim()].filter(Boolean).join('。'), stripPreviewFields(draft.attachments));
-        if (sent) setDraft({ text: '' });
+        if (sent) {
+          draft.attachments?.forEach(releasePreview);
+          latest.current = { text: '' };
+          setDraft(latest.current);
+        }
       }}
     />
   );
