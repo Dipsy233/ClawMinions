@@ -26,6 +26,7 @@ export function parseRuntimeSnapshot(value: unknown): RuntimeSnapshot {
   });
   const snapshot: RuntimeSnapshot = { runId: input.runId, status: input.status, members };
   const ids = new Set(members.map(member => member.id));
+  if (typeof input.rootId === 'string' && ids.has(input.rootId)) snapshot.rootId = input.rootId;
   const memberIds = (value: unknown): string[] => Array.isArray(value)
     ? value.slice(0, 200).filter(id => ids.has(id))
     : [];
@@ -61,8 +62,13 @@ export function hydrateRuntimeSnapshot(view: RunView, value: unknown) {
     if (!view.runId) view.status = 'idle';
     return;
   }
+  // Legacy gateways keep creation order even when the event tail starts with a peer.
+  // Don't override an explicit root spawn or promote a known child.
+  const first = snapshot.members[0]?.id;
+  const legacyRoot = !view.rootId && first && !view.members[first]?.parentId ? first : undefined;
   hydrateFromState(view, {
     ...(snapshot.runId ? { runId: snapshot.runId } : {}),
+    rootId: snapshot.rootId ?? legacyRoot,
     status: snapshot.status,
     minions: snapshot.members,
     waitStates: snapshot.waitStates,

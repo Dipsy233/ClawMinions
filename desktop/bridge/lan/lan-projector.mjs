@@ -59,6 +59,7 @@ export function projectLanSessionSnapshot(raw, runId, extra = {}) {
     workspaceKey: extra.workspaceKey,
     sessionKey: extra.sessionKey,
     status: raw?.status,
+    rootId: raw?.rootId,
     members: values.slice(0, 128).map(member => ({
       id: member?.id ?? member?.minionId ?? member?.name,
       name: member?.name,

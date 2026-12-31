@@ -122,6 +122,7 @@ export interface LanRunsMeta {
 
 export interface RuntimeSnapshot {
   runId: string;
+  rootId?: string;
   status: string | null;
   members: Array<{ id: string; name: string | null; status: string | null; retryable?: boolean }>;
   pendingMessages?: Record<string, number>;

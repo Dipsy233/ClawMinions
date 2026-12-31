@@ -53,8 +53,10 @@ export function hydrateFromState(v: RunView, state: unknown): void {
     if (!isObj(item) || typeof item.id !== 'string') continue;
     const m = ensureMember(v, item.id, v.lastAt);
     if (typeof item.name === 'string' && item.name.trim()) m.name = item.name.trim();
-    if (item.id === rootId) m.parentId = null;
-    else if (typeof item.parentId === 'string') m.parentId = item.parentId;
+    if (item.id === rootId) {
+      v.rootId = item.id;
+      m.parentId = null;
+    } else if (typeof item.parentId === 'string') m.parentId = item.parentId;
     if (typeof item.model === 'string' && item.model.trim()) m.model = item.model.trim();
     if (typeof item.brief === 'string' && item.brief.trim()) m.brief = item.brief.trim();
     if (typeof item.instructions === 'string') m.instructions = item.instructions;

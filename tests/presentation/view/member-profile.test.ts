@@ -1,6 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Store } from '../../../src/presentation/view/index.js';
+import { Store, rootId } from '../../../src/presentation/view/index.js';
+
+test('explicit leader survives partial replay and a continuation addressed to a peer', () => {
+  const store = new Store({}, 0);
+  store.apply({ type: 'minion.wake', minionId: 'peer' });
+  store.apply({ type: 'minion.spawn', minionId: 'lead', data: { parentId: null } });
+  store.apply({ type: 'runtime.start', minionId: 'peer', data: { continuedFromPhase: 'stopped' } });
+  store.flush();
+  assert.equal(rootId(store.getSnapshot().view), 'lead');
+
+  store.reset();
+  assert.equal(rootId(store.getSnapshot().view), undefined);
+  store.apply({ type: 'minion.wake', minionId: 'peer' });
+  const minions = [{ id: 'peer' }, { id: 'other' }];
+  store.hydrate({ rootId: 'other', minions });
+  store.hydrate({ rootId: 'unknown', minions });
+  store.flush();
+  assert.equal(rootId(store.getSnapshot().view), 'other');
+});
 
 test('member assignments survive configure and hydration; displayed grants follow revocations', () => {
   const store = new Store({}, 0);

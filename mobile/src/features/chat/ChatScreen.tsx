@@ -104,7 +104,7 @@ export function ChatScreen({
   const visual = useMemo(
     () => (roomMember || isRoot ? resolveMemberVisual(view, roomMember, isRoot) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [view, roomMember, isRoot, settings.avatarPreset],
+    [view, roomMember, rId, isRoot, settings.avatarPreset],
   );
   const activeRun = view.status === 'running' || view.status === 'waiting';
   const pendingQuestion = view.status === 'waiting' ? view.question : undefined;
@@ -127,7 +127,7 @@ export function ChatScreen({
 
   const entries = useMemo(
     () => buildRoomFeed(view, room, { showTraces, searchQuery: query }),
-    [view, view.items, view.items.length, view.seq, room, showTraces, query],
+    [view, view.items, view.items.length, view.seq, rId, room, showTraces, query],
   );
 
   const lastEntry = entries.at(-1);
@@ -291,7 +291,7 @@ export function ChatScreen({
     setError('');
     try {
       const verify = () => {
-        if (!isCurrentSubmission(sendKey)) throw new Error('会话、连接或问题已变更，未发送。请核对后重试。');
+        if (!isCurrentSubmission(sendKey)) throw new Error('会话、连接、领队或问题已变更，未发送。请核对后重试。');
       };
       let uploadedRefs: AttachmentRef[] | undefined;
       if (currentAttachments.length > 0 && onUploadAttachment) {

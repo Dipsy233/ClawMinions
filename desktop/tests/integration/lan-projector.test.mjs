@@ -49,7 +49,7 @@ test('LAN preserves user message IDs for matching their mailbox echoes', () => {
   assert.deepEqual(safeEvent({ type: 'user.message', data }).data, data);
 });
 
-test('snapshot and live frames retain only safe waiting, queue and retry fields', () => {
+test('snapshot and live frames retain only safe root, waiting, queue and retry fields', () => {
   const members = [
     { id: 'a', name: 'A', status: 'waiting', retryable: false },
     { id: 'b', name: 'B', status: 'failed', retryable: true },
@@ -57,16 +57,20 @@ test('snapshot and live frames retain only safe waiting, queue and retry fields'
   ];
   const wait = { waitingFor: ['b'], waitTargets: ['b', 'c'], waitMode: 'all' };
   const raw = {
-    status: 'running', minions: members, queuedMessages: [{ content: 'private' }],
+    status: 'running', rootId: 'b', minions: members, queuedMessages: [{ content: 'private' }],
     pendingMessages: { a: 1, b: 0, c: -1, unknown: 3 },
     waitStates: { a: { ...wait, waitingFor: ['b', 'unknown'], waitWakeIds: { b: 42 }, private: 'hidden' } },
   };
   const projected = projectLanSessionSnapshot(raw, 'run');
   assert.deepEqual(projected, {
-    type: 'session_snapshot', runId: 'run', status: 'running', members,
+    type: 'session_snapshot', runId: 'run', status: 'running', rootId: 'b', members,
     pendingMessages: { a: 1, b: 0 }, waitStates: { a: wait },
   });
   assert.deepEqual(sanitizeFrame(projected), projected);
+  for (const rootId of [undefined, 'unknown', 'B']) {
+    assert.ok(!('rootId' in projectLanSessionSnapshot({ ...raw, rootId }, 'run')));
+    assert.ok(!('rootId' in sanitizeFrame({ ...projected, rootId })));
+  }
   const asking = projectLanSessionSnapshot({ ...raw, status: 'waiting', askingActors: ['a', 'b', 'unknown'], question: 'private' }, 'run');
   assert.deepEqual(asking.askingActors, ['a', 'b']);
   assert.ok(!('question' in asking));

@@ -233,7 +233,7 @@ export function ensureMember(v: RunView, id: string, at: number): Member {
 }
 
 export const rootId = (v: RunView): string | undefined =>
-  v.order.find(id => v.members[id]?.parentId === null) ?? v.order[0];
+  v.rootId ?? v.order.find(id => v.members[id]?.parentId === null) ?? v.order[0];
 
 export interface ActorLabels {
   root: string;

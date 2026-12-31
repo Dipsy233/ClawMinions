@@ -29,9 +29,9 @@ export function mobileDelivery(view: RunView, room: string, directed: string, fo
   return { defaultId, targetId, blocked: false, hint };
 }
 
-/** Capture primitives, not the mutable RunView: a question or run can change mid-upload. */
+/** The run, question or resolved leader can change during an attachment upload. */
 export function submissionKey(view: RunView, scope: string): string {
-  return JSON.stringify([scope, view.runId, view.status, questionKey(view)]);
+  return JSON.stringify([scope, view.runId, view.status, rootId(view), questionKey(view)]);
 }
 
 export function canReadRoom(connected: boolean, visible: boolean, pinned: boolean, query: string): boolean {

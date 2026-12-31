@@ -1,5 +1,5 @@
 import { DEFAULT_KAOMOJI_FACES, DEFAULT_ROOT_FACE } from '../../copy/index';
-import type { Member, RunView } from '@claw-view';
+import { rootId, type Member, type RunView } from '@claw-view';
 import { getUserPreferences, type AvatarPreset } from './preferences';
 
 const MEMBER_CLASSES = ['a0', 'a1', 'a2', 'a3', 'a4', 'a5'] as const;
@@ -73,7 +73,10 @@ export function resolveMemberVisual(
   if (isRoot) {
     return { face: DEFAULT_ROOT_FACE, cls: 'aroot', color: 'var(--y)', dimmed: false };
   }
-  const orderIdx = member ? Math.max(0, view.order.indexOf(member.id) - 1) : 0;
+  // A partial replay can place several peers before the root. Skip only its actual slot.
+  const index = member ? view.order.indexOf(member.id) : -1;
+  const rootIndex = view.order.indexOf(rootId(view) ?? '');
+  const orderIdx = rootIndex >= 0 && rootIndex < index ? index - 1 : Math.max(0, index);
   const pool = shuffledPool(view.runId || 'clawminions', DEFAULT_KAOMOJI_FACES.length);
   const faceIdx = pool[orderIdx % pool.length] ?? (orderIdx % DEFAULT_KAOMOJI_FACES.length);
   const face = DEFAULT_KAOMOJI_FACES[faceIdx] ?? '•ᴗ•';

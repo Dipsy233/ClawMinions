@@ -48,6 +48,7 @@ export function handleMinionSpawn(ctx: ReduceContext): void {
   if (!m) return;
   const parentId = typeof d.parentId === 'string' ? d.parentId : null;
   m.parentId = parentId;
+  if (d.parentId === null) v.rootId = m.id;
   if (typeof d.spawnedBy === 'string') m.spawnedBy = d.spawnedBy;
   m.createdAt = at;
   if (typeof d.name === 'string' && d.name.trim()) m.name = d.name.trim();

@@ -104,6 +104,7 @@ export function sanitizeSessionSnapshot(frame) {
     ...(wsKey ? { workspaceKey: wsKey } : {}),
     ...(sk ? { sessionKey: sk } : {}),
     status: safeRunStatus(frame.status),
+    ...(ids.has(frame.rootId) ? { rootId: frame.rootId } : {}),
     members,
     ...(Object.keys(pendingMessages).length ? { pendingMessages } : {}),
     ...(Object.keys(waitStates).length ? { waitStates } : {}),

@@ -111,12 +111,14 @@ test('LAN mobile web pairs from QR URL and retains attachment, quote and recipie
   execFileSync(process.execPath, [resolve('../mobile/node_modules/vite/bin/vite.js'), 'build'], { cwd: resolve('../mobile'), stdio: 'pipe' });
   const modulePath = '../bridge/lan/index.mjs';
   const { createLanServer } = await import(modulePath);
+  // A long session may have dropped both spawn events and replay a peer first.
   const events = [
-    { seq: 1, type: 'runtime.start', runId: 'ui-run', data: { goal: 'Mobile integration' } },
-    { seq: 2, type: 'minion.spawn', runId: 'ui-run', minionId: 'root', data: { name: 'orchestrator', parentId: null } },
-    { seq: 3, type: 'minion.spawn', runId: 'ui-run', minionId: 'peer', data: { name: 'Reviewer', parentId: 'root' } },
-    { seq: 4, type: 'mailbox.send', runId: 'ui-run', minionId: 'peer', data: { to: 'user', content: 'Review anchor' } },
+    { seq: 4001, type: 'mailbox.send', runId: 'ui-run', minionId: 'peer', data: { to: 'user', content: 'Review anchor' } },
   ];
+  const state = {
+    type: 'session_snapshot', runId: 'ui-run', rootId: 'owner', status: 'stopped',
+    members: [{ id: 'peer', name: 'Reviewer', status: 'idle' }, { id: 'owner', name: 'orchestrator', status: 'idle' }],
+  };
   const workspace = await mkdtemp(join(tmpdir(), 'claw-mobile-e2e-'));
   const sent: Record<string, any>[] = [];
   const lan = createLanServer({
@@ -131,7 +133,7 @@ test('LAN mobile web pairs from QR URL and retains attachment, quote and recipie
       return { ok: true };
     },
     getRunsMeta: () => ({ recentRuns: [{ runId: 'ui-run', goal: 'Mobile integration', status: 'stopped', updatedAt: new Date().toISOString() }], runningRunIds: [], projectName: 'Integration' }),
-    getRunSnapshot: () => ({ runId: 'ui-run', state: { type: 'session_snapshot', runId: 'ui-run', status: 'stopped', members: [{ id: 'root', name: 'orchestrator', status: 'idle' }, { id: 'peer', name: 'Reviewer', status: 'idle' }] }, events, running: false }),
+    getRunSnapshot: () => ({ runId: 'ui-run', state, events, running: false }),
   });
   const status = await lan.start({ host: '127.0.0.1', port: 0, pairingCode: '1234' });
   const errors: string[] = [];
@@ -152,6 +154,7 @@ test('LAN mobile web pairs from QR URL and retains attachment, quote and recipie
     await page.reload();
     await page.locator('.session-card-main').filter({ hasText: 'Mobile integration' }).first().click();
     expect(lan.status().clients).toHaveLength(1);
+    await expect(page.locator('.im-row-name')).toHaveText(['我的消息', '团队群聊', '领队', 'Reviewer']);
     await page.locator('.im-row').filter({ hasText: '我的消息' }).first().click();
     await page.getByRole('textbox', { name: '输入消息' }).fill('Retained room draft');
     const images = await page.evaluate(() => [[320, 180], [180, 1600]].map(([width, height]) => {
@@ -223,6 +226,11 @@ test('LAN mobile web pairs from QR URL and retains attachment, quote and recipie
     await page.screenshot({ path: info.outputPath('mobile-window-image-preview.png') });
     await page.getByRole('button', { name: '关闭预览', exact: true }).click();
     await expect(page.locator('.mobile-att-lightbox')).toHaveCount(0);
+    await page.getByRole('button', { name: '返回成员列表' }).click();
+    await page.locator('.im-row-name').filter({ hasText: /^领队$/ }).click();
+    await page.getByRole('textbox', { name: '输入消息' }).fill('Only the leader');
+    await page.getByRole('button', { name: '发送消息', exact: true }).click();
+    await expect.poll(() => sent[1]).toMatchObject({ targetId: 'owner', onlyTarget: true, followUp: 'Only the leader' });
     expect(errors).toEqual([]);
   } finally {
     await page.goto('about:blank').catch(() => {});

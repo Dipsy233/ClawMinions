@@ -229,6 +229,8 @@ export function getTouchedFileOwners(view: RunView): Map<string, string[]> {
 
 export interface RunView {
   runId?: string;
+  /** The first event in a truncated replay need not belong to the root. */
+  rootId?: string;
   resumedFrom?: string;
   round: number;
   status: RunStatus;

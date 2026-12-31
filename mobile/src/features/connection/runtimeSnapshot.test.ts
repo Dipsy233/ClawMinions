@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { initialView } from '@claw-view';
+import { initialView, rootId } from '@claw-view';
 import { projectEvent } from './projectEvent';
 import { actorLabel, resolveMemberTone } from '@claw-web/lib/format';
 import { getAskerIds, getAskerLabel } from '@claw-web/lib/chatModel';
@@ -33,6 +33,25 @@ test('hydrates only allowlisted fields from a PC session runtime snapshot', () =
     runId: 'run-2026-12-16', status: 'completed',
     members: [{ id: 'root', name: 'Coordinator', status: 'completed' }, { id: 'minion-7', name: 'LAN backend', status: 'running' }],
   });
+});
+
+test('legacy snapshots prefer creation order over wake order without overriding known ancestry', () => {
+  const members = [
+    { id: 'main', name: 'Coordinator', status: 'idle' },
+    { id: 'peer', name: 'Worker', status: 'running' },
+  ];
+  const frame = { type: 'session_snapshot', runId: 'r', status: 'running', members };
+  assert.equal(parseRuntimeSnapshot({ ...frame, rootId: 'Worker' }).rootId, undefined);
+  const view = initialView();
+  projectEvent(view, { type: 'minion.wake', minionId: 'peer' });
+  hydrateRuntimeSnapshot(view, frame);
+  assert.equal(rootId(view), 'main');
+
+  const replay = initialView();
+  projectEvent(replay, { type: 'minion.spawn', minionId: 'peer', data: { parentId: 'main' } });
+  hydrateRuntimeSnapshot(replay, { ...frame, members: members.toReversed() });
+  assert.equal(rootId(replay), 'main');
+  assert.equal(replay.members.peer?.parentId, 'main');
 });
 
 test('snapshot preserves peer waits and reconciles pending mail and retry permissions', () => {
