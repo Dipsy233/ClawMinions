@@ -14,7 +14,7 @@ import { pathToFileURL } from 'node:url';
 before(async () => {
   buildCli();
   const { DEFAULT_PRIME_PROMPT } = await import(pathToFileURL(resolve('dist/backend/index.js')).href);
-  assert.equal(DEFAULT_PRIME_PROMPT, "You are the orchestrator. Form a team to achieve the user's goal.\n");
+  assert.equal(DEFAULT_PRIME_PROMPT, "You organize a team to complete the user's goal.\nGive each member the contacts and capabilities it needs, so the team works as efficiently as possible and keeps itself running.\nYou don't need to do the work yourself. You manage the team.\n");
 });
 
 test('bundled single-file CLI runs standalone via CLAWMINIONS_DIR without --config', { timeout: 25000 }, async t => {

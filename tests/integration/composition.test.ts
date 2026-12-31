@@ -1101,7 +1101,7 @@ test('hire supports stepBack:true and gate for zero-overhead single-worker deliv
 
 test('default orchestrator instructions are embedded, trace renders avgTtftMs, and MCP servers connect concurrently', async t => {
   // 1. Default instructions work without an external asset; explicit prompt files still override them.
-  assert.equal(DEFAULT_PRIME_PROMPT, "You are the orchestrator. Form a team to achieve the user's goal.\n");
+  assert.equal(DEFAULT_PRIME_PROMPT, "You organize a team to complete the user's goal.\nGive each member the contacts and capabilities it needs, so the team works as efficiently as possible and keeps itself running.\nYou don't need to do the work yourself. You manage the team.\n");
   assert.equal(await loadPrimeInstructions(), DEFAULT_PRIME_PROMPT);
   const promptDir = await mkdtemp(join(tmpdir(), 'claw-prime-'));
   t.after(() => rm(promptDir, { recursive: true, force: true }));

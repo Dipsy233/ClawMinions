@@ -9,7 +9,7 @@ import { openDebugSession } from '../../src/debug/index.js';
 import { chatEndpoint, reply, tool } from '../helpers/chat-endpoint.js';
 
 const allTools = ['configure', 'edit', 'hire', 'ls', 'members', 'read', 'retire', 'search', 'send', 'shell', 'sleep', 'wait', 'write'];
-const entryOnly = /You are the orchestrator\. Form a team to achieve the user's goal\./;
+const entryOnly = /You organize a team to complete the user's goal\.\nGive each member the contacts and capabilities it needs, so the team works as efficiently as possible and keeps itself running\.\nYou don't need to do the work yourself\. You manage the team\./;
 
 async function readJson(dir: string, file: string) {
   return JSON.parse(await readFile(join(dir, file), 'utf8'));
