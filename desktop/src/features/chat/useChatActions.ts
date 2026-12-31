@@ -13,7 +13,6 @@ import type {
   SettingsScopeId,
   ModalKind,
   PluginCommandInfo,
-  RecentRunSummary,
   ResourceStatusSummary,
   RunSnapshotPayload,
 } from '../../bridge/types';
@@ -43,7 +42,7 @@ export interface UseChatActionsOptions {
   setPanelOpen: (open: boolean) => void;
   setLimits: React.Dispatch<React.SetStateAction<LimitsConfig>>;
   setResources: (res: ResourceStatusSummary | null) => void;
-  setRecentRuns: React.Dispatch<React.SetStateAction<RecentRunSummary[]>>;
+  refreshRecentRuns: () => Promise<void>;
   applyRunSnapshot: (snap: Partial<RunSnapshotPayload>, fallbackId?: string, fallbackSessionKey?: string) => void;
   syncRunSubscription: (
     runId: string | null,
@@ -93,7 +92,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
     setPanelOpen,
     setLimits,
     setResources,
-    setRecentRuns,
+    refreshRecentRuns,
     applyRunSnapshot,
     syncRunSubscription,
     resetLiveView,
@@ -534,12 +533,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
             return;
           case 'resume':
             if (!arg) {
-              if (tauriAvailable) {
-                void transport
-                  .listRecentRuns({ workspaceKey: activeWorkspaceKeyRef.current || undefined })
-                  .then((r) => setRecentRuns(r))
-                  .catch(() => {});
-              }
+              if (tauriAvailable) void refreshRecentRuns();
               setModal('runs');
             } else {
               await handleResumeRun(arg);
@@ -703,7 +697,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
       setLimits,
       setModal,
       setPanelOpen,
-      setRecentRuns,
+      refreshRecentRuns,
       setRoom,
       showToast,
       snapshotLoadSeqRef,

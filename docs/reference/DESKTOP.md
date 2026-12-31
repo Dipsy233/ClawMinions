@@ -70,7 +70,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspaces/workspace-host.mjs)
 | [`features/models/`](../../desktop/src/features/models/) | 模型配置编排、列表 / 表单和远端模型选择；字段转换来自 `@claw-web/lib/modelDraft` |
 | [`features/artifacts/`](../../desktop/src/features/artifacts/) | `WorkDrawer`、文件清单与变更、`LedgerView`、工作区文件请求和失效控制 |
 | [`features/extensions/`](../../desktop/src/features/extensions/) | 插件 / MCP / 技能管理、配置草稿、脚手架与声明式槽位；`slots.ts` 可供底栏独立消费 |
-| [`features/sessions/`](../../desktop/src/features/sessions/) | 项目 / 会话列表、历史弹窗、登记 / 切换 / 归档、当前身份上下文及工作区身份比较 |
+| [`features/sessions/`](../../desktop/src/features/sessions/) | 项目 / 会话列表、历史弹窗、登记 / 切换 / 归档、当前身份上下文及工作区身份比较；[`useRecentRuns.ts`](../../desktop/src/features/sessions/useRecentRuns.ts) 统一刷新本工作区的 `/resume` 候选。切换工作区、收到列表推送、删除会话或再次刷新后，旧请求的结果不再生效 |
 | [`features/settings/`](../../desktop/src/features/settings/) | 偏好、预算、压缩、设置作用域、LAN 接入 / 二维码、关于与更新检查；模型和扩展配置仍归各自功能 |
 | [`ui/`](../../desktop/src/ui/) | 桌面复用的 `Dialog`、`PaneGrip`、`FormSelects`、`BrandLogo`、`DiffViewer`、`AttachmentCards`、可见性动画和活动时钟，不编排业务流程 |
 | [`src/presentation/`](../../src/presentation/)（别名入口） | 共享视图、头像 / Markdown / 图标等 Web 组件，以及聊天投影、滚动状态机、格式化、图片缩放、偏好 / 主题 / 提示音，详见[展示层参考](PRESENTATION.md) |
@@ -223,21 +223,23 @@ Desktop 原生桥接的图片和文本附件预览走独立本地二进制 HTTP 
 
 1. 用 esbuild 把 `src/index.ts` 打成零依赖 `clawminions-sdk.mjs`；
 2. 递归复制 `desktop/bridge/` 下全部非测试 `.mjs`，保留 `workspaces/`、`rpc/`、`lan/`、`media/`、`files/` 服务目录；缓存同时核验各主要目录的入口产物；
-3. 在 `mobile/` 执行生产构建（`npm run build`）并将 `mobile/dist/` 复制到 `src-tauri/resources/bridge/lan/mobile/` 供 LAN 扫码网页使用；
-4. 可选内嵌 `node.exe`（`--no-embed-node` 关闭）。
-桌面前端与内嵌移动网页的构建缓存均跟踪 `src/presentation/` 和仍共享的 `src/shared/` 输入。产物统一落在仓库根 `release/`，与 CLI 发行包同级。
+3. 构建或复用 `mobile/dist/`，每次将其复制到 `src-tauri/resources/bridge/lan/mobile/` 供 LAN 扫码网页使用；
+4. 可选内嵌 Node 运行时（`--no-embed-node` 关闭）。已有副本按文件大小复用；更换同大小的运行时后请用 `npm run pack -- --target=desktop --force` 重建。
+
+Tauri 的[桌面前端入口](../../desktop/scripts/build/build-frontend.mjs)和资源准备脚本都调用[统一前端构建脚本](../../scripts/build/build-frontend.mjs)。桌面与移动端分别缓存；LAN 扫码网页和 Android 打包复用同一份 `mobile/dist/` 及缓存记录。只有构建输入和 `dist/` 内容均未变且 `dist/index.html` 存在时，才跳过 `npm run build`；传入 `--force` 可强制重建。发行包统一落在仓库根 `release/`，与 CLI 发行包同级。
 
 ---
 
 ## 5. 验证
 
+先按[测试说明](TESTING.md#2-本地验证命令)准备依赖，并在根目录运行 `npm run check` 或 `npm run build`，为桌面桥接回归生成 `dist/`。
+
 ```powershell
-npm --prefix desktop run typecheck                        # Desktop 类型检查
 npm --prefix desktop run build                            # Desktop Vite 生产构建
 npm --prefix mobile run typecheck                         # Mobile 类型检查
 npm --prefix mobile test                                  # Mobile 单测
 npm --prefix desktop run test:e2e                         # Chromium 回归（含 LAN 移动网页）
-node --import tsx scripts/dev/test.mjs desktop/bridge                     # Desktop 桥接及组件回归
+node --import tsx scripts/dev/test.mjs desktop/tests      # Desktop 桥接及组件回归
 ```
 
 浏览器回归：在 `desktop/` 执行 `npm run test:e2e`（首次需 `npx playwright install chromium`）。`tests/` 使用真实 Chromium 验证实时工作台交互、响应式和统一弹窗，并通过模拟 Tauri IPC 驱动真实 transport 验证连接恢复与任务错误隔离。模拟 IPC 不替代原生 Tauri 验收。改动桥接或 `reduce` 消费方式时仍须跑上述桥接与会话恢复回归；发布前需在 `npm run tauri:dev` 人工验证窗口控件、文件选择器、Node 子进程退出/重启和真实模型请求。

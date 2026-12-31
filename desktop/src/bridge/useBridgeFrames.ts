@@ -87,6 +87,7 @@ export interface UseBridgeFramesOptions {
   setResources: (resources: ResourceStatusSummary | null) => void;
   setPluginCommands: (cmds: PluginCommandInfo[]) => void;
   setRecentRuns: React.Dispatch<React.SetStateAction<RecentRunSummary[]>>;
+  refreshRecentRuns: () => Promise<void>;
   setRunningRunIds: React.Dispatch<React.SetStateAction<string[]>>;
   setRunningSessionKeys: React.Dispatch<React.SetStateAction<string[]>>;
   setGitFiles: (files: GitChangedFile[]) => void;
@@ -132,6 +133,7 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
       setResources,
       setPluginCommands,
       setRecentRuns,
+      refreshRecentRuns,
       setRunningRunIds,
       setRunningSessionKeys,
       setGitFiles,
@@ -314,10 +316,7 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
       if (isLifecycleEvent) {
         if (matchesActiveWorkspace(activeWorkspaceKeyRef.current, frameMsg.workspaceKey)) {
           void refreshGitFiles();
-          void transport
-            .listRecentRuns({ workspaceKey: activeWorkspaceKeyRef.current || undefined })
-            .then((runs) => setRecentRuns(runs))
-            .catch(() => {});
+          void refreshRecentRuns();
         }
         void refreshWorkspaceGroups();
       }

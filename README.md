@@ -7,23 +7,23 @@ English | [简体中文](README.zh-CN.md)
 ## Desktop app
 
 1. Download the desktop app from [GitHub Releases](https://github.com/Dipsy233/ClawMinions/releases) and open it.
-2. Select your project folder and open Model Settings. Enter your provider’s base URL and API key, choose a model, then click **Save and Enable**.
+2. Select your project folder and add a profile in Model Settings (模型配置). Name the profile, choose your provider’s protocol, and enter the base URL and API key. Select or type a model ID, then click **Save and Enable** (保存并启用).
 3. Describe your task in the message box and press `Enter`.
 
-Want to check progress or reply from your phone? Connect both devices to the same trusted local network. In the desktop app, open Phone Connection, enable LAN access, then scan the QR code with your phone.
+Want to check progress or reply from your phone? Connect both devices to the same trusted local network. In the desktop app, open Phone Connection (手机连接) and enable LAN access. Scan the QR code with your phone, then tap **Connect** (连接工作台).
 
 ![Team collaboration in the ClawMinions desktop app](docs/show3.png)
 
 ## Command line
 
-Install Node.js 22 or later, then run these commands in your project directory:
+Install Node.js 22 or later, then run these commands in an interactive terminal in your project directory:
 
 ```bash
 npm install -g clawminions
 clawminions
 ```
 
-On first launch, copy the generated `~/.clawminions/models/example.json` to `default.json` in the same directory. Set your base URL, API key, and model IDs in the copy, then run:
+Type `/exit` to return to the shell. In `~/.clawminions/models/`, copy the generated `example.json` to `default.json` unless `default.json` already exists. Set the protocol, base URL, API key, and model IDs in `default.json`, then run:
 
 ```bash
 clawminions --model default "Build a searchable documentation homepage for this project"

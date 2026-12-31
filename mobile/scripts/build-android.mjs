@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildFrontend } from '../../scripts/build/build-frontend.mjs';
 import { computeInputsHash, isCacheHit, writeCacheStamp } from '../../scripts/package/build-cache.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -32,26 +33,8 @@ if (!existsSync(join(root, 'node_modules'))) {
   run('npm', ['install']);
 }
 
-// 1. Build mobile web frontend (cached)
-const feStamp = join(cacheDir, 'mobile-frontend.json');
-const feHash = computeInputsHash(repoRoot, [
-  'mobile/src',
-  'mobile/public',
-  'mobile/index.html',
-  'mobile/package.json',
-  'mobile/vite.config.ts',
-  'mobile/tsconfig.json',
-  'mobile/package-lock.json',
-  'src/shared/web',
-  'src/shared/view',
-  'src/shared/ui-copy',
-]);
-if (!forceBuild && isCacheHit(feStamp, feHash, [join(root, 'dist', 'index.html')])) {
-  process.stdout.write('  [cache hit] mobile frontend (dist/) unchanged, skipped.\n');
-} else {
-  run('npm', ['run', 'build']);
-  writeCacheStamp(feStamp, feHash, { target: 'mobile-frontend' });
-}
+// 1. Build mobile web frontend (shared with desktop LAN)
+buildFrontend('mobile', { force: forceBuild });
 
 // 2. Capacitor sync (cached)
 const syncStamp = join(cacheDir, 'mobile-cap-sync.json');
@@ -59,6 +42,7 @@ const syncHash = computeInputsHash(repoRoot, [
   'mobile/dist',
   'mobile/capacitor.config.ts',
   'mobile/package.json',
+  'mobile/package-lock.json',
 ]);
 const syncedIndex = join(root, 'android', 'app', 'src', 'main', 'assets', 'public', 'index.html');
 if (!forceBuild && isCacheHit(syncStamp, syncHash, [syncedIndex])) {

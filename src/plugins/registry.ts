@@ -93,7 +93,7 @@ function isObjectRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
-function extractPluginManifest(plugin: ClawPlugin): Partial<PluginManifest> {
+export function extractPluginManifest(plugin: ClawPlugin): Partial<PluginManifest> {
   if (typeof plugin === 'function' || !plugin || typeof plugin !== 'object') return {};
   const obj = plugin as unknown as Record<string, unknown>;
   const tags = Array.isArray(obj.tags)

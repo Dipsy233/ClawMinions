@@ -116,9 +116,9 @@
 3. **验证命令**（修改后必跑）：团队指定一名验证者串行运行各套件，禁止多个成员同时跑全量测试或同时构建 `dist/`；以退出码和完整汇总为准，超时须确认子进程已回收。
 
 ```powershell
-npm run check                                           # tsc 类型检查（src/）+ 单元测试
-npm run build                                           # 编译 dist/、打单文件 bundle
-npm run pack -- --target=cli                            # 统一打包入口（cli / release / desktop / all）
+npm run check                                           # 已含 npm run build（含 src/ 类型检查）+ 根 Node 测试
+npm run build                                           # 仅构建时单独运行：编译 dist/、打单文件 bundle
+npm run pack -- --target=cli                            # 统一打包入口（cli / release / desktop / android / all）
 node --import tsx scripts/dev/test.mjs desktop/tests     # 桌面 Node 回归（改 desktop/ 或 runtime 时必跑）
 npm --prefix mobile test                                # 移动端单测回归（改 mobile/ 或 LAN 桥接时必跑）
 ```

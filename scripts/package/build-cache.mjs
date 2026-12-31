@@ -22,20 +22,12 @@ const DEFAULT_IGNORE_DIRS = new Set([
   '.clawminions-cache',
 ]);
 
-function collectFiles(rootDir, targetPath, ignoreDirs, out) {
-  if (!existsSync(targetPath)) return;
-  const st = statSync(targetPath);
-  if (st.isFile()) {
-    out.push(targetPath);
-    return;
-  }
-  if (!st.isDirectory()) return;
-  const entries = readdirSync(targetPath, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
-  for (const entry of entries) {
+function collectFiles(targetPath, ignoreDirs, out) {
+  for (const entry of readdirSync(targetPath, { withFileTypes: true })) {
     if (ignoreDirs.has(entry.name)) continue;
     const full = join(targetPath, entry.name);
     if (entry.isDirectory()) {
-      collectFiles(rootDir, full, ignoreDirs, out);
+      collectFiles(full, ignoreDirs, out);
     } else if (entry.isFile()) {
       out.push(full);
     }
@@ -51,7 +43,9 @@ export function computeInputsHash(rootDir, paths, extra = [], options = {}) {
   const files = [];
   for (const p of paths) {
     const abs = join(rootDir, p);
-    collectFiles(rootDir, abs, ignoreDirs, files);
+    const st = statSync(abs, { throwIfNoEntry: false });
+    if (st?.isDirectory()) collectFiles(abs, ignoreDirs, files);
+    else if (st?.isFile()) files.push(abs);
   }
   const uniqueSorted = [...new Set(files)].sort();
   const hash = createHash('sha256');
@@ -85,10 +79,32 @@ export function isCacheHit(stampPath, key, requiredOutputs = []) {
 /** CLI and release share this stamp; both must validate the same inputs and outputs. */
 export function cliBuildCache(rootDir) {
   const cliStamp = join(rootDir, '.clawminions-cache', 'cli.json');
-  const cliHash = computeInputsHash(rootDir, ['src', 'package.json', 'package-lock.json', 'tsconfig.json', 'scripts/build']);
-  const cliOutputs = ['index.js', 'index.d.ts', 'bundle/clawminions.mjs']
-    .map(file => join(rootDir, 'dist', file));
-  return { cliStamp, cliHash, cliOutputs };
+  const cliHash = computeInputsHash(
+    rootDir,
+    ['src', 'package.json', 'package-lock.json', 'tsconfig.json', 'scripts/build/build-cli.mjs', 'scripts/build/build-bundle.mjs'],
+    [process.version],
+    { filter: path => !path.startsWith('src/presentation/web/') }, // excluded by tsconfig.json
+  );
+  // Keep the pre-build source fingerprint, but read actual outputs on each side
+  // of the build. Standalone bundle builds and partial dist/ edits must miss.
+  const cliKey = () => computeInputsHash(rootDir, ['dist'], [cliHash]);
+  return { cliStamp, cliKey };
+}
+
+/** Input and output fingerprints for the tsc + Vite builds. */
+export function frontendBuildCache(rootDir, app) {
+  const stamp = join(rootDir, '.clawminions-cache', `${app}-frontend.json`);
+  const inputs = ['src', 'public', 'index.html', 'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts']
+    .map(file => `${app}/${file}`);
+  // Mobile tsc also checks its integration tests, which import the TUI and backend types.
+  const shared = app === 'mobile' ? ['src', 'mobile/capacitor.config.ts'] : ['src/presentation', 'src/shared'];
+  const env = [process.version, process.env.NODE_ENV ?? 'production'];
+  // desktop/vite.config.ts switches minification and sourcemaps on this flag.
+  if (app === 'desktop') env.push(String(Boolean(process.env.TAURI_ENV_DEBUG)));
+  const source = computeInputsHash(rootDir,
+    [...inputs, ...shared, 'scripts/build/build-frontend.mjs', 'package-lock.json'], env);
+  const key = () => computeInputsHash(rootDir, [`${app}/dist`], [source]);
+  return { stamp, key };
 }
 
 /** Persist a build cache stamp atomically. */

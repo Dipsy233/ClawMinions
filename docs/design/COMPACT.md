@@ -19,5 +19,5 @@
 ## 本地验证
 
 ```powershell
-npm test -- tests/runtime/compact.test.ts   # 256K 合成回放与四协议摘要限额
+npm test -- tests/runners/compact.test.ts   # 256K 合成回放与四协议摘要限额
 ```

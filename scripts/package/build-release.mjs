@@ -5,6 +5,7 @@
  * - Otherwise packages a self-contained zero-dependency bundle with embedded Node runtime + native `clawminions.exe` launcher
  *   so end users can unzip and run `clawminions` directly without installing Node.js or npm.
  */
+import { createReleaseArchive } from './archive.mjs';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -230,24 +231,9 @@ description: Structured code & document review checklist. Use when asked to audi
 
 if (!skipArchive) {
   const archiveBase = `clawminions-v${version}-${targetTag}`;
-  if (process.platform === 'win32') {
-    const zipPath = join(releaseRoot, `${archiveBase}.zip`);
-    rmSync(zipPath, { force: true });
-    try {
-      execFileSync('tar', ['-a', '-cf', zipPath, '-C', stageDir, '.'], { stdio: 'inherit', windowsHide: true });
-    } catch {
-      execFileSync('powershell', [
-        '-NoProfile',
-        '-Command',
-        `Compress-Archive -Path '${stageDir}\\*' -DestinationPath '${zipPath}' -Force`,
-      ], { stdio: 'inherit', windowsHide: true });
-    }
-    process.stdout.write(`Release archive created: ${zipPath}\n`);
-  } else {
-    const tarPath = join(releaseRoot, `${archiveBase}.tar.gz`);
-    rmSync(tarPath, { force: true });
-    execFileSync('tar', ['-czf', tarPath, '-C', releaseRoot, `clawminions-${targetTag}`], { stdio: 'inherit' });
-    process.stdout.write(`Release archive created: ${tarPath}\n`);
-  }
+  const ext = process.platform === 'win32' ? 'zip' : 'tar.gz';
+  const archivePath = join(releaseRoot, `${archiveBase}.${ext}`);
+  createReleaseArchive(stageDir, archivePath);
+  process.stdout.write(`Release archive created: ${archivePath}\n`);
 }
 process.stdout.write(`Standalone build staged at: ${stageDir}\n`);

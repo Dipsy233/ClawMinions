@@ -252,10 +252,13 @@ async function startHost(t, initialWorkspace, sdkPath) {
     try {
       if (child.exitCode === null && !child.killed && child.stdin.writable) {
         child.stdin.write(JSON.stringify({ id: 'qa-shutdown', method: 'shutdown', params: {} }) + '\n');
-        await Promise.race([
-          new Promise((resolveExit) => child.once('exit', resolveExit)),
-          new Promise((resolveTimeout) => setTimeout(resolveTimeout, 1500)),
-        ]);
+        await new Promise((done) => {
+          const timer = setTimeout(done, 1500);
+          child.once('exit', () => {
+            clearTimeout(timer);
+            done();
+          });
+        });
       }
     } catch {
       /* ignore */

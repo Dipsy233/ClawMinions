@@ -116,6 +116,34 @@ const historyRuns = Array.from({ length: 16 }, (_, i) => ({
 }));
 const firstPage = { workspace: '/project/Dev', name: 'Dev', workspaceKey: 'first', runs: historyRuns.slice(0, 12), hasMore: true };
 
+test('a late lifecycle refresh cannot overwrite newer /resume suggestions', async ({ page }) => {
+  await mockBridge(page, { readyOverrides: { workspaceKey: 'first' } });
+  await page.goto('/');
+  await activateMockRun(page);
+  await page.evaluate(() => {
+    const w = window as any;
+    const invoke = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+      if (cmd === 'bridge_send' && args.message.method === 'listRecentRuns') {
+        w.__TAURI_INTERNALS__.invoke = invoke;
+        w.__qa.release = () => invoke(cmd, args);
+        return;
+      }
+      return invoke(cmd, args);
+    };
+  });
+  const complete = { type: 'event', workspaceKey: 'first', event: { type: 'runtime.complete', runId: 'background', data: {} } };
+  await emitFrame(page, complete);
+  await page.waitForFunction(() => Boolean((window as any).__qa.release));
+  await emitFrame(page, { type: 'runs_updated', workspaceKey: 'first', recentRuns: [historyRuns[0]] });
+  await page.evaluate(() => (window as any).__qa.release());
+  await page.getByRole('textbox', { name: '输入消息', exact: true }).fill('/resume ');
+  const suggestions = page.locator('#chat-suggestions .cmd-name');
+  await expect(suggestions).toHaveText(['r0']);
+  await emitFrame(page, complete);
+  await expect(suggestions).toHaveText(['qa-original-run']);
+});
+
 test('failed project page and RPC rejection preserve rows and retry at the same depth', async ({ page }) => {
   await mockBridge(page, { rpcResults: { listWorkspacesRuns: [firstPage] } });
   await page.goto('/');

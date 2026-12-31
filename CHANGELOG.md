@@ -54,7 +54,7 @@
   - 优化模型配置表单下拉 Portal 与已有列表中添加配置入口。
 - **运行时与仓库结构重整（面向后续接手的 Agent 与贡献者）**：
   - **抽出前端无关视图层 `src/shared/view/`**：`RunView`、`reduce*`、`Store`、`state.json` 水合从 `src/tui/model|adapter|state` 上提。此前桌面端只能通过 `@claw-tui/model/view-model` 等深路径引用终端前端内部文件，改一次 TUI 内部结构就会编译失败；现在 `src/tui/` 与 `desktop/` 统一从 `src/shared/view/index.ts` 导入（桌面端经 `@claw-view` 别名），边界单向且可校验；
-  - **`src/shared/` 纳入文档体系**：新增 [docs/reference/SHARED.md](docs/reference/SHARED.md) 登记 `jsonc`/`workspace-paths`/`run-locator`/`plugin-entry` 与视图层职责，并在实现契约中新增第 4 条红线；
+  - **`src/shared/` 纳入文档体系**：新增 `docs/reference/SHARED.md` 登记 `jsonc`/`workspace-paths`/`run-locator`/`plugin-entry` 与视图层职责，并在实现契约中新增第 4 条红线；
   - **新增桌面端代码结构文档 [docs/reference/DESKTOP.md](docs/reference/DESKTOP.md)**：三进程链路、NDJSON 协议、前端文件分层与别名边界（此前 11k 行桌面端只有面向用户的 README）；
   - **`scripts/` 按用途分组**：`build/`（编译产物）、`package/`（发行包）、`install/`、`dev/`（基准），`desktop/scripts/` 同步镜像；新增统一入口 `npm run pack -- --target=cli|release|desktop|all`；`desktop/package.json` 补 `esbuild` 依赖使子包自洽；
   - **`tests/` 按 `src/` 分层**：`core/`、`capabilities/`、`runtime/`、`frontend/`、`cli/`；

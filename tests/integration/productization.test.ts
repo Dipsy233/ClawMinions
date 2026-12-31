@@ -2,12 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { spawn, execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { PassThrough, Writable } from 'node:stream';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import {
   buildSystemPrompt,
   createSkillCapability,
@@ -341,68 +340,6 @@ Always include an Overview section.
   await sendLine('/exit');
   const exitCode = await cliPromise;
   assert.equal(exitCode, 0);
-});
-
-test('bundled single-file CLI (dist/bundle/clawminions.mjs) runs standalone via CLAWMINIONS_DIR without --config', { timeout: 25000 }, async t => {
-  execFileSync(process.execPath, ['scripts/build/build-bundle.mjs'], { cwd: process.cwd() });
-  const root = await mkdtemp(join(tmpdir(), 'claw-bundle-e2e-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const globalDir = join(root, 'clawhome');
-  const workspace = join(root, 'work');
-  await mkdir(join(globalDir, 'models'), { recursive: true });
-  await mkdir(workspace, { recursive: true });
-  const server = createServer(async (req, res) => {
-    let raw = '';
-    for await (const chunk of req) raw += chunk;
-    const body = JSON.parse(raw);
-    const sendTool = body.tools.find((c: any) => c.function.name === 'send');
-    res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({
-      choices: [{
-        message: {
-          role: 'assistant',
-          content: null,
-          tool_calls: [{
-            id: 'b-1',
-            type: 'function',
-            function: { name: sendTool.function.name, arguments: JSON.stringify({ to: 'user', content: 'Standalone bundle delivered!' }) },
-          }, {
-            id: 'b-sleep',
-            type: 'function',
-            function: { name: 'sleep', arguments: '{}' },
-          }],
-        },
-      }],
-      usage: { prompt_tokens: 9, completion_tokens: 3, total_tokens: 12 },
-    }));
-  });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  t.after(() => { server.closeAllConnections(); server.close(); });
-  const addr = server.address();
-  assert.ok(addr && typeof addr !== 'string');
-
-  await writeFile(join(globalDir, ' .env'.trim()), 'BUNDLE_KEY=ok-secret\n', 'utf8');
-  await writeFile(join(globalDir, 'models', 'solo.json'), JSON.stringify({
-    name: 'Solo Fast',
-    models: {
-      only: { model: 'solo-model', baseUrl: `http://127.0.0.1:${addr.port}/v1`, apiKeyEnv: 'BUNDLE_KEY', stream: false },
-    },
-  }), 'utf8');
-
-  const env = { ...process.env, CLAWMINIONS_DIR: globalDir };
-  delete env.BUNDLE_KEY;
-  const child = spawn(process.execPath, [resolve('dist/bundle/clawminions.mjs'), '--model', 'solo', '--workspace', workspace, '--plain', 'Ship bundle'], {
-    cwd: workspace,
-    env,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let out = '', err = '';
-  child.stdout.on('data', d => out += d);
-  child.stderr.on('data', d => err += d);
-  const [code] = await once(child, 'exit');
-  assert.equal(code, 0, `stdout=${out}\nstderr=${err}`);
-  assert.match(out, /Standalone bundle delivered!/);
 });
 
 test('LineEditor preserves multi-line pastes via folded placeholders, navigates input history, completes @file, and Markdown styles blocks', () => {

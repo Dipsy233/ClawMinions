@@ -15,7 +15,7 @@
 | `meta.json` | 极小热元信息（~500B：`runId`/`goal`/`status`/`createdAt`/`updatedAt`/`totalTokens`/`minionCount`/`lastPreview?`），同目录续跑保留原 `createdAt`，原子写入，供 `runs-index.json` 毫秒级列表展示 |
 | `state.json` | 紧凑单行 JSON 临时文件原子替换，供 `resume`/`hydrate` 恢复。`persistStateAsync` 先序列化状态和元信息并排队，再立即通知内存观察者；收到通知不代表已落盘。后端按监听器隔离插件和 UI 的事件与状态，回放和查询也返回独立副本，不与索引或会话缓存共享可变数据 |
 | `summary.json` | `finish()` 写入当前运行累计 `LedgerSummary`，含 `eventCount` 持久事件检查点；冷恢复先与完整事件流对账，再以 `seedSummary` 合并后续计数（独立统计 `peakActiveMinions` 与 `peakInflightRequests` 并保留 `maxConcurrent` 兼容） |
-| `.clawminions/runs-index.json` | 工作区轻量会话索引（按 `updatedAt` 倒序，原子写入，支持分页与关键词过滤；缺失/损坏时从 `meta.json` 或旧 `state.json` 自动重建） |
+| `.clawminions/runs-index.json` | 工作区轻量会话索引（按 `updatedAt` 倒序，原子写入，支持分页与关键词过滤；缺失/损坏时从 `meta.json` 或旧 `state.json` 自动重建；重建和补齐目录分批读取，`meta.json` 的 `updatedAt` 缺失或无效时才读取其修改时间） |
 | `.clawminions/latest.json` | `{ runId, directory }`，原子写入，指向最近一次 CLI 运行（含续跑聚焦的运行） |
 | `*.clawrun.json`（可选导入导出） | 由 `src/runs/archive.ts`（`exportRunArchive` / `importRunArchive`，schema `clawminions.run-archive` v1，上限 50 MiB）打包 `meta`/`state`/`summary?`/`events` 用于跨机迁徙与备份。归档保留附件引用，但不打包附件原文件；目标工作区缺少相应快照时不能预览或重读。已读文本仍可能出现在工具历史和日志中。导入校验安全 `runId` 防路径穿越，独占创建 `.clawminions/runs/<runId>/`（同名冲突自动改用 `-import-<随机后缀>`，不会覆盖已有运行）并刷新 `runs-index.json` |
 

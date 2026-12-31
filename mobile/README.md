@@ -18,7 +18,7 @@ ClawMinions 局域网移动端前端，基于 **Capacitor 7 + React 19 + TypeScr
 
 > Web 连接页与 favicon 使用与桌面端一致的红旗标志（`src/assets/brand-flag.png`、`public/brand-flag.png`），历史页使用船形标志（`src/assets/brand-ship.png`）；Android 启动图标（`android/app/src/main/res/mipmap-*`）同样采用红旗品牌图。品牌图不作为可选皮肤。
 
-本地偏好支持深浅色外观、强调色、术语语言与字号等设置。强调色为 `yellow`（默认）、`orange`、`pink`、`green`；成员头像统一使用 `kaomoji` 颜文字，不提供风格切换。读取偏好时忽略已移除的字段，保留其他有效设置；未知强调色回退默认值，旧头像值回退 `kaomoji`。
+本地偏好支持深浅色外观、强调色、术语语言与字号等设置。外观和强调色选项复用 [Web 主题](../src/presentation/web/lib/theme.ts)，字号映射复用 [Web 偏好](../src/presentation/web/lib/preferences.ts)；移动端独立保存偏好。强调色为 `yellow`（默认）、`orange`、`pink`、`green`；成员头像统一使用 `kaomoji` 颜文字，不提供风格切换。读取偏好时忽略已移除的字段，保留其他有效设置；未知强调色回退默认值，旧头像值回退 `kaomoji`。
 
 ---
 
@@ -56,10 +56,12 @@ LAN 使用同一份瘦快照恢复领队身份、成员状态、未处理消息�
 
 本地正式包：`npm run pack -- --target=android --release`。签名目录默认为 `~/.android/clawminions`，含 `release.jks` 和 `password.txt`，请加密离线备份，勿提交。首次初始化脚本 `pwsh -File mobile/scripts/setup-signing.ps1` 仅供原仓库维护者使用，需要 JDK 和已登录的 GitHub CLI，会设置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`。已有签名时不要重新生成；换机请恢复备份。
 
-在仓库根目录或 `mobile/` 目录运行：
+Android 打包与桌面端扫码网页共用 `mobile/dist/` 的构建缓存。`android:debug` 会按需构建网页并执行 Capacitor 同步，无需先跑 `android:sync`。
+
+首次开发请先在仓库根目录运行 `npm ci`，安装共享 Web 组件所需的 React、PrismJS 等依赖。以下命令也在仓库根目录运行；若已进入 `mobile/` 目录，去掉 `--prefix mobile`：
 
 ```powershell
-# 安装依赖，递归发现 src/ 下功能与集成测试，再运行 TypeScript 类型检查（测试数量见 TESTING.md）
+# 安装依赖，递归发现 src/ 下功能与集成测试，再运行 TypeScript 类型检查
 npm --prefix mobile install
 npm --prefix mobile test
 npm --prefix mobile run typecheck
@@ -72,8 +74,7 @@ npm --prefix mobile run test:e2e -- --workers=1
 npm --prefix mobile run dev
 npm --prefix mobile run build
 
-# 同步并构建 Android Debug APK（需要本机 Android SDK / ANDROID_HOME）
-npm --prefix mobile run android:sync
+# 构建 Android Debug APK（需要本机 Android SDK / ANDROID_HOME）
 npm --prefix mobile run android:debug   # 产物：mobile/artifacts/clawminions-debug.apk + .sha256
 ```
 

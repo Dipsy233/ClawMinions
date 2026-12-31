@@ -112,7 +112,7 @@ updateTextFile('mobile/android/app/build.gradle', raw => {
 updateTextFile('src/updates/index.ts', raw =>
   raw.replace(/export const APP_VERSION = '[^']+';/, `export const APP_VERSION = '${targetVersion}';`),
 );
-updateTextFile('desktop/src/lib/updateCheck.ts', raw =>
+updateTextFile('desktop/src/features/settings/updateCheck.ts', raw =>
   raw.replace(/export const DESKTOP_APP_VERSION = '[^']+';/, `export const DESKTOP_APP_VERSION = '${targetVersion}';`),
 );
 

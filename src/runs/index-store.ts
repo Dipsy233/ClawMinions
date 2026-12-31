@@ -11,6 +11,9 @@ export type { RunMetaFile };
 
 const INDEX_VERSION = 1;
 const DEFAULT_LIMIT = 12;
+const SCAN_BATCH_SIZE = 16;
+
+type RunDirectory = { name: string; dir: string };
 
 interface RunsIndexDocument {
   version: number;
@@ -68,7 +71,7 @@ function normalizeSummary(raw: unknown): RecentRunSummary | null {
   };
 }
 
-function sortSummaries(runs: RecentRunSummary[]): RecentRunSummary[] {
+function sortSummaries(runs: Iterable<RecentRunSummary>): RecentRunSummary[] {
   return [...runs].sort((a, b) => {
     const ta = Date.parse(a.updatedAt);
     const tb = Date.parse(b.updatedAt);
@@ -91,11 +94,8 @@ async function readIndexFile(workspace: string): Promise<RecentRunSummary[] | un
   }
 }
 
-async function writeIndexFile(workspace: string, runs: RecentRunSummary[]): Promise<void> {
-  const doc: RunsIndexDocument = {
-    version: INDEX_VERSION,
-    runs: sortSummaries(runs),
-  };
+async function writeSortedIndex(workspace: string, runs: RecentRunSummary[]): Promise<void> {
+  const doc: RunsIndexDocument = { version: INDEX_VERSION, runs };
   await writeFileAtomic(workspaceRunsIndexFile(workspace), `${JSON.stringify(doc)}\n`);
 }
 
@@ -104,9 +104,11 @@ export async function inspectRunDirectory(dir: string, dirName: string): Promise
   const metaPath = join(dir, 'meta.json');
   const metaRaw = await readJsonOptional(metaPath);
   if (metaRaw && typeof metaRaw.runId === 'string' && metaRaw.runId.trim()) {
-    const st = await stat(metaPath).catch(() => undefined);
-    const fallbackIso = st ? st.mtime.toISOString() : new Date().toISOString();
-    const updatedAt = normalizeIso(metaRaw.updatedAt, fallbackIso);
+    let updatedAt = normalizeIso(metaRaw.updatedAt, '');
+    if (!updatedAt) {
+      const st = await stat(metaPath).catch(() => undefined);
+      updatedAt = (st?.mtime ?? new Date()).toISOString();
+    }
     const createdAt = normalizeIso(metaRaw.createdAt, updatedAt);
     const rawMinions = metaRaw.minionCount ?? metaRaw.minions;
     const minions = typeof rawMinions === 'number' && Number.isSafeInteger(rawMinions) && rawMinions >= 0
@@ -154,7 +156,7 @@ export async function inspectRunDirectory(dir: string, dirName: string): Promise
 }
 
 /** Resolve all existing run directories across `.clawminions/runs` (and legacy `.claw/runs` fallback). */
-async function listRunDirectories(workspace: string): Promise<Array<{ name: string; dir: string }>> {
+async function listRunDirectories(workspace: string): Promise<RunDirectory[]> {
   const roots = [workspaceRunsDir(workspace), legacyWorkspaceRunsDir(workspace)];
   for (const root of roots) {
     const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
@@ -166,18 +168,28 @@ async function listRunDirectories(workspace: string): Promise<Array<{ name: stri
   return [];
 }
 
-/** Scan `runs/` and atomically rebuild `<workspace>/.clawminions/runs-index.json`. */
-export async function rebuildRunsIndex(workspace: string): Promise<RecentRunSummary[]> {
-  return enqueueWorkspaceWrite(workspace, async () => {
-    const dirs = await listRunDirectories(workspace);
-    const inspected = await Promise.all(dirs.map(({ name, dir }) => inspectRunDirectory(dir, name)));
-    const byId = new Map<string, RecentRunSummary>();
+/** Bound open files and legacy state.json reads, retaining directory order for duplicate run IDs. */
+async function mergeRunDirectories(byId: Map<string, RecentRunSummary>, dirs: RunDirectory[]): Promise<boolean> {
+  let changed = false;
+  for (let i = 0; i < dirs.length; i += SCAN_BATCH_SIZE) {
+    const batch = dirs.slice(i, i + SCAN_BATCH_SIZE);
+    const inspected = await Promise.all(batch.map(({ name, dir }) => inspectRunDirectory(dir, name)));
     for (const item of inspected) {
       if (!item) continue;
       byId.set(item.runId, item);
+      changed = true;
     }
-    const sorted = sortSummaries([...byId.values()]);
-    await writeIndexFile(workspace, sorted);
+  }
+  return changed;
+}
+
+/** Scan `runs/` and atomically rebuild `<workspace>/.clawminions/runs-index.json`. */
+export async function rebuildRunsIndex(workspace: string): Promise<RecentRunSummary[]> {
+  return enqueueWorkspaceWrite(workspace, async () => {
+    const byId = new Map<string, RecentRunSummary>();
+    await mergeRunDirectories(byId, await listRunDirectories(workspace));
+    const sorted = sortSummaries(byId.values());
+    await writeSortedIndex(workspace, sorted);
     return sorted;
   });
 }
@@ -205,7 +217,7 @@ export async function upsertRunIndexEntry(workspace: string, summary: RecentRunS
       totalTokens: Math.max(normalized.totalTokens, prev?.totalTokens ?? 0),
       lastPreview: normalized.lastPreview,
     });
-    await writeIndexFile(workspace, [...byId.values()]);
+    await writeSortedIndex(workspace, sortSummaries(byId.values()));
   });
 }
 
@@ -218,7 +230,7 @@ export async function removeRunIndexEntry(workspace: string, runId: string | str
     if (!existing) return false;
     const next = existing.filter(item => !targets.has(item.runId));
     if (next.length === existing.length) return false;
-    await writeIndexFile(workspace, next);
+    await writeSortedIndex(workspace, sortSummaries(next));
     return true;
   });
 }
@@ -272,7 +284,7 @@ export async function queryRunsIndex(
       readIndexFile(workspace),
       listRunDirectories(workspace),
     ]);
-    const dirByKey = new Map<string, { name: string; dir: string }>();
+    const dirByKey = new Map<string, RunDirectory>();
     for (const d of dirs) {
       dirByKey.set(workspaceKey(d.dir), d);
       dirByKey.set(d.name, d);
@@ -290,16 +302,9 @@ export async function queryRunsIndex(
     }
     const indexedDirs = new Set([...byId.values()].map(item => workspaceKey(item.directory)));
     const missing = dirs.filter(d => !byId.has(d.name) && !indexedDirs.has(workspaceKey(d.dir)));
-    if (missing.length > 0) {
-      const added = await Promise.all(missing.map(({ name, dir }) => inspectRunDirectory(dir, name)));
-      for (const item of added) {
-        if (!item) continue;
-        byId.set(item.runId, item);
-        dirty = true;
-      }
-    }
-    const summaries = sortSummaries([...byId.values()]);
-    if (dirty) await writeIndexFile(workspace, summaries).catch(() => {});
+    if (await mergeRunDirectories(byId, missing)) dirty = true;
+    const summaries = sortSummaries(byId.values());
+    if (dirty) await writeSortedIndex(workspace, summaries).catch(() => {});
     return summaries;
   });
 

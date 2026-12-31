@@ -31,9 +31,8 @@ jobs:
       - run: npm --prefix mobile test
       - run: npm --prefix mobile run build
       - run: npm run check
-      - run: npm run build
       - run: npm --prefix desktop run build
-      - run: npm test -- desktop/bridge
+      - run: npm test -- desktop/tests
       - run: node dist/cli/index.js --version
       - run: node dist/cli/index.js --help
 

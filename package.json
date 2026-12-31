@@ -59,7 +59,7 @@
   ],
   "scripts": {
     "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
-    "build": "npm run clean && tsc -p tsconfig.json && node scripts/build/build-bundle.mjs",
+    "build": "node scripts/build/build-cli.mjs --force",
     "build:bundle": "node scripts/build/build-bundle.mjs",
     "build:release": "npm run build && node scripts/package/build-release.mjs",
     "pack": "node scripts/package/pack.mjs",
@@ -67,12 +67,12 @@
     "version:check": "node scripts/package/set-version.mjs --check",
     "dist": "node scripts/package/dist.mjs",
     "dist:install": "node scripts/package/dist.mjs --install",
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json --incremental --tsBuildInfoFile .clawminions-cache/typecheck.tsbuildinfo",
     "test": "node --import tsx scripts/dev/test.mjs",
-    "check": "npm run typecheck && npm test",
+    "check": "npm run build && npm test",
     "start": "tsx src/cli/index.ts",
     "debug": "node --import tsx scripts/dev/debug.ts",
-    "prepublishOnly": "npm run check && npm run build"
+    "prepublishOnly": "npm run check"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

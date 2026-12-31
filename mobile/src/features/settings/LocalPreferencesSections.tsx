@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { UI_FONT_SIZES } from '@claw-web/lib/preferences';
 import {
   ACCENT_THEMES,
   APPEARANCE_MODES,
@@ -8,10 +9,10 @@ import {
   type MobileSettings,
 } from './preferences';
 
-const FONT_OPTIONS: ReadonlyArray<{ value: FontScale; label: string; sample: string }> = [
-  { value: 'compact', label: '紧凑', sample: '13px' },
-  { value: 'standard', label: '标准', sample: '14px' },
-  { value: 'comfortable', label: '舒适', sample: '15px' },
+const FONT_OPTIONS: ReadonlyArray<{ value: FontScale; label: string }> = [
+  { value: 'compact', label: '紧凑' },
+  { value: 'standard', label: '标准' },
+  { value: 'comfortable', label: '舒适' },
 ];
 
 function SettingSwitch({
@@ -153,7 +154,7 @@ export function LocalPreferencesSections({ settings, onUpdate }: LocalPreference
                   onClick={() => onUpdate({ fontScale: opt.value })}
                 >
                   <span>{opt.label}</span>
-                  <em>{opt.sample}</em>
+                  <em>{UI_FONT_SIZES[opt.value]}px</em>
                 </button>
               ))}
             </div>

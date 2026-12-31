@@ -38,12 +38,23 @@ export function recordOutputDelta(v: RunView, at: number, text: string): void {
   if (!text || v.status !== 'running') return;
   const rate = v.throughput;
   rate.streamingSeen = true;
-  const cutoff = at - TEAM_TPS_WINDOW_MS;
-  rate.samples = rate.samples.filter(sample => sample.at > cutoff);
+  const cutoff = v.lastAt - TEAM_TPS_WINDOW_MS;
+  const samples = rate.samples;
+  // Expired samples form a prefix; avoid copying the whole window for every delta.
+  let expired = 0;
+  while (expired < samples.length && samples[expired]!.at <= cutoff) expired++;
+  if (expired === 1) samples.shift();
+  else if (expired) samples.splice(0, expired);
+  if (at <= cutoff) return;
+
+  // Usually append; concurrent streams can deliver an earlier millisecond out of order.
+  let index = samples.length;
+  while (index > 0 && samples[index - 1]!.at > at) index--;
+  const previous = index > 0 ? samples[index - 1] : undefined;
   const tokens = estimateOutputTokens(text);
-  const last = rate.samples[rate.samples.length - 1];
-  if (last?.at === at) last.tokens += tokens;
-  else rate.samples.push({ at, tokens });
+  if (previous?.at === at) previous.tokens += tokens;
+  else if (index === samples.length) samples.push({ at, tokens });
+  else samples.splice(index, 0, { at, tokens });
 }
 
 export interface TeamThroughput {

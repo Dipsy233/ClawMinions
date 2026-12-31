@@ -26,7 +26,7 @@
 | `write` | 否 | `path, content`；同路径串行队列 → 写域/CAS 校验 → 同目录 `.claw-tmp-*` 临时文件写入 + 有界 `rename` 重试原子替换（Windows 遇 `EPERM`/`EACCES`/`EBUSY` 共享占用时指数退避重试，绝不退化为原位截断，耗尽或取消时清理临时文件并保留原文件；`edit` 写回同此） |
 | `edit` | 否 | `path, startLine?/endLine?/oldText?, newText?, replaceAll?, edits?`；≤16 MiB；支持无复抄行号编辑、多 hunk 行号倒序批处理、CRLF/智能引号/尾随空白/唯一缩进安全模糊回退（在 CRLF 文件中插入多行仍保留 CRLF；模糊替换不再改写同一行中未匹配的标点）、误粘 `"N\| "` 提示及近似行号定位（`findClosestLines` 取最多 3 个非标点特征锚点：首/最长/末行，附 ±4 行带行号上下文） |
 | `ls` | 是 | `path?='.', recursive?=false`；跳过 `.git`/`.claw`/`.clawminions` 与 `.claw-tmp-*` 临时文件；对 `IGNORED_TREE_DIRS`（13 个构建/缓存目录：`node_modules`, `dist`, `build`, `coverage`, `.next`, `.turbo`, `.cache`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `target`）在顶层保留列出目录项（`<dir>/`），仅在 `recursive: true` 递归遍历时跳过深入其子树；返回 `{ entries, count, truncated }` |
-| `search` | 是 | `pattern, path?='.', regex?=false, caseSensitive?=false, glob?, maxMatches?=100`；最多 16 路并发扫描，跳过上述保留/忽略目录、>2 MiB 文件及二进制文件，命中 `maxMatches` 即停 |
+| `search` | 是 | `pattern, path?='.', regex?=false, caseSensitive?=false, glob?, maxMatches?=100`；跳过上述保留/忽略目录、>2 MiB 文件及二进制文件；每批最多并发读取 16 个文件，按遍历顺序逐行匹配，累计命中 `maxMatches` 即停止匹配 |
 | `shell` | 否 | `command, timeoutMs?=120000`；每次采集归因基线时重新探测 Git 根目录，避免临时失败或后续初始化仓库导致长期误判；Windows 按序选用 Git Bash（`MSYS_NO_PATHCONV=1`）→ PowerShell（UTF-8）→ `cmd.exe`，非 Windows 用 `sh`；`cleanShellOutput` 剥离 ANSI 与 `\r` 进度条，stdout/stderr 各自按 `BoundedText` 保留头尾（包括未换行的超长行，跨块 CRLF 视为一次换行）；`AbortSignal`/超时终止命令树并等待清理（Windows `taskkill /T /F`，POSIX 独立进程组 `SIGKILL`）；主动脱离的进程不在保证范围内，管道占用另设收尾上限 |
 
 对严格 Schema 网关的 `oldText: ""`、`startLine: 1`+`endLine: 0/1`、`endLine: 0`、`glob: ""`、`maxMatches: 0` 等占位参数自动容错。

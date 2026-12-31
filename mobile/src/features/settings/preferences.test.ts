@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   ACCENT_THEMES,
+  APPEARANCE_MODES,
   DEFAULT_MOBILE_SETTINGS,
   applyMobileSettingsToDocument,
   loadMobileSettings,
@@ -35,7 +36,15 @@ const custom = {
 test('mobile settings normalize invalid input and persist cleanly', () => {
   const storage = memoryStorage();
   assert.deepEqual(loadMobileSettings(storage), DEFAULT_MOBILE_SETTINGS);
-  assert.deepEqual(normalizeMobileSettings({ fontScale: 'giant', defaultShowTraces: 'yes' }), DEFAULT_MOBILE_SETTINGS);
+  assert.deepEqual(normalizeMobileSettings({
+    fontScale: 'giant', codeFontScale: 'toString', appearance: 'auto', language: 'other', defaultShowTraces: 'yes',
+  }), DEFAULT_MOBILE_SETTINGS);
+  for (const { id: appearance } of APPEARANCE_MODES) {
+    assert.equal(normalizeMobileSettings({ appearance }).appearance, appearance);
+  }
+  for (const { id: theme } of ACCENT_THEMES) {
+    assert.equal(normalizeMobileSettings({ theme }).theme, theme);
+  }
 
   saveMobileSettings(custom, storage);
   assert.deepEqual(loadMobileSettings(storage), custom);

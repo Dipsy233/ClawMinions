@@ -245,6 +245,19 @@ test('wait rejects unrelated members until a mailbox connection exists', async (
   assert.equal(result.output, 'wait topology verified');
 });
 
+test('batch hire rejects a manager cycle before creation and accepts shared forward chains', async () => {
+  const runtime = makeRuntime({ async run() { return {}; } });
+  const root = await runtime.start(spec('root'));
+  const reports = [spec('left', { manager: 'mid' }), spec('right', { manager: 'mid' }), spec('mid', { manager: 'top' })];
+  await assert.rejects(runtime.spawnTeam(root.id, [...reports, spec('top', { manager: 'mid' })]),
+    /Cyclic manager relationship involving "mid"/);
+  assert.deepEqual(runtime.list(), [root]);
+
+  const team = await runtime.spawnTeam(root.id, [...reports, spec('top', { manager: root.id })], { linkPeers: false });
+  const mid = runtime.get('mid').id;
+  assert.deepEqual(team.map(m => m.parentId), [mid, mid, runtime.get('top').id, root.id]);
+});
+
 test('hire and configure validate initialMessage before mutating team state', async () => {
   let runtime!: Runtime;
   runtime = makeRuntime({

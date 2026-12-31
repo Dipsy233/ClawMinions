@@ -1,25 +1,15 @@
 import { useSyncExternalStore } from 'react';
 import { setActiveAvatarPresetOverride } from '@claw-web/lib/avatars';
 import { setActiveWordConfigOverride } from '@claw-web/lib/format';
-import { UI_FONT_SIZES, CODE_FONT_SIZES, type AvatarPreset, type UiLanguage } from '@claw-web/lib/preferences';
+import {
+  applyTypographyPreferences, isFontScale, type AvatarPreset, type UiFontScale as FontScale, type UiLanguage,
+} from '@claw-web/lib/preferences';
+import {
+  applyTheme, isAppearance, isThemeId, type Appearance as AppearanceMode, type ThemeId as AccentTheme,
+} from '@claw-web/lib/theme';
 
-export type FontScale = 'compact' | 'standard' | 'comfortable';
-export type AppearanceMode = 'dark' | 'light' | 'system';
-export type AccentTheme = 'yellow' | 'orange' | 'pink' | 'green';
-export type { AvatarPreset, UiLanguage };
-
-export const ACCENT_THEMES: ReadonlyArray<{ id: AccentTheme; label: string; swatch: string }> = [
-  { id: 'yellow', label: '琥珀黄', swatch: '#ffd23f' },
-  { id: 'orange', label: '活力橙', swatch: '#ff7b5c' },
-  { id: 'pink', label: '霓虹粉', swatch: '#ff5da2' },
-  { id: 'green', label: '翡翠绿', swatch: '#3be88a' },
-];
-
-export const APPEARANCE_MODES: ReadonlyArray<{ id: AppearanceMode; label: string }> = [
-  { id: 'dark', label: '深色' },
-  { id: 'light', label: '浅色' },
-  { id: 'system', label: '跟随系统' },
-];
+export { APPEARANCES as APPEARANCE_MODES, THEMES as ACCENT_THEMES } from '@claw-web/lib/theme';
+export type { AccentTheme, AppearanceMode, AvatarPreset, FontScale, UiLanguage };
 
 export const LANGUAGE_OPTIONS: ReadonlyArray<{ id: UiLanguage; label: string; hint: string }> = [
   { id: 'zh', label: '简体中文', hint: '中文' },
@@ -57,42 +47,22 @@ export const DEFAULT_MOBILE_SETTINGS: MobileSettings = {
 };
 
 const STORAGE_KEY = 'clawminions.mobile.settings.v1';
-const VALID_FONT_SCALES = new Set<FontScale>(['compact', 'standard', 'comfortable']);
-const VALID_APPEARANCES = new Set<AppearanceMode>(['dark', 'light', 'system']);
-const VALID_THEMES = new Set<AccentTheme>(['yellow', 'orange', 'pink', 'green']);
-const VALID_LANGUAGES = new Set<UiLanguage>(['zh', 'en']);
-const VALID_AVATAR_PRESETS = new Set<AvatarPreset>(['kaomoji']);
 
 export function normalizeMobileSettings(raw: unknown): MobileSettings {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ...DEFAULT_MOBILE_SETTINGS };
   }
   const input = raw as Record<string, unknown>;
-  const fontScale = VALID_FONT_SCALES.has(input.fontScale as FontScale)
-    ? (input.fontScale as FontScale)
-    : DEFAULT_MOBILE_SETTINGS.fontScale;
-  const appearance = VALID_APPEARANCES.has(input.appearance as AppearanceMode)
-    ? (input.appearance as AppearanceMode)
-    : DEFAULT_MOBILE_SETTINGS.appearance;
-  const theme = VALID_THEMES.has(input.theme as AccentTheme)
-    ? (input.theme as AccentTheme)
-    : DEFAULT_MOBILE_SETTINGS.theme;
-  const language = VALID_LANGUAGES.has(input.language as UiLanguage)
-    ? (input.language as UiLanguage)
-    : DEFAULT_MOBILE_SETTINGS.language;
-  const avatarPreset = VALID_AVATAR_PRESETS.has(input.avatarPreset as AvatarPreset)
-    ? (input.avatarPreset as AvatarPreset)
-    : DEFAULT_MOBILE_SETTINGS.avatarPreset;
   return {
-    appearance,
-    theme,
-    language,
-    avatarPreset,
+    appearance: isAppearance(input.appearance) ? input.appearance : DEFAULT_MOBILE_SETTINGS.appearance,
+    theme: isThemeId(input.theme) ? input.theme : DEFAULT_MOBILE_SETTINGS.theme,
+    language: LANGUAGE_OPTIONS.find(option => option.id === input.language)?.id ?? DEFAULT_MOBILE_SETTINGS.language,
+    avatarPreset: DEFAULT_MOBILE_SETTINGS.avatarPreset,
     defaultShowTraces: typeof input.defaultShowTraces === 'boolean'
       ? input.defaultShowTraces
       : DEFAULT_MOBILE_SETTINGS.defaultShowTraces,
-    fontScale,
-    codeFontScale: VALID_FONT_SCALES.has(input.codeFontScale as FontScale) ? input.codeFontScale as FontScale : 'standard',
+    fontScale: isFontScale(input.fontScale) ? input.fontScale : DEFAULT_MOBILE_SETTINGS.fontScale,
+    codeFontScale: isFontScale(input.codeFontScale) ? input.codeFontScale : DEFAULT_MOBILE_SETTINGS.codeFontScale,
     reducedMotion: typeof input.reducedMotion === 'boolean'
       ? input.reducedMotion
       : DEFAULT_MOBILE_SETTINGS.reducedMotion,
@@ -159,11 +129,9 @@ export function applyMobileSettingsToDocument(settings: MobileSettings): void {
   const root = document.documentElement;
   const effectiveAppearance = resolveEffectiveAppearance(settings.appearance);
   root.dataset.appearance = effectiveAppearance;
-  if (settings.theme === 'yellow') delete root.dataset.theme;
-  else root.dataset.theme = settings.theme;
+  applyTheme(settings.theme);
   root.dataset.fontScale = settings.fontScale;
-  root.style.setProperty('--ui-font-size', `${UI_FONT_SIZES[settings.fontScale]}px`);
-  root.style.setProperty('--code-font-size', `${CODE_FONT_SIZES[settings.codeFontScale]}px`);
+  applyTypographyPreferences({ uiFontScale: settings.fontScale, codeFontScale: settings.codeFontScale });
   root.dataset.lang = settings.language;
   root.dataset.motion = settings.reducedMotion ? 'reduced' : 'full';
   const themeMeta = document.querySelector('meta[name="theme-color"]');

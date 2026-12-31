@@ -45,12 +45,13 @@ presentation/copy/ → TUI 与 Web 展示
 | [`view/topology.ts`](../../src/presentation/view/topology.ts) | 跨端树、子树统计、成员权限与等待链；`traceWaitChain` 保留深度优先顺序，按 `all` / `any` 传播可达出口，仅剩封闭等待环时 `hasCycle` 为真（汇聚 DAG、有出口的 `any` 环不告警），TUI 仅重导出共享实现 |
 | [`view/throughput.ts`](../../src/presentation/view/throughput.ts) | 团队 10 秒滑窗输出估算、运行计时与累计平均 TPS 的统一计算 |
 | [`view/state.ts`](../../src/presentation/view/state.ts) | `state.json` 水合（跨进程 `resume`/`watch` 复用） |
-| `view/store.ts` | `Store`：节流订阅容器（默认 50–60ms），终端与桌面端共用 |
+| [`view/store.ts`](../../src/presentation/view/store.ts) | `Store`：终端使用的节流订阅容器（默认 60ms）；桌面与移动端直接调用共享归约器 |
 | `web/components/MarkdownText.tsx`、`Icons.tsx`、`Avatar.tsx`、`Mentions.tsx` | Desktop/Mobile 共用的安全 GFM、图标、头像与身份胶囊（迷你头像 + 成员色姓名，`@提及` 经 `IdentityScope` 渲染） |
 | `web/lib/chatModel.ts`、`format.ts`、`avatars.ts`、`mentions.ts` | 房间/消息投影（连续多收件人同内容群发合并为单条 `mergedTo` 条目；成员私有模型文本仅在本人房间的跟踪视图显示）、文案派生、头像偏好与成员身份/`@` 别名分词 |
 | [`web/lib/attachments.ts`](../../src/presentation/web/lib/attachments.ts) | 跨端附件版本键、可预览类型判断、纯附件占位与 UTF-8 文本预览。具体读取、权限校验与缓存隔离由各端负责 |
 | [`web/lib/modelTypes.ts`](../../src/presentation/web/lib/modelTypes.ts)、[`modelProfileFields.ts`](../../src/presentation/web/lib/modelProfileFields.ts)、`modelDraft.ts`、`mobileModelDraft.ts` | 双端共用模型组类型、端点、别名继承及数值校验；只有桌面桥接保证返回文件路径。桌面高级字段与移动端脱敏草稿分别转换 |
 | `web/components/ErrorBoundary.tsx` | 共用渲染错误边界 |
+| [`web/lib/theme.ts`](../../src/presentation/web/lib/theme.ts)、[`preferences.ts`](../../src/presentation/web/lib/preferences.ts) | 双端共用外观与强调色选项、字号映射及校验（`isAppearance`、`isThemeId`、`isFontScale`）；移动端独立保存偏好，不使用桌面端的项目覆盖层 |
 | [`copy/index.ts`](../../src/presentation/copy/index.ts)、`copy/words.ts`、`copy/faces.ts` | 共享前端词包；`buildWords(lang, labels = {})` 仅按语言与可选角色显示名构造，只服务展示，Web 不反向依赖 TUI |
 | `web/tokens.css`、`finishing.css`、`components/SwipeRow.tsx` | 移动端从桌面共享层消费的视觉 token 与历史行交互原子 |
 
@@ -97,7 +98,7 @@ presentation/copy/ → TUI 与 Web 展示
 
 ## 4. 团队输出吞吐（TPS）
 
-`getTeamThroughput(view, now?)` 是终端和桌面端统一的速率入口，替代最近完成请求的 `lastOutputRate`。它返回 `realtimeTps?`、`averageTps?`、`activeMs`，查询不会修改视图。
+`getTeamThroughput(view, now?)` 是终端、桌面端和移动端统一的速率入口，替代最近完成请求的 `lastOutputRate`。它返回 `realtimeTps?`、`averageTps?`、`activeMs`，查询不会修改视图。
 
 - **实时团队 TPS**：所有成员在同一个最近 10 秒窗口内的可观测输出 Token 估算之和 ÷ 窗口秒数；当前运行段不足 10 秒时使用实际时长。按流式 `model.delta` 到达时间记录文本、可见思考、工具名及参数；汉字/假名/韩文约 1 Token/字符，其他字符约 1 Token/4 字符，以小数累计，避免分片边界改变结果。前端标记 `≈`。不包含不可见推理；重试中已产生的可见输出仍属于当时吞吐。
 - **整体平均 TPS**：所有成员累计 `usage.output` ÷ 累计运行秒数。包括普通请求、Compact 和带实际 usage 的失败请求；工具执行、模型等待与重试计入时间。请求进行中的用量直到最终 usage 到达才入账，因此运行中是已确认用量的阶段平均，完成后固定。
@@ -105,4 +106,4 @@ presentation/copy/ → TUI 与 Web 展示
 - **空闲与回放**：无新输出时实时值在 10 秒内衰减至 0；暂停、停止或完成时为 0，恢复后重新建立窗口。运行中尚未收到任何流式输出时实时值为 `undefined`（`--`）；仅有最终 usage 的非流式响应、历史事件回放不会制造实时尖峰。进行中的隐藏推理也可能表现为无可观测输出。
 - **不重复计数**：`model.complete`/`model.error` 只更新准确累计用量，不把整次输出补进实时窗口；`hydrateFromState` 沿用现有成员用量去重规则，同步终态时结束计时。缺少事件时间信息的纯状态快照不推算历史平均耗时。
 
-`RunView.throughput` 仅保存计时状态和近期样本，不进入运行账本；无需给每个成员先计算一个 TPS，也不依赖它们的请求起止时间一致。
+`RunView.throughput` 仅保存计时状态和近期样本，不进入运行账本。样本按事件时间排序，同一毫秒的多成员输出合并。流式片段到达时按 `view.lastAt` 淘汰 10 秒窗口外的样本，不逐片复制整个窗口；查询时按 `now` 排除已过期的样本。

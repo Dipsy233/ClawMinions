@@ -1,4 +1,4 @@
-/** Desktop accent themes. Names match the TUI palettes so both front ends speak the same vocabulary. */
+/** Shared Web accent themes. Names match the TUI palettes. */
 export const THEMES = [
   { id: 'yellow', label: '琥珀黄', swatch: '#ffd23f' },
   { id: 'orange', label: '活力橙', swatch: '#ff7b5c' },
@@ -12,7 +12,7 @@ const STORAGE_KEY = 'clawminions.desktop.theme';
 const CUSTOM_ACCENT_KEY = 'clawminions.desktop.customAccent';
 const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
-function isThemeId(value: unknown): value is ThemeId {
+export function isThemeId(value: unknown): value is ThemeId {
   return THEMES.some((theme) => theme.id === value);
 }
 
@@ -88,10 +88,14 @@ export const APPEARANCES = [
 export type Appearance = (typeof APPEARANCES)[number]['id'];
 const APPEARANCE_KEY = 'clawminions.desktop.appearance';
 
+export function isAppearance(value: unknown): value is Appearance {
+  return APPEARANCES.some(item => item.id === value);
+}
+
 export function readStoredAppearance(): Appearance {
   try {
     const value = localStorage.getItem(APPEARANCE_KEY);
-    return APPEARANCES.some(item => item.id === value) ? value as Appearance : 'dark';
+    return isAppearance(value) ? value : 'dark';
   } catch { return 'dark'; }
 }
 

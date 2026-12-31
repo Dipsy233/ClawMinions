@@ -4,6 +4,8 @@ import type { DiscoveredSkill } from '../../capabilities/skills/index.js';
 import type { PluginDescriptor } from '../../plugins/index.js';
 import type { ResourceStatusSummary } from '../contracts.js';
 
+export const WORKSPACE_TRUST_REQUIRED = 'Project extensions require local workspace approval. Select the actual project directory and inspect clawminions trust --workspace <path>, then reload.';
+
 export function buildResourceStatus(options: {
   discoveredEnv?: DiscoveredEnvironment;
   explicitConfigPath?: string;

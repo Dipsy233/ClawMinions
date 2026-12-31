@@ -4,6 +4,26 @@ import { USER_CONTACT_ID } from './actor.js';
 
 export type GrantedSpec = MinionSpec & Pick<Minion, 'capabilities'>;
 
+/** Walk each management edge once, using batch names or persisted IDs. */
+export function findManagerCycle(
+  members: Iterable<string>,
+  managerOf: (member: string) => string | undefined,
+): string | undefined {
+  const visited = new Map<string, string>();
+  for (const member of members) {
+    if (visited.has(member)) continue;
+    let current: string | undefined = member;
+    while (current !== undefined) {
+      const start = visited.get(current);
+      if (start === member) return current;
+      if (start !== undefined) break; // Another walk already checked this suffix.
+      visited.set(current, member);
+      current = managerOf(current);
+    }
+  }
+  return undefined;
+}
+
 /** Validate a minion spec before it mutates runtime state. */
 export function validateMinionSpec(
   spec: GrantedSpec,

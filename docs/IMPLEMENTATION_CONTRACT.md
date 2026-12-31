@@ -30,10 +30,4 @@
 
 ## 3. 统一验收入口
 
-```powershell
-npm run check                                   # tsc 类型检查 + 单元测试
-npm run build                                   # 编译 dist/、复制提示词并打单文件 bundle
-npm run pack -- --target=all                    # 统一打包入口：cli / release / desktop / all
-node --import tsx scripts/dev/test.mjs desktop/bridge   # 桌面桥接与组件回归
-npm --prefix mobile test                        # 移动端单测回归
-```
+见[测试与验证](reference/TESTING.md#2-本地验证命令)；各平台打包入口见[构建与安装脚本](reference/CLI_CONFIG.md#1-构建与安装脚本)。

@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LlmRunner } from '../../src/runners/llm-loop/index.js';
-import { compactWireHistory } from '../../src/runners/llm-loop/wire.js';
+import { LlmRunner, compactWireHistory } from '../../src/runners/llm-loop/index.js';
 import type { ChatMessage, RunnerContext } from '../../src/core/types/index.js';
 
 // Each string represents one ordered batch of lookups in a single assistant response.
@@ -51,6 +50,24 @@ test('stall detection compares whole adjacent batches, resetting the baseline on
     const { wires, result } = await runLookups([...batches], mailAfter);
     assert.equal(result.yieldReason, 'stalled');
     assert.equal(wires.length, expected);
+  }
+});
+
+test('text cutoff and image window fold overlapping prefixes, even within a single message', () => {
+  const image = (url: string) => ({ type: 'image_url' as const, image_url: { url } });
+  const history: ChatMessage[] = [
+    { role: 'user', content: null, contentParts: [image('old')] },
+    { role: 'user', content: null, contentParts: [image('a'), { type: 'text', text: 'label' }, image('b')] },
+    { role: 'user', content: null, contentParts: [image('c')] },
+  ];
+  const original = structuredClone(history);
+  const folded = { type: 'text', text: '[Image folded]' };
+  for (const maxActiveImages of [2, 4]) {
+    const wire = compactWireHistory(history, 0, { keepRecent: 2, maxActiveImages, canRead: false });
+    assert.deepEqual(wire[0]!.contentParts, [folded]);
+    assert.deepEqual(wire[1]!.contentParts, [maxActiveImages === 2 ? folded : image('a'), { type: 'text', text: 'label' }, image('b')]);
+    assert.equal(wire[2], history[2]);
+    assert.deepEqual(history, original);
   }
 });
 

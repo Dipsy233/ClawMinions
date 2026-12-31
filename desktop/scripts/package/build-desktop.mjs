@@ -8,7 +8,8 @@
  *   node desktop/scripts/package/build-desktop.mjs --installer      # Also build OS installer (NSIS on Windows)
  *   node desktop/scripts/package/build-desktop.mjs --no-archive     # Skip creating .zip / .tar.gz archive
  */
-import { execFileSync, spawnSync } from 'node:child_process';
+import { createReleaseArchive } from '../../../scripts/package/archive.mjs';
+import { spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -142,6 +143,7 @@ const desktopHash = computeInputsHash(
     'desktop/dist',
     'desktop/package-lock.json',
     'desktop/scripts/package/build-desktop.mjs',
+    'scripts/package/archive.mjs',
   ],
   [version, targetTag, String(embedNode), String(buildInstaller), String(skipArchive)],
 );
@@ -256,32 +258,7 @@ if (buildInstaller) {
 }
 
 // 7. Create portable archive
-let archivePath = '';
-if (!skipArchive) {
-  if (process.platform === 'win32') {
-    archivePath = join(releaseRoot, `${archiveBase}.zip`);
-    rmSync(archivePath, { force: true });
-    try {
-      execFileSync('tar', ['-a', '-cf', archivePath, '-C', stageDir, '.'], { stdio: 'inherit', windowsHide: true });
-    } catch {
-      execFileSync(
-        'powershell',
-        [
-          '-NoProfile',
-          '-Command',
-          `Compress-Archive -Path '${stageDir}\\*' -DestinationPath '${archivePath}' -Force`,
-        ],
-        { stdio: 'inherit', windowsHide: true },
-      );
-    }
-  } else {
-    archivePath = join(releaseRoot, `${archiveBase}.tar.gz`);
-    rmSync(archivePath, { force: true });
-    execFileSync('tar', ['-czf', archivePath, '-C', releaseRoot, `clawminions-desktop-${targetTag}`], {
-      stdio: 'inherit',
-    });
-  }
-}
+if (expectedArchivePath) createReleaseArchive(stageDir, expectedArchivePath);
 
 writeCacheStamp(desktopStamp, desktopHash, { target: 'desktop', targetTag, embedNode, buildInstaller });
 
@@ -289,8 +266,8 @@ process.stdout.write('\n============================================\n');
 process.stdout.write(`✅ ClawMinions Desktop v${version} 打包完成！\n`);
 process.stdout.write(`   绿色桌面目录: ${stageDir}\n`);
 process.stdout.write(`   主程序路径:   ${join(stageDir, finalExeName)}\n`);
-if (archivePath) {
-  process.stdout.write(`   压缩发行包:   ${archivePath}\n`);
+if (expectedArchivePath) {
+  process.stdout.write(`   压缩发行包:   ${expectedArchivePath}\n`);
 }
 for (const inst of copiedInstallers) {
   process.stdout.write(`   系统安装包:   ${inst}\n`);

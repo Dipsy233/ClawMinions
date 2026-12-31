@@ -2,8 +2,9 @@ import test, { before } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { spawn, execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, writeFile, rm, access } from 'node:fs/promises';
+import { buildCli } from '../../scripts/build/build-cli.mjs';
+import { spawn } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, writeFile, rm, access } from 'node:fs/promises';
 import { chatEndpoint, reply, tool } from '../helpers/chat-endpoint.js';
 import { setWorkspaceTrust } from '../../src/config/index.js';
 import { tmpdir } from 'node:os';
@@ -11,9 +12,37 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 before(async () => {
-  execFileSync(process.execPath, ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.json'], { cwd: process.cwd() });
+  buildCli();
   const { DEFAULT_PRIME_PROMPT } = await import(pathToFileURL(resolve('dist/backend/index.js')).href);
   assert.equal(DEFAULT_PRIME_PROMPT, "You are the orchestrator. Form a team to achieve the user's goal.\n");
+});
+
+test('bundled single-file CLI runs standalone via CLAWMINIONS_DIR without --config', { timeout: 25000 }, async t => {
+  const { workspace: root, baseUrl, requests } = await chatEndpoint(t, res => {
+    reply(res, tool('b-1', 'send', { to: 'user', content: 'Standalone bundle delivered!' }), tool('b-sleep', 'sleep'));
+  });
+  const globalDir = join(root, 'clawhome');
+  const workspace = join(root, 'work');
+  await mkdir(join(globalDir, 'models'), { recursive: true });
+  await mkdir(workspace);
+  await writeFile(join(globalDir, '.env'), 'BUNDLE_KEY=ok-secret\n');
+  await writeFile(join(globalDir, 'models', 'solo.json'), JSON.stringify({
+    name: 'Solo Fast',
+    models: { only: { model: 'solo-model', baseUrl, apiKeyEnv: 'BUNDLE_KEY', stream: false } },
+  }));
+  const env: NodeJS.ProcessEnv = { ...process.env, CLAWMINIONS_DIR: globalDir };
+  delete env.BUNDLE_KEY;
+  const child = spawn(process.execPath, [resolve('dist/bundle/clawminions.mjs'), '--model', 'solo', '--workspace', workspace, '--plain', 'Ship bundle'], {
+    cwd: workspace, env, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(() => { if (child.exitCode === null) child.kill(); });
+  let out = '', err = '';
+  child.stdout.on('data', d => out += d);
+  child.stderr.on('data', d => err += d);
+  const [code] = await once(child, 'close');
+  assert.equal(code, 0, `stdout=${out}\nstderr=${err}`);
+  assert.ok(requests[0]?.tools.some(t => t.function.name === 'send'));
+  assert.match(out, /Standalone bundle delivered!/);
 });
 
 test('built CLI formats delivery, summary, resume --log and trace reports', { timeout: 30000 }, async t => {

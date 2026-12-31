@@ -445,6 +445,22 @@ test('atomic workspace writes clean up temp files and zero-copy git-shadow prese
   await assert.rejects(adapter.capture('aborted', aborted.signal), /cancelled snapshot|abort/i);
 });
 
+test('workspace.search preserves blank lines, CRLF and final line numbers under a shared match limit', async t => {
+  const dir = await fixture(t);
+  const search = createWorkspaceCapabilities().find(c => c.name === 'search')!;
+  await writeFile(join(dir, 'lines.txt'), 'first\r\n\r\nlast\n');
+  assert.deepEqual(await search.execute({ pattern: '^$', regex: true }, ctx(dir)), {
+    matches: 'lines.txt:2: \nlines.txt:4: \n', count: 2, truncated: false,
+  });
+  await writeFile(join(dir, 'more.txt'), 'more\nfinal');
+  // Whichever file the directory yields first, cap the second one after its first hit.
+  const result = await search.execute({ pattern: '.+', regex: true, maxMatches: 3 }, ctx(dir)) as { matches: string };
+  const matches = result.matches.startsWith('lines.txt:')
+    ? 'lines.txt:1: first\nlines.txt:3: last\nmore.txt:1: more\n'
+    : 'more.txt:1: more\nmore.txt:2: final\nlines.txt:1: first\n';
+  assert.deepEqual(result, { matches, count: 3, truncated: true });
+});
+
 test('workspace.edit reports batch index and ambiguous match line numbers; workspace.search supports glob filter and skips .venv/target', async t => {
   const dir = await fixture(t);
   const tools = createWorkspaceCapabilities();

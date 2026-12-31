@@ -6,10 +6,53 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { openBackend } from '../../src/backend/index.js';
 import { main } from '../../src/cli/index.js';
 import type {
   ResourceStatusSummary,
 } from '../../src/backend/contracts.js';
+
+test('backend preserves plugin origins, manifest IDs and layered config across reloads', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'claw-plugin-sources-'));
+  const previous = process.env.CLAWMINIONS_DIR;
+  process.env.CLAWMINIONS_DIR = join(workspace, 'home');
+  t.after(async () => {
+    if (previous === undefined) delete process.env.CLAWMINIONS_DIR;
+    else process.env.CLAWMINIONS_DIR = previous;
+    await rm(workspace, { recursive: true, force: true });
+  });
+  const configPath = join(workspace, 'config.json');
+  const cliPath = join(workspace, 'cli.mjs');
+  await writeFile(configPath, JSON.stringify({
+    defaultModel: 'local', models: { local: { model: 'mock' } }, plugins: ['./configured.mjs'],
+  }));
+  await writeFile(join(workspace, 'configured.mjs'), 'export default { name: "configured", setup() {} };');
+  await writeFile(cliPath, 'export default { id: " cli-id ", name: "CLI", setup() {} };');
+  const values: unknown[] = [];
+  const backend = await openBackend({
+    workspace, configPath, deferPreflight: true, pluginPaths: [cliPath],
+    plugins: [() => {}, {
+      id: ' local-id ', name: 'Local',
+      configSchema: { fields: [{ key: 'level', type: 'number', label: 'Level', default: 1 }] },
+      setup(api) { values.push(api.getConfig().level); },
+    }],
+  });
+  try {
+    const { bridge } = backend;
+    const { resources } = await bridge.updatePluginConfig!(' local-id ', 'project', { level: 2 });
+    assert.deepEqual(values, [1, 2]);
+    assert.deepEqual((await bridge.getPluginConfig!('local-id')).project, { level: 2 });
+    assert.deepEqual(resources.plugins.map(p => [p.id, p.source, p.entryPath]), [
+      ['configured', 'config', join(workspace, 'configured.mjs')],
+      ['cli-id', 'cli', cliPath],
+      ['inline-1', 'inline', '<inline:inline-1>'],
+      ['local-id', 'inline', '<inline:local-id>'],
+    ]);
+    assert.equal(resources.plugins.at(-1)?.hasProjectConfig, true);
+  } finally {
+    await backend.close();
+  }
+});
 
 function startMockLlmServer() {
   const requests: Array<{ messages: Array<{ role: string; content: unknown }> }> = [];

@@ -62,7 +62,6 @@ jobs:
       - run: npm ci
       - run: npm run version:check
       - run: npm run check
-      - run: npm run build
       - name: Publish package with provenance to the selected dist-tag
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

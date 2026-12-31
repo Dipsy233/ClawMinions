@@ -1,5 +1,5 @@
 import { isUtf8 } from 'node:buffer';
-import { mkdir, opendir, readFile, realpath, stat } from 'node:fs/promises';
+import { mkdir, opendir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { AttachmentResolver, Capability, CapabilityContext, JsonObject } from '../../core/types/index.js';
 import { compilePathPattern } from './path-scope.js';
@@ -337,8 +337,7 @@ export function createWorkspaceCapabilities(options: {
         const rawGlob = textArg(args, 'glob').trim().replace(/\\/g, '/');
         if (rawGlob) globFilter = rawGlob.includes('/') ? rawGlob : `**/${rawGlob}`;
       }
-      const root = await localPath(ctx.workspace, rawPath);
-      const workspaceRoot = await realpath(ctx.workspace);
+      const { target: root, root: workspaceRoot } = await resolveLocalPath(ctx.workspace, rawPath);
       const maxMatches = integer(args.maxMatches === 0 ? undefined : args.maxMatches, 100, 'maxMatches');
       const caseSensitive = args.caseSensitive === true;
       let matcher: (line: string) => boolean;
@@ -353,39 +352,35 @@ export function createWorkspaceCapabilities(options: {
       }
       const output = new BoundedText(limit);
       let count = 0;
-      let limitHit = false;
-      const scanFileLines = async (filePath: string, rel: string): Promise<string[]> => {
-        checkAbort(ctx.signal);
-        const info = await stat(filePath).catch(() => null);
-        if (!info || !info.isFile() || info.size > MAX_SEARCH_FILE_BYTES) return [];
-        const buf = await readFile(filePath, { signal: ctx.signal }).catch(() => null);
-        checkAbort(ctx.signal);
-        if (!buf || buf.subarray(0, 4096).includes(0)) return [];
-        const body = buf.toString('utf8');
-        if (args.regex !== true && !matcher(body)) return [];
-        const lines = body.split('\n');
-        const hits: string[] = [];
-        for (let i = 0; i < lines.length; i++) {
-          const text = lines[i]!.replace(/\r$/, '');
-          if (!matcher(text)) continue;
-          const clipped = text.length > 300 ? `${text.slice(0, 300)}…` : text;
-          hits.push(`${rel}:${i + 1}: ${clipped}\n`);
-          if (hits.length >= maxMatches - count) break;
-        }
-        return hits;
+      const readCandidate = async ({ full, rel }: { full: string; rel: string }) => {
+        const info = await stat(full).catch(() => null);
+        if (!info?.isFile() || info.size > MAX_SEARCH_FILE_BYTES) return;
+        const buf = await readFile(full, { signal: ctx.signal }).catch(() => null);
+        if (buf && !buf.subarray(0, 4096).includes(0)) return { rel, buf };
       };
       const matchesGlob = globFilter && compilePathPattern(globFilter);
       const pending: Array<{ full: string; rel: string }> = [];
       const flush = async (): Promise<void> => {
         if (!pending.length) return;
         checkAbort(ctx.signal);
-        const batch = await Promise.all(pending.map(({ full, rel }) => scanFileLines(full, rel)));
+        const batch = await Promise.all(pending.map(readCandidate));
         pending.length = 0;
-        // Commit in traversal order regardless of read completion order.
-        for (const hits of batch) {
-          for (const line of hits) {
-            output.add(line);
-            if (++count >= maxMatches) { limitHit = true; return; }
+        checkAbort(ctx.signal);
+        // Read concurrently, then scan in traversal order against one shared match limit.
+        for (const file of batch) {
+          if (!file) continue;
+          const body = file.buf.toString('utf8');
+          if (args.regex !== true && !matcher(body)) continue;
+          // Include the final empty line after a trailing LF, as split('\n') does.
+          for (let start = 0, line = 1; start <= body.length; line++) {
+            const newline = body.indexOf('\n', start);
+            const end = newline < 0 ? body.length : newline;
+            const text = body.slice(start, end).replace(/\r$/, '');
+            start = end + 1;
+            if (!matcher(text)) continue;
+            const clipped = text.length > 300 ? `${text.slice(0, 300)}…` : text;
+            output.add(`${file.rel}:${line}: ${clipped}\n`);
+            if (++count >= maxMatches) return;
           }
         }
       };
@@ -403,13 +398,13 @@ export function createWorkspaceCapabilities(options: {
             if (matchesGlob && !matchesGlob(rel)) continue;
             pending.push({ full, rel });
             if (pending.length >= MAX_SEARCH_CONCURRENCY) await flush();
-            if (limitHit) return;
+            if (count >= maxMatches) return;
           }
         }
         // Check this directory before descending; batch small sibling leaves together.
         if (subdirs.length) await flush();
         for (const sub of subdirs) {
-          if (limitHit) return;
+          if (count >= maxMatches) return;
           await walk(sub);
         }
       };
@@ -425,7 +420,7 @@ export function createWorkspaceCapabilities(options: {
       return {
         matches: output.text('Narrow path or pattern to see fewer matches.'),
         count,
-        truncated: output.truncated || limitHit,
+        truncated: output.truncated || count >= maxMatches,
       };
     }, true),
     make('shell', 'shell', `Run shell command in workspace (${shellLabel}).`, { command: string, timeoutMs: positive }, ['command'], async (args, ctx) => {

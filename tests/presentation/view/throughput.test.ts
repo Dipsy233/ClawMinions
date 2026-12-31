@@ -34,6 +34,23 @@ test('team TPS combines staggered agents over one wall-clock window and completi
   assert.equal(r.rate(20_000).realtimeTps, 0, 'old samples expire even without new events');
 });
 
+test('team TPS merges out-of-order streams by millisecond and expires the inclusive cutoff', () => {
+  const r = run();
+  r.delta(3000, 'a', 30);
+  r.delta(1000, 'b', 10);
+  r.delta(2000, 'a', 20);
+  r.delta(1000, 'a', 40);
+  assert.equal(r.view.throughput.samples.length, 3);
+  assert.equal(r.rate(10_000).realtimeTps, 10);
+  r.delta(11_000, 'b', 50);
+  r.delta(1000, 'b', 60); // Already outside the window; do not resurrect it.
+  assert.equal(r.view.throughput.samples.length, 3);
+  assert.equal(r.rate(11_000).realtimeTps, 10);
+  r.delta(13_000, 'a', 70);
+  assert.equal(r.view.throughput.samples.length, 2);
+  assert.equal(r.rate(13_000).realtimeTps, 12);
+});
+
 test('team TPS uses startup duration and final usage never creates a completion spike', () => {
   const r = run();
   r.delta(1000, 'a', 40);

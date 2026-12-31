@@ -7,23 +7,23 @@
 ## 桌面端
 
 1. 从 [GitHub Releases](https://github.com/Dipsy233/ClawMinions/releases) 下载并打开桌面应用。
-2. 选择项目文件夹，打开「模型配置」，填写服务商的接口地址和 API Key，选择模型，点击「保存并启用」。
+2. 选择项目文件夹，在「模型配置」中添加配置。填写配置名称，选择接口协议，填入服务商的接口地址和 API Key，选择或手动输入模型 ID，点击「保存并启用」。
 3. 在输入框中描述任务，按 `Enter` 发送。
 
-想在手机上查看进度或回复消息？让手机和电脑连上同一个可信局域网，在桌面端打开「手机连接」，开启局域网访问后用手机扫码即可。
+想在手机上查看进度或回复消息？让手机和电脑连上同一个可信局域网，在桌面端打开「手机连接」并开启局域网访问。用手机扫码后，点击「连接工作台」。
 
 ![ClawMinions 桌面端的团队协作界面](docs/show3.png)
 
 ## 命令行
 
-安装 Node.js 22 或更高版本，然后在项目目录中运行：
+安装 Node.js 22 或更高版本，然后在项目目录打开交互式终端，运行：
 
 ```bash
 npm install -g clawminions
 clawminions
 ```
 
-首次运行时，将生成的 `~/.clawminions/models/example.json` 复制为同目录下的 `default.json`。在副本中填好接口地址、API Key 和模型 ID，然后运行：
+输入 `/exit` 退出交互界面。在 `~/.clawminions/models/` 下，将生成的 `example.json` 复制为 `default.json`（已有则跳过复制）。在 `default.json` 中设置接口协议、接口地址、API Key 和模型 ID，然后运行：
 
 ```bash
 clawminions --model default "给这个项目做一个带搜索功能的文档首页"

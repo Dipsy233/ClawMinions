@@ -2,7 +2,7 @@ import { assertResolvable, type WaitGraph } from './wait-graph.js';
 import { armActorWaitFor, checkActorWaitEdges, notifyPeerWaiters, updateWaitMode } from './wait.js';
 import { USER_CONTACT_ID, clearWait, type Actor } from './actor.js';
 import type { RuntimeContext } from './context.js';
-import type { GrantedSpec } from './spec.js';
+import { findManagerCycle, type GrantedSpec } from './spec.js';
 import type {
   AcceptanceGate,
   Message,
@@ -48,7 +48,7 @@ export async function spawnMemberTeam(
   const sharedBrief = options?.brief?.trim() ? options.brief.trim() : undefined;
   const linkPeers = options?.linkPeers !== false;
   const expandedList = specs.map(spec => ({ ...spec, name: spec.name.trim(), capabilities: rt.registry.memberGrants(spec.capabilities) }));
-  const batchNames = new Set<string>();
+  const batchManagers = new Map<string, string | undefined>();
   for (const item of expandedList) {
     rt.validateSpec(item);
     rt.assertUniqueLiveName(item.name);
@@ -63,41 +63,29 @@ export async function spawnMemberTeam(
     if (item.start === 'standby' && !waitRefs.length && item.initialMessage !== undefined) {
       throw new Error('initialMessage cannot be combined with start:"standby" without waitFor');
     }
-    if (batchNames.has(item.name)) throw new Error(`Duplicate minion name in team: "${item.name}"`);
-    batchNames.add(item.name);
+    if (batchManagers.has(item.name)) throw new Error(`Duplicate minion name in team: "${item.name}"`);
+    batchManagers.set(item.name, item.manager);
   }
   // Validate external references & manager/waitFor acyclicity before mutating runtime state.
-  const batchManagerByName = new Map<string, string | undefined>();
   const batchWaitsByName: WaitGraph = new Map();
   for (const item of expandedList) {
     if (item.manager !== undefined) {
       if (item.manager === item.name) throw new Error(`Minion "${item.name}" cannot manage itself`);
-      if (batchNames.has(item.manager)) {
-        batchManagerByName.set(item.name, item.manager);
-      } else {
-        rt.managed(actorId, item.manager);
-      }
+      if (!batchManagers.has(item.manager)) rt.managed(actorId, item.manager);
     }
     for (const contact of item.contacts ?? []) {
       if (contact === USER_CONTACT_ID) rt.resolveContactEndpoint(actorId, contact);
-      else if (!batchNames.has(contact)) rt.liveActor(contact);
+      else if (!batchManagers.has(contact)) rt.liveActor(contact);
     }
     for (const ref of item.waitFor ?? []) {
       if (ref === item.name) throw new Error(`Minion "${item.name}" cannot waitFor itself`);
-      if (!batchNames.has(ref)) rt.liveActor(ref);
+      if (!batchManagers.has(ref)) rt.liveActor(ref);
     }
     // Existing members cannot depend on this uncreated batch and are independent exits.
     if (item.waitFor?.length) batchWaitsByName.set(item.name, { deps: item.waitFor, mode: item.waitMode });
   }
-  for (const name of batchNames) {
-    const seen = new Set<string>([name]);
-    let cur = batchManagerByName.get(name);
-    while (cur) {
-      if (seen.has(cur)) throw new Error(`Cyclic manager relationship involving "${cur}"`);
-      seen.add(cur);
-      cur = batchManagerByName.get(cur);
-    }
-  }
+  const cycle = findManagerCycle(batchManagers.keys(), name => batchManagers.get(name));
+  if (cycle !== undefined) throw new Error(`Cyclic manager relationship involving "${cycle}"`);
   assertResolvable(batchWaitsByName);
 
   // Phase 1: Create all actors and map batch names -> concrete IDs.
@@ -126,12 +114,10 @@ export async function spawnMemberTeam(
       }
     }
   }
-  const resolvedManagers = new Map<string, string>();
   const resolvedWaits = new Map<string, Actor[]>();
   for (const { actor, spec } of created) {
     const managerId = spec.manager !== undefined ? resolveRef(spec.manager, true).minion.id : actorId;
     actor.minion.parentId = managerId;
-    resolvedManagers.set(actor.minion.id, managerId);
     rt.mail.connect(managerId, actor.minion.id);
     for (const contact of spec.contacts ?? []) {
       if (contact === USER_CONTACT_ID) {
@@ -173,7 +159,7 @@ export async function spawnMemberTeam(
   }
   // Phase 3: Emit spawn events and activate immediate & waitFor members.
   for (const { actor, spec } of created) {
-    const managerId = resolvedManagers.get(actor.minion.id)!;
+    const managerId = actor.minion.parentId!;
     const waitActors = resolvedWaits.get(actor.minion.id)!;
     const spawnData = rt.buildSpawnData(actor, managerId, actorId, spec, waitActors.map(t => t.minion.id));
     rt.emit({ type: 'minion.spawn', minionId: actor.minion.id, model: spec.model, data: spawnData });

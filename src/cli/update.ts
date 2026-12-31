@@ -112,7 +112,9 @@ async function extractArchive(archivePath: string, destDir: string, platform: No
   if (lower.endsWith('.zip')) {
     if (platform === 'win32') {
       try {
-        await execFileAsync('tar', ['-xf', archivePath, '-C', destDir], { windowsHide: true, timeout: 120_000 });
+        // Git Bash's GNU tar can shadow the ZIP-capable system tar.
+        const tar = process.env.SystemRoot ? join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar.exe';
+        await execFileAsync(tar, ['-xf', archivePath, '-C', destDir], { windowsHide: true, timeout: 120_000 });
       } catch {
         const cmd = `Expand-Archive -LiteralPath '${escapePowerShellLiteral(archivePath)}' -DestinationPath '${escapePowerShellLiteral(destDir)}' -Force`;
         await execFileAsync('powershell', ['-NoProfile', '-Command', cmd], { windowsHide: true, timeout: 120_000 });

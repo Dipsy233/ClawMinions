@@ -9,6 +9,7 @@ import { useWorkbenchLayout } from './shell/useWorkbenchLayout';
 import { useWorkspaceFiles } from './features/artifacts/useWorkspaceFiles';
 import { useBridgeFrames } from './bridge/useBridgeFrames';
 import { useSessionManager } from './features/sessions/useSessionManager';
+import { useRecentRuns } from './features/sessions/useRecentRuns';
 import { useChatActions } from './features/chat/useChatActions';
 import { NavDock } from './shell/NavDock';
 import { SessionRail } from './features/sessions/SessionRail';
@@ -47,7 +48,6 @@ import type {
   ModalKind,
   ModelProfileInfo,
   PluginCommandInfo,
-  RecentRunSummary,
   ResourceStatusSummary,
   RunSnapshotPayload,
   UpdateCheckResult,
@@ -135,7 +135,7 @@ export function App() {
   const [limits, setLimits] = useState<LimitsConfig>(DEFAULT_DESKTOP_LIMITS);
   const [resources, setResources] = useState<ResourceStatusSummary | null>(null);
   const [pluginCommands, setPluginCommands] = useState<PluginCommandInfo[]>([]);
-  const [recentRuns, setRecentRuns] = useState<RecentRunSummary[]>([]);
+  const { recentRuns, setRecentRuns, refreshRecentRuns } = useRecentRuns(activeWorkspaceKeyRef);
   const [runningRunIds, setRunningRunIds] = useState<string[]>([]);
   const [runningSessionKeys, setRunningSessionKeys] = useState<string[]>([]);
   const bridgeSession = useRef(new BridgeSession());
@@ -189,7 +189,7 @@ export function App() {
       setGitFiles(p.gitFiles ?? []);
       scheduleViewFlush();
     },
-    [pricesRef, setGitFiles, scheduleViewFlush, setFocusedWorkspaceKey, viewRef],
+    [pricesRef, setGitFiles, setRecentRuns, scheduleViewFlush, setFocusedWorkspaceKey, viewRef],
   );
 
   const applyRunSnapshot = useCallback(
@@ -404,6 +404,7 @@ export function App() {
     setResources,
     setPluginCommands,
     setRecentRuns,
+    refreshRecentRuns,
     setRunningRunIds,
     setRunningSessionKeys,
     setGitFiles,
@@ -608,7 +609,7 @@ export function App() {
     setPanelOpen,
     setLimits,
     setResources,
-    setRecentRuns,
+    refreshRecentRuns,
     applyRunSnapshot,
     syncRunSubscription,
     resetLiveView,

@@ -1,6 +1,7 @@
 import type { AcceptanceGate, JsonObject, Message, Minion, Usage } from '../types/index.js';
 import { USER_CONTACT_ID, hasPausedWake, zeroUsage, type Actor } from './actor.js';
 import type { RuntimeContext } from './context.js';
+import { findManagerCycle } from './spec.js';
 import { interruptFailedDependency, reconcileWaitProgress } from './wait.js';
 
 export interface RuntimeHydrationState extends RuntimeContext {
@@ -98,21 +99,11 @@ function validateAncestry(rootId: string, minions: Minion[]): void {
   }
   if (!parents.has(rootId)) throw new Error(`Invalid persisted runtime state: missing root minion ${rootId}`);
 
-  // Each walk marks only new nodes. Revisiting our own mark means a cycle;
-  // another walk's mark means that entire suffix has already been checked.
-  const visited = new Map<string, string>();
-  for (const id of parents.keys()) {
-    if (visited.has(id)) continue;
-    let current: string | undefined = id;
-    while (current !== undefined) {
-      const start = visited.get(current);
-      if (start === id) throw new Error(`Invalid persisted runtime state: parentId cycle at ${current}`);
-      if (start !== undefined) break;
-      if (!parents.has(current)) throw new Error(`Invalid persisted runtime state: unknown parentId ${current}`);
-      visited.set(current, id);
-      current = parents.get(current);
-    }
-  }
+  const cycle = findManagerCycle(parents.keys(), id => {
+    if (!parents.has(id)) throw new Error(`Invalid persisted runtime state: unknown parentId ${id}`);
+    return parents.get(id);
+  });
+  if (cycle !== undefined) throw new Error(`Invalid persisted runtime state: parentId cycle at ${cycle}`);
 }
 
 /** Restore a persisted state.json snapshot into a freshly constructed Runtime. */

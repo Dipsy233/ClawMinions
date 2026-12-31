@@ -55,9 +55,8 @@ jobs:
       - run: npm --prefix desktop ci
       - run: npm run version:check
       - run: npm run check
-      - run: npm run build
       - run: npm --prefix desktop run build
-      - run: npm test -- desktop/bridge
+      - run: npm test -- desktop/tests
 
   build-windows:
     needs: verify
@@ -73,6 +72,7 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             desktop/package-lock.json
+            mobile/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with:

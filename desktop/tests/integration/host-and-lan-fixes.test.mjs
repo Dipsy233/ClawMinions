@@ -356,10 +356,13 @@ export async function openBackend(options) {
       try {
         child.stdin.write(JSON.stringify({ id: 'bye', method: 'shutdown' }) + '\n');
       } catch { /* ignore */ }
-      await Promise.race([
-        new Promise((r) => child.once('exit', r)),
-        new Promise((r) => setTimeout(r, 1000)),
-      ]);
+      await new Promise((done) => {
+        const timer = setTimeout(done, 1000);
+        child.once('exit', () => {
+          clearTimeout(timer);
+          done();
+        });
+      });
       if (child.exitCode === null) {
         try { child.kill(); } catch { /* ignore */ }
       }

@@ -3,8 +3,8 @@
  * One-command automated build & release pipeline for ClawMinions.
  *
  * Stages:
- *   1. Typecheck + unit tests (`npm run check`, skippable with --skip-check)
- *   2. Clean + TypeScript compile (`dist/`) + single-file bundle (`dist/bundle/clawminions.mjs`)
+ *   1. TypeScript compile + single-file bundle (cacheable with --skip-check)
+ *   2. Unit tests (skippable with --skip-check)
  *   3. Standalone platform release staging & archive (`release/clawminions-<platform>-<arch>` + `.zip`/`.tar.gz`)
  *   4. Smoke verification of built bundle & staged executable (`--version`, `--help`)
  *   5. SHA-256 manifest (`release/SHA256SUMS.txt`) + optional local install (`--install` -> `~/.clawminions/bin`)
@@ -14,13 +14,13 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cliBuildCache, computeInputsHash, isCacheHit, writeCacheStamp } from './build-cache.mjs';
+import { buildCli } from '../build/build-cli.mjs';
+import { computeInputsHash, isCacheHit, writeCacheStamp } from './build-cache.mjs';
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const pkg = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8'));
 const version = pkg.version ?? '0.1.0';
 const isWin = process.platform === 'win32';
-const tscBin = join(rootDir, 'node_modules', 'typescript', 'bin', 'tsc');
 
 const args = process.argv.slice(2);
 if (args.includes('--help') || args.includes('-h')) {
@@ -31,7 +31,7 @@ Usage:
   npm run dist [-- options]
 
 Options:
-  --skip-check         Skip typecheck & unit tests (faster local rebuild)
+  --skip-check         Allow cached CLI build and skip unit tests
   --skip-smoke         Skip post-build CLI smoke verification
   --no-archive         Stage release folder without creating .zip / .tar.gz
   --compiler=bun|node  Force release compiler backend (default: auto)
@@ -87,54 +87,16 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-// 1. Quality gate
-if (!skipCheck) {
-  const tCheck = performance.now();
-  process.stdout.write('\n==> [1/5] Typecheck & unit tests\n');
-  try {
-    execFileSync(process.execPath, [tscBin, '--noEmit', '-p', 'tsconfig.json'], {
-      cwd: rootDir,
-      stdio: 'inherit',
-      windowsHide: true,
-    });
-    execFileSync(process.execPath, ['--import', 'tsx', join(rootDir, 'scripts', 'dev', 'test.mjs')], {
-      cwd: rootDir,
-      stdio: 'inherit',
-      windowsHide: true,
-    });
-  } catch (err) {
-    if (err && typeof err === 'object' && typeof err.status === 'number' && err.status !== 0) {
-      process.exit(err.status);
-    }
-    throw err;
-  }
-  process.stdout.write(`    done (${((performance.now() - tCheck) / 1000).toFixed(1)}s)\n`);
-} else {
-  process.stdout.write('\n==> [1/5] Typecheck & unit tests (skipped via --skip-check)\n');
-}
-
-// 2. Clean, compile TypeScript, build single-file bundle
-const { cliStamp, cliHash, cliOutputs } = cliBuildCache(rootDir);
+// 1. A clean compile is also the typecheck for the quality gate.
 const bundlePath = join(rootDir, 'dist', 'bundle', 'clawminions.mjs');
+process.stdout.write('\n==> [1/5] Compile TypeScript & pack single-file bundle\n');
+buildCli({ force: !skipCheck || forceBuild });
 
-if (!forceBuild && isCacheHit(cliStamp, cliHash, cliOutputs)) {
-  process.stdout.write('\n==> [2/5] Compile TypeScript & pack single-file bundle (cache hit, skipped)\n');
+// 2. Test the same build we are about to package.
+if (skipCheck) {
+  process.stdout.write('\n==> [2/5] Unit tests (skipped via --skip-check)\n');
 } else {
-  const tBuild = performance.now();
-  process.stdout.write('\n==> [2/5] Compile TypeScript & pack single-file bundle\n');
-  rmSync(join(rootDir, 'dist'), { recursive: true, force: true });
-  execFileSync(process.execPath, [tscBin, '-p', 'tsconfig.json'], {
-    cwd: rootDir,
-    stdio: 'inherit',
-    windowsHide: true,
-  });
-  execFileSync(process.execPath, [join(rootDir, 'scripts', 'build', 'build-bundle.mjs')], {
-    cwd: rootDir,
-    stdio: 'inherit',
-    windowsHide: true,
-  });
-  writeCacheStamp(cliStamp, cliHash, { target: 'cli' });
-  process.stdout.write(`    done (${((performance.now() - tBuild) / 1000).toFixed(1)}s)\n`);
+  runStep('[2/5] Unit tests', process.execPath, ['--import', 'tsx', 'scripts/dev/test.mjs']);
 }
 
 // 3. Build standalone release directory & archive
@@ -150,8 +112,9 @@ const archivePath = join(releaseDir, `clawminions-v${version}-${targetTag}.${arc
 const releaseStamp = join(rootDir, '.clawminions-cache', `release-${targetTag}.json`);
 const releaseHash = computeInputsHash(
   rootDir,
-  ['dist/bundle/clawminions.mjs', 'scripts/package/build-release.mjs'],
-  [version, targetTag, compilerArg ?? 'auto', String(noArchive), outFlag ?? 'release'],
+  ['dist/bundle/clawminions.mjs', 'scripts/package/build-release.mjs', 'scripts/package/archive.mjs',
+    'README.md', 'README.zh-CN.md', 'LICENSE', 'CHANGELOG.md'],
+  [version, targetTag, compilerArg ?? 'auto', process.version, String(noArchive), releaseDir],
 );
 const releaseOutputs = [stagedExe, ...(noArchive ? [] : [archivePath])];
 
@@ -162,6 +125,7 @@ if (!forceBuild && isCacheHit(releaseStamp, releaseHash, releaseOutputs)) {
   if (noArchive) releaseArgs.push('--no-archive');
   if (compilerArg) releaseArgs.push(compilerArg);
   if (outFlag) releaseArgs.push(`--out=${outFlag}`);
+  rmSync(releaseStamp, { force: true });
   runStep(`[3/5] Stage standalone release (${targetTag})`, process.execPath, releaseArgs);
   stagedExe = resolveStagedExe();
   if (existsSync(stagedExe)) {
@@ -211,7 +175,7 @@ if (!skipSmoke) {
 
 // 5. Generate SHA-256 manifest + optional install
 process.stdout.write('\n==> [5/5] Write SHA256SUMS.txt & artifact summary\n');
-const artifacts = [bundlePath, stagedExe, ...(existsSync(archivePath) ? [archivePath] : [])].filter(p => existsSync(p));
+const artifacts = [bundlePath, stagedExe, ...(noArchive ? [] : [archivePath])];
 const sumLines = artifacts.map(p => `${sha256File(p)}  ${relative(rootDir, p).replace(/\\/g, '/')}`);
 const sumsPath = join(releaseDir, 'SHA256SUMS.txt');
 writeFileSync(sumsPath, `${sumLines.join('\n')}\n`, 'utf8');

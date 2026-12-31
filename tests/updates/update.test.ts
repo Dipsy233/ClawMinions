@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { createReleaseArchive } from '../../scripts/package/archive.mjs';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -142,19 +142,7 @@ test('runCliUpdate handles not-published, --check, and full archive download + i
   const archiveName = `clawminions-v0.2.0-${platTag}-${archTag}.${isWin ? 'zip' : 'tar.gz'}`;
   const archiveFile = join(dir, archiveName);
 
-  if (isWin) {
-    try {
-      execFileSync('tar', ['-a', '-cf', archiveFile, '-C', stageDir, '.'], { windowsHide: true });
-    } catch {
-      execFileSync('powershell', [
-        '-NoProfile',
-        '-Command',
-        `Compress-Archive -Path '${stageDir}\\*' -DestinationPath '${archiveFile}' -Force`,
-      ], { windowsHide: true });
-    }
-  } else {
-    execFileSync('tar', ['-czf', archiveFile, '-C', stageDir, '.']);
-  }
+  createReleaseArchive(stageDir, archiveFile);
   const archiveBytes = await readFile(archiveFile);
   const checksumText = `${createHash('sha256').update(archiveBytes).digest('hex')}  ${archiveName}\n`;
 

@@ -16,37 +16,31 @@
  * e.g. `npm run pack -- --target=desktop --installer`.
  * Pass `--force` to bypass incremental build caches and rebuild from scratch.
  */
-import { spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cliBuildCache, isCacheHit, writeCacheStamp } from './build-cache.mjs';
+import { buildCli } from '../build/build-cli.mjs';
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
 const TARGETS = {
   cli: {
     label: 'CLI library + single-file bundle',
-    script: 'build',
-    args: [],
     output: 'dist/',
   },
   release: {
     label: 'Standalone CLI archives (native or embedded runtime)',
     script: join('scripts', 'package', 'dist.mjs'),
-    args: [],
     output: 'release/clawminions-<platform>-<arch>',
   },
   desktop: {
     label: 'Tauri desktop portable build + archive',
     script: join('desktop', 'scripts', 'package', 'build-desktop.mjs'),
-    args: [],
     output: 'release/clawminions-desktop-<platform>-<arch>',
   },
   android: {
     label: 'Capacitor Android APK',
     script: join('mobile', 'scripts', 'build-android.mjs'),
-    args: [],
     output: 'mobile/artifacts/clawminions-debug.apk & release/',
   },
 };
@@ -92,22 +86,9 @@ const forwarded = argv.filter(a => !a.startsWith('--target=') && a !== '--skip-a
 const allTargets = skipAndroid ? ['release', 'desktop'] : ['release', 'desktop', 'android'];
 const selected = targetName === 'all' ? allTargets : [targetName];
 for (const name of selected) {
-  if (!TARGETS[name]) {
+  if (!Object.hasOwn(TARGETS, name)) {
     process.stderr.write(`Unknown target "${name}". Available: ${Object.keys(TARGETS).join(', ')}, all\n`);
     process.exit(2);
-  }
-}
-
-function run(script, args) {
-  const isNpmScript = !script.includes('/') && !script.includes('\\');
-  const cmd = isNpmScript ? npmCmd : process.execPath;
-  const cmdArgs = isNpmScript ? ['run', script, ...args] : [join(rootDir, script), ...args];
-  const useShell = process.platform === 'win32' && isNpmScript;
-  const res = useShell
-    ? spawnSync('cmd.exe', ['/d', '/s', '/c', cmd, ...cmdArgs], { cwd: rootDir, stdio: 'inherit' })
-    : spawnSync(cmd, cmdArgs, { cwd: rootDir, stdio: 'inherit' });
-  if (res.status !== 0) {
-    throw new Error(`Target failed with exit code ${res.status ?? 'unknown'}`);
   }
 }
 
@@ -115,17 +96,10 @@ for (const name of selected) {
   const t = TARGETS[name];
   process.stdout.write(`\n==> pack:${name} — ${t.label}\n`);
   if (name === 'cli') {
-    const { cliStamp, cliHash, cliOutputs } = cliBuildCache(rootDir);
-    if (!forceBuild && isCacheHit(cliStamp, cliHash, cliOutputs)) {
-      process.stdout.write('    [cache hit] CLI build is up to date, skipping.\n');
-      continue;
-    }
-    const cliArgs = forwarded.filter(a => a !== '--force');
-    run(t.script, [...t.args, ...cliArgs]);
-    writeCacheStamp(cliStamp, cliHash, { target: 'cli' });
-    continue;
+    buildCli({ force: forceBuild });
+  } else {
+    execFileSync(process.execPath, [join(rootDir, t.script), ...forwarded], { cwd: rootDir, stdio: 'inherit' });
   }
-  run(t.script, [...t.args, ...forwarded]);
 }
 
 process.stdout.write(`\nAll requested targets completed.\n`);

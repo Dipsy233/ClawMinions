@@ -29,7 +29,7 @@ export type {
   PluginUiSlot,
   PluginUiThemeContribution,
 } from './types.js';
-export { PluginRegistry } from './registry.js';
+export { PluginRegistry, extractPluginManifest } from './registry.js';
 export { loadPluginModule, type LoadPluginOptions } from './loader.js';
 export {
   normalizePluginConfigSchema,

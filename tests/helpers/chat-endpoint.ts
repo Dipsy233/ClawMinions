@@ -43,11 +43,12 @@ export async function chatEndpoint(t: TestContext, respond: (res: ServerResponse
   await once(server, 'listening');
   const addr = server.address();
   assert.ok(addr && typeof addr !== 'string');
+  const baseUrl = `http://127.0.0.1:${addr.port}/v1`;
   const configPath = join(workspace, 'fixture-config.json');
   await writeFile(configPath, JSON.stringify({
     defaultModel: 'arbitrary-alias',
-    models: { 'arbitrary-alias': { model: 'provider-fixture', baseUrl: `http://127.0.0.1:${addr.port}/v1`, stream: false } },
+    models: { 'arbitrary-alias': { model: 'provider-fixture', baseUrl, stream: false } },
     snapshot: 'noop', maxRetries: 0, maxSteps: 8, requestTimeoutMs: 10000,
   }));
-  return { workspace, configPath, requests };
+  return { workspace, configPath, requests, baseUrl };
 }

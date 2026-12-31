@@ -3,6 +3,8 @@ import { applyProjectSound, isDmSoundEnabled, setDmSoundEnabled } from './sound'
 import {
   applyTheme,
   applyCustomAccent,
+  isAppearance,
+  isThemeId,
   readStoredCustomAccent,
   applyAppearance,
   readStoredAppearance,
@@ -16,7 +18,7 @@ import {
 export type UiLanguage = 'zh' | 'en';
 export type AvatarPreset = 'kaomoji';
 export type UiFontScale = 'compact' | 'standard' | 'comfortable';
-export type CodeFontScale = 'compact' | 'standard' | 'comfortable';
+export type CodeFontScale = UiFontScale;
 export type MemberListPosition = 'top' | 'sidebar';
 
 export const UI_FONT_SIZES: Record<UiFontScale, number> = {
@@ -30,6 +32,10 @@ export const CODE_FONT_SIZES: Record<CodeFontScale, number> = {
   standard: 13,
   comfortable: 14,
 };
+
+export function isFontScale(value: unknown): value is UiFontScale {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(UI_FONT_SIZES, value);
+}
 
 export interface UserPreferences {
   /** In "My Messages" (dm), default `@` recipient follows the latest live member who messaged the user. */
@@ -90,24 +96,6 @@ export function normalizeUserPreferences(
     return { ...fallback };
   }
   const input = raw as Record<string, unknown>;
-  const appearance =
-    input.appearance === 'dark' || input.appearance === 'light' || input.appearance === 'system'
-      ? input.appearance
-      : fallback.appearance;
-  const theme =
-    input.theme === 'yellow' || input.theme === 'orange' || input.theme === 'pink' || input.theme === 'green'
-      ? input.theme
-      : fallback.theme;
-  const language: UiLanguage =
-    input.language === 'zh' || input.language === 'en' ? input.language : fallback.language;
-  const uiFontScale: UiFontScale =
-    input.uiFontScale === 'compact' || input.uiFontScale === 'standard' || input.uiFontScale === 'comfortable'
-      ? input.uiFontScale
-      : fallback.uiFontScale;
-  const codeFontScale: CodeFontScale =
-    input.codeFontScale === 'compact' || input.codeFontScale === 'standard' || input.codeFontScale === 'comfortable'
-      ? input.codeFontScale
-      : fallback.codeFontScale;
 
   return {
     autoFollowDmTarget:
@@ -122,12 +110,12 @@ export function normalizeUserPreferences(
         : fallback.syncAllModelsOnProfileSwitch,
     dmSoundEnabled:
       typeof input.dmSoundEnabled === 'boolean' ? input.dmSoundEnabled : fallback.dmSoundEnabled,
-    appearance,
-    theme,
-    language,
+    appearance: isAppearance(input.appearance) ? input.appearance : fallback.appearance,
+    theme: isThemeId(input.theme) ? input.theme : fallback.theme,
+    language: input.language === 'zh' || input.language === 'en' ? input.language : fallback.language,
     avatarPreset: 'kaomoji',
-    uiFontScale,
-    codeFontScale,
+    uiFontScale: isFontScale(input.uiFontScale) ? input.uiFontScale : fallback.uiFontScale,
+    codeFontScale: isFontScale(input.codeFontScale) ? input.codeFontScale : fallback.codeFontScale,
     memberListPosition: input.memberListPosition === 'top' || input.memberListPosition === 'sidebar'
       ? input.memberListPosition : fallback.memberListPosition,
   };

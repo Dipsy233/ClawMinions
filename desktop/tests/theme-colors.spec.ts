@@ -1,6 +1,9 @@
 import { expect, test, type Locator, type Page, type TestInfo } from '@playwright/test';
 import { activateMockRun, calls, emitFrame, mockBridge } from './mockBridge';
 
+// Each palette case owns its browser context, mock bridge and screenshot directory.
+test.describe.configure({ mode: 'parallel' });
+
 const runId = 'qa-original-run';
 const themes = [
   { id: 'yellow', fill: [255, 210, 63, 255] },
