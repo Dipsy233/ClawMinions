@@ -409,6 +409,12 @@ export type BridgeFrame =
 
 export type DrawerTab = 'preview' | 'diff' | 'trace';
 
+export interface DroppedFile {
+  path: string;
+  name: string;
+  bytes: number;
+}
+
 export interface AttachmentRef {
   id: string;
   kind: 'workspace' | 'staged';

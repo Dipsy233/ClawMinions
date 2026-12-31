@@ -418,18 +418,19 @@ for (const theme of themes) {
       await input.press('Escape');
       await expect(menu).toHaveCount(0);
 
-      // Textarea focus is shown on the input shell. Tab reaches the real commands button.
+      // Textarea focus is shown on the input shell. Tab reaches the compact actions button.
       const shell = page.locator('#reply .inbar:focus-within');
       await expect(input).toBeFocused();
       await expect(shell).toHaveCSS('border', /1px solid/);
       expect((await color(shell, 'border-top-color'))[3]).toBeGreaterThan(0);
       await page.keyboard.press('Tab');
-      const commands = shell.locator('.slash-btn[aria-haspopup="listbox"]:focus-visible');
-      await expect(commands).toBeFocused();
-      await expect(commands).toHaveCSS('outline-style', 'solid');
-      expect(await commands.evaluate(node => parseFloat(getComputedStyle(node).outlineWidth))).toBeGreaterThan(0);
-      await expectToken(commands, 'outline-color', '--accent-line');
-      expect((await color(commands, 'outline-color'))[3]).toBeGreaterThan(0);
+      const more = shell.locator('.composer-tools .slash-btn:focus-visible');
+      await expect(more).toHaveAccessibleName('更多操作');
+      await expect(more).toBeFocused();
+      await expect(more).toHaveCSS('outline-style', 'solid');
+      expect(await more.evaluate(node => parseFloat(getComputedStyle(node).outlineWidth))).toBeGreaterThan(0);
+      await expectToken(more, 'outline-color', '--accent-line');
+      expect((await color(more, 'outline-color'))[3]).toBeGreaterThan(0);
       await page.screenshot({ path: info.outputPath('keyboard-focus.png') });
       await page.keyboard.press('Shift+Tab');
       await expect(input).toBeFocused();

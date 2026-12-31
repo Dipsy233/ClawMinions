@@ -402,7 +402,7 @@ export async function stageWorkspaceAttachmentPath(workspace, inputPath, options
   });
 }
 
-function isSafeRelativeWorkspacePath(raw) {
+export function isSafeRelativeWorkspacePath(raw) {
   if (typeof raw !== 'string' || !raw || raw.length > 1024 || /[\x00-\x1f]/.test(raw)) return false;
   if (isAbsolute(raw) || /^[a-zA-Z]:/.test(raw)) return false;
   const normalized = raw.replaceAll('\\', '/').trim();

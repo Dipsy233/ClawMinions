@@ -31,6 +31,7 @@ import {
   stageWorkspaceAttachmentBytes,
   stageWorkspaceAttachmentPath,
 } from '../media/attachments.mjs';
+import { stageDroppedFile } from '../media/dropped-files.mjs';
 
 const settingsReads = new Set([
   'getModelSettings', 'listModelProfiles', 'getModelProfileRaw', 'getLimitsConfig', 'getLimitsSettings',
@@ -475,6 +476,13 @@ export function createBridgeRpcHandler({
             ...(isHostMode ? { workspaceKey: resolved.workspaceKey } : {}),
             ...(resolved.sessionKey ? { sessionKey: resolved.sessionKey } : {}),
           };
+          break;
+        }
+        case 'attachment.stageFile': {
+          if (remote) throw Object.assign(new Error('Method not allowed over LAN'), { status: 403 });
+          const { sessionKey, workspaceKey } = extractTargetSpec(params, remote);
+          const ws = isHostMode ? bridge.resolveEntry({ sessionKey, workspaceKey }).entry.workspace : bridge.workspace;
+          result = await stageDroppedFile(ws, params.path);
           break;
         }
         case 'attachment.stagePath':

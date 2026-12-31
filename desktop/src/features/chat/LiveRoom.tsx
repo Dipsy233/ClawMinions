@@ -681,7 +681,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     if (view.status === 'waiting') {
       return <div className="inbar-ro">正在等待问题详情，暂不能发送</div>;
     }
-    const placeholder = view.status === 'idle' ? '输入任务目标，或输入 / 使用命令'
+    const placeholder = view.status === 'idle' ? '输入任务，或拖入文件发送'
         : member ? `发消息给 ${actorLabel(view, member.id)}`
           : undefined;
     const pauseNotice = retryByComposer && retryTargetId && onRetryMinion ? (

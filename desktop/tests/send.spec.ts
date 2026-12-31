@@ -16,8 +16,9 @@ test('inbox locks the live recipient when new messages arrive',async({page})=>{
   const input=page.getByRole('textbox',{name:'输入消息',exact:true});
   await input.fill('回复 Alice 的草稿');
   await direct('bob','Bob 的新消息');
-  await expect(page.locator('.composer-recipient-row')).toContainText('成员甲');
-  await page.locator('#reply').getByRole('button',{name:/发送/}).click();
+  await expect(page.locator('.composer-recipient')).toHaveAccessibleName('发给 成员甲');
+  await expect(page.locator('.composer-recipient .id-chip-label')).toHaveText('@成员甲');
+  await page.locator('#reply').getByRole('button',{name:'发送',exact:true}).click();
   await expect.poll(async()=>(await calls(page)).some(c=>c.method==='continueRun')).toBe(true);
   expect((await calls(page)).find(c=>c.method==='continueRun')?.params.targetId).toBe('alice');
 });
@@ -35,11 +36,12 @@ test('a retired locked recipient requires an explicit new selection',async({page
   const input=page.getByRole('textbox',{name:'输入消息',exact:true});
   await input.fill('发给 Alice 的草稿');
   await emitFrame(page,{type:'state',state:{...state,minions:state.minions.map(member=>member.id==='alice'?{...member,status:'retired'}:member)}});
-  await expect(page.locator('.composer-recipient-row')).toContainText('成员已离开，请重选');
+  await expect(page.locator('.composer-recipient')).toContainText('成员已离开，请重选');
   await expect(page.locator('#reply').getByRole('button',{name:'发送',exact:true})).toBeDisabled();
   await page.locator('.composer-recipient').click();
   await page.getByRole('option').filter({hasText:'成员乙'}).click();
-  await expect(page.locator('.composer-recipient-row')).toContainText('成员乙');
+  await expect(page.locator('.composer-recipient')).toHaveAccessibleName('发给 成员乙');
+  await expect(page.locator('.composer-recipient .id-chip-label')).toHaveText('@成员乙');
   await expect(page.locator('#reply').getByRole('button',{name:'发送',exact:true})).toBeEnabled();
 });
 

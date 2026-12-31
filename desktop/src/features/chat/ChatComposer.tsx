@@ -7,11 +7,12 @@ import {
   type ReplyQuoteRef,
 } from '@claw-web/lib/chatModel';
 import type { TouchedFileEntry } from '@claw-web/lib/format';
-import { formatAttachmentBytes, prepareImageForUpload } from '@claw-web/lib/imageResize';
+import { formatAttachmentBytes } from '@claw-web/lib/imageResize';
+import { useUserPreferences } from '@claw-web/lib/preferences';
 import { buildSlashSuggestions, type SlashSuggestion, type SlashSuggestionContext } from '../../shell/slashCommands';
 import { isTauriRuntime, transport, type SessionRoutingOptions } from '../../bridge/transport';
 import type { AttachmentRef, StagedDraftAttachment } from '../../bridge/types';
-import { rememberDesktopAttachmentPreview } from '../../ui/AttachmentCards';
+import { releasePreview, stageDesktopImageBlobs, stageDesktopImagePaths, useComposerFiles } from './useComposerFiles';
 import { Avatar } from '@claw-web/components/Avatar';
 import { Icon } from '@claw-web/components/Icons';
 import { IdentityTag } from '@claw-web/components/Mentions';
@@ -28,7 +29,7 @@ export interface Recipient extends MentionCandidate {
   modelName?: string;
 }
 
-/** Identity capsule data for the composer's @ picker, 发给 row and reply bar. */
+/** Identity capsule data for the composer's @ picker, recipient button and reply bar. */
 function recipientIdentity(recipient: Recipient): MemberIdentity {
   return {
     id: recipient.id,
@@ -79,8 +80,6 @@ interface ChatComposerProps {
   onStop?: () => Promise<void>;
 }
 
-const IMAGE_PATH_RE = /\.(?:png|jpe?g|gif|webp)$/i;
-const LONG_PASTE_CHAR_THRESHOLD = 5120;
 const TEXT_ONLY_MODEL_RE = /(?:deepseek-(?:chat|reasoner|r1|v3|coder)|qwq|qwen2\.5-coder|codestral|o1-mini|o3-mini|llama-3(?:\.[13])?-(?:8b|70b))/i;
 
 function isLikelyTextOnlyModel(modelName?: string): boolean {
@@ -89,7 +88,45 @@ function isLikelyTextOnlyModel(modelName?: string): boolean {
   return TEXT_ONLY_MODEL_RE.test(modelName);
 }
 
-function useAutosize(value: string, maxHeight = 220) {
+function resizeEditor(el: HTMLTextAreaElement) {
+  const scroll = el.scrollTop;
+  el.style.height = 'auto';
+  if (!el.value) return;
+  // Measure without the scrollbar: a wrapped line can otherwise keep it visible after deletion.
+  el.style.overflowY = 'hidden';
+  el.style.height = `${el.scrollHeight}px`;
+  el.style.overflowY = '';
+  if (scroll) el.scrollTop = scroll;
+}
+
+function useComposerSize(text: string) {
+  const { preferences } = useUserPreferences();
+  const area = useRef<HTMLDivElement>(null);
+  const details = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    if (input.current) resizeEditor(input.current);
+  }, [text, preferences.uiFontScale]);
+  useLayoutEffect(() => {
+    const shell = area.current!;
+    const extra = details.current!;
+    const editor = input.current!;
+    let width = editor.offsetWidth;
+    const observer = new ResizeObserver(() => {
+      shell.style.setProperty('--composer-details-height', `${extra.getBoundingClientRect().height}px`);
+      if (width !== editor.offsetWidth) {
+        width = editor.offsetWidth;
+        resizeEditor(editor);
+      }
+    });
+    observer.observe(extra);
+    observer.observe(editor, { box: 'border-box' });
+    return () => observer.disconnect();
+  }, []);
+  return { area, details, input };
+}
+
+function useAnswerSize(value: string, maxHeight: number) {
   const ref = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -105,43 +142,6 @@ function useAutosize(value: string, maxHeight = 220) {
 export function stripPreviewFields(list?: StagedDraftAttachment[]): AttachmentRef[] | undefined {
   if (!list || list.length === 0) return undefined;
   return list.map(({ previewUrl: _previewUrl, ...rest }) => rest);
-}
-
-export async function stageDesktopImageBlobs(
-  blobs: Array<{ blob: Blob; name?: string }>,
-  routing?: SessionRoutingOptions,
-): Promise<StagedDraftAttachment[]> {
-  if (!isTauriRuntime()) throw new Error('当前浏览器无法连接本机桥接，请打开桌面端上传附件。');
-  const out: StagedDraftAttachment[] = [];
-  for (const item of blobs) {
-    const prepared = await prepareImageForUpload(item.blob, { name: item.name });
-    const staged = await transport.stageAttachmentBlob(prepared.blob, { ...routing, name: prepared.name });
-    rememberDesktopAttachmentPreview(staged.uri, prepared.blob, routing?.workspaceKey);
-    const previewUrl = URL.createObjectURL(prepared.blob);
-    out.push({ ...staged, previewUrl });
-  }
-  return out;
-}
-
-export async function stageDesktopImagePaths(
-  paths: string[],
-  routing?: SessionRoutingOptions,
-): Promise<StagedDraftAttachment[]> {
-  const out: StagedDraftAttachment[] = [];
-  for (const filePath of paths) {
-    if (!IMAGE_PATH_RE.test(filePath)) continue;
-    const staged = await transport.stageAttachmentPath(filePath, routing);
-    let previewUrl = '';
-    try {
-      const loaded = await transport.readAttachmentBlob(staged.uri, routing);
-      previewUrl = URL.createObjectURL(loaded);
-      rememberDesktopAttachmentPreview(staged.uri, loaded, routing?.workspaceKey);
-    } catch {
-      /* optional preview */
-    }
-    out.push({ ...staged, ...(previewUrl ? { previewUrl } : {}) });
-  }
-  return out;
 }
 
 export function ComposerAttachmentStrip({
@@ -222,29 +222,21 @@ export function ChatComposer({
   const replyIdentityRecipient = replyTo
     ? recipients?.find((m) => m.id === replyTo.senderId)
     : undefined;
-  const [picker, setPicker] = useState<'members' | 'commands' | 'dismissed' | null>(null);
+  const [picker, setPicker] = useState<'members' | 'commands' | 'actions' | 'dismissed' | null>(null);
   const [cursorIdx, setCursorIdx] = useState<number>(() => text.length);
   const [highlight, setHighlight] = useState(0);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [staging, setStaging] = useState(false);
-  const [dragOver, setDragOver] = useState(false);
-  const [longPasteNotice, setLongPasteNotice] = useState<{ lines: number; kb: string; collapsed: boolean } | null>(null);
-  const isDirectedNonDefault = Boolean(recipients && (multi || targets[0] !== defaultTarget));
-  const input = useAutosize(text, longPasteNotice?.collapsed ? 64 : 220);
-  const area = useRef<HTMLDivElement>(null);
+  const { area, details, input } = useComposerSize(text);
   const list = useRef<HTMLDivElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (!text) setLongPasteNotice(null);
-  }, [text]);
+  const actionsOpen = picker === 'actions';
+  const isDirectedNonDefault = Boolean(recipients && (multi || targets[0] !== defaultTarget));
 
   // Toolbar commands can run without discarding the message already in the editor.
   const commandText = picker === 'commands' && !text.startsWith('/') ? '/' : text;
   const { profiles, recentRuns, limits, resources, pluginCommands } = context;
   const commands = useMemo(() => {
-    if (picker === 'dismissed' || picker === 'members') return [];
+    if (picker && picker !== 'commands') return [];
     return buildSlashSuggestions(commandText, { profiles, recentRuns, limits, resources, pluginCommands });
   }, [picker, commandText, profiles, recentRuns, limits, resources, pluginCommands]);
 
@@ -274,10 +266,17 @@ export function ChatComposer({
   const selected = Math.min(highlight, Math.max(0, count - 1));
   const isSlash = text.trim().startsWith('/');
   const hasPayload = Boolean(text.trim()) || (!isSlash && (attachments.length > 0 || Boolean(replyTo)));
-  const canAttach = !commandsOnly && !disconnected && !sending && !staging;
-  const canSend = !sending && !staging && !busy && hasPayload && (
-    isSlash || (!disconnected && !commandsOnly && targets.length > 0 && !missingTarget)
-  );
+  const targetWarning = missingTarget ? '成员已离开，请重选' : !targets.length ? '请选择收件人' : '';
+  const canMessage = !commandsOnly && !disconnected && !busy && !sending;
+  const dropTarget = canMessage && !targetWarning && !text && !attachments.length && !replyTo
+    ? JSON.stringify(targets) : null;
+  const liveDropTarget = useRef(dropTarget);
+  useLayoutEffect(() => { liveDropTarget.current = dropTarget; }, [dropTarget]);
+  const { canAttach, dragOver, dragHandlers, onPaste, staging, pickImage } = useComposerFiles({
+    area, routing, workspacePath, disabled: !canMessage, imageCount: attachments.length,
+    onReady: addFiles, onError,
+  });
+  const canSend = !sending && !staging && !busy && hasPayload && (isSlash || (canMessage && !targetWarning));
 
   const effectiveModelName = selectedRecipients.map((m) => m?.modelName || targetModelName).find(isLikelyTextOnlyModel);
   const showVisionHint = attachments.length > 0 && effectiveModelName;
@@ -292,29 +291,45 @@ export function ChatComposer({
   }, [selected, open]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open && !actionsOpen) return;
     const close = (event: PointerEvent) => {
       if (!area.current?.contains(event.target as Node)) setPicker('dismissed');
     };
     document.addEventListener('pointerdown', close);
     return () => document.removeEventListener('pointerdown', close);
-  }, [open]);
+  }, [open, actionsOpen]);
 
-  function appendStagedAttachments(added: StagedDraftAttachment[]) {
-    if (added.length === 0) return;
-    const cur = draftRef.current ?? { text: '' };
-    const existing = cur.attachments ?? [];
-    const merged = [...existing];
-    for (const item of added) {
-      if (!merged.some((x) => x.uri === item.uri)) merged.push(item);
+  function addFiles(images: StagedDraftAttachment[], paths: string[], drop: boolean) {
+    const current = draftRef.current;
+    const cur = current ?? { text: '' };
+    if (paths.length && cur.text.trimStart().startsWith('/')) {
+      images.forEach(releasePreview);
+      onError?.('请先完成斜杠命令，再拖入文件。');
+      return;
     }
-    onDraft({ ...cur, attachments: merged.slice(0, 12) });
+    const merged = [...(cur.attachments ?? [])];
+    for (const image of images) {
+      if (merged.some(item => item.uri === image.uri)) releasePreview(image);
+      else merged.push(image);
+    }
+    const next: Draft = {
+      ...cur,
+      text: [cur.text, ...paths.map(path => `文件：${path}`)].filter(Boolean).join('\n'),
+      attachments: merged.length ? merged : undefined,
+    };
+    // Keep the draft for retry. Never send edits made while the file was being prepared.
+    onDraft(next);
+    setPicker('dismissed');
+    input.current?.focus();
+    if (drop && current === draft && dropTarget && dropTarget === liveDropTarget.current) {
+      void submit(next);
+    }
   }
 
   function removeAttachment(idx: number) {
     const cur = draftRef.current ?? { text: '' };
     const removed = cur.attachments?.[idx];
-    if (removed?.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(removed.previewUrl);
+    if (removed) releasePreview(removed);
     const next = (cur.attachments ?? []).filter((_, i) => i !== idx);
     onDraft({ ...cur, attachments: next.length ? next : undefined });
   }
@@ -323,134 +338,6 @@ export function ChatComposer({
     const cur = draftRef.current ?? { text: '' };
     onDraft({ ...cur, replyTo: undefined });
     input.current?.focus();
-  }
-
-  // Listen for native Tauri drag-drop file paths when inside Tauri runtime
-  useEffect(() => {
-    if (!isTauriRuntime() || commandsOnly) return;
-    let unlisten: (() => void) | undefined;
-    let disposed = false;
-    void (async () => {
-      try {
-        const { getCurrentWebview } = await import('@tauri-apps/api/webview');
-        const off = await getCurrentWebview().onDragDropEvent(async (event) => {
-          if (disposed) return;
-          if (event.payload.type === 'enter' || event.payload.type === 'over') {
-            setDragOver(true);
-          } else if (event.payload.type === 'leave') {
-            setDragOver(false);
-          } else if (event.payload.type === 'drop') {
-            setDragOver(false);
-            const imgPaths = (event.payload.paths ?? []).filter((p) => IMAGE_PATH_RE.test(p));
-            if (!imgPaths.length) return;
-            setStaging(true);
-            try {
-              const staged = await stageDesktopImagePaths(imgPaths, routing);
-              appendStagedAttachments(staged);
-              input.current?.focus();
-            } catch (err) {
-              onError?.(err instanceof Error ? err.message : String(err));
-            } finally {
-              setStaging(false);
-            }
-          }
-        });
-        if (disposed) off();
-        else unlisten = off;
-      } catch {
-        /* ignore when webview drag-drop API is unavailable */
-      }
-    })();
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-  }, [commandsOnly, defaultTarget, routing?.sessionKey, routing?.workspaceKey]);
-
-  async function handleAttachButtonClick() {
-    if (!canAttach) return;
-    if (isTauriRuntime()) {
-      setStaging(true);
-      try {
-        const paths = await transport.pickImageFiles(workspacePath);
-        if (paths.length > 0) {
-          const staged = await stageDesktopImagePaths(paths, routing);
-          appendStagedAttachments(staged);
-          input.current?.focus();
-        }
-      } catch (err) {
-        onError?.(err instanceof Error ? err.message : String(err));
-      } finally {
-        setStaging(false);
-      }
-      return;
-    }
-    fileInputRef.current?.click();
-  }
-
-  async function handleBrowserFiles(filesList: FileList | File[]) {
-    const listArr = Array.from(filesList).filter((f) => f.type.startsWith('image/') || IMAGE_PATH_RE.test(f.name));
-    if (listArr.length === 0) return;
-    setStaging(true);
-    try {
-      const staged = await stageDesktopImageBlobs(
-        listArr.map((file) => ({ blob: file, name: file.name })),
-        routing,
-      );
-      appendStagedAttachments(staged);
-      input.current?.focus();
-    } catch (err) {
-      onError?.(err instanceof Error ? err.message : String(err));
-    } finally {
-      setStaging(false);
-    }
-  }
-
-  function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
-    const items = Array.from(e.clipboardData?.items ?? []);
-    const imageBlobs: Array<{ blob: Blob; name?: string }> = [];
-    if (canAttach) {
-      for (const item of items) {
-        if (item.kind === 'file' && item.type.startsWith('image/')) {
-          const file = item.getAsFile();
-          if (file) imageBlobs.push({ blob: file, name: file.name || `clipboard-${Date.now()}.png` });
-        }
-      }
-    }
-    if (imageBlobs.length > 0) {
-      e.preventDefault();
-      setStaging(true);
-      void stageDesktopImageBlobs(imageBlobs, routing)
-        .then((staged) => {
-          appendStagedAttachments(staged);
-        })
-        .catch((err) => {
-          onError?.(err instanceof Error ? err.message : String(err));
-        })
-        .finally(() => {
-          setStaging(false);
-        });
-      return;
-    }
-
-    const hasAnyFiles = (e.clipboardData?.files?.length ?? 0) > 0;
-    const pastedText = e.clipboardData?.getData('text/plain') ?? '';
-    if (!hasAnyFiles && pastedText.length >= LONG_PASTE_CHAR_THRESHOLD) {
-      const lineCount = pastedText.split(/\r?\n/).length;
-      const kb = (new Blob([pastedText]).size / 1024).toFixed(1);
-      setLongPasteNotice({ lines: lineCount, kb, collapsed: true });
-    }
-  }
-
-  function handleDrop(e: React.DragEvent<HTMLDivElement>) {
-    if (!canAttach) return;
-    const droppedFiles = e.dataTransfer?.files;
-    if (!droppedFiles || droppedFiles.length === 0) return;
-    const hasImages = Array.from(droppedFiles).some((f) => f.type.startsWith('image/') || IMAGE_PATH_RE.test(f.name));
-    if (!hasImages) return;
-    e.preventDefault();
-    setDragOver(false);
-    void handleBrowserFiles(droppedFiles);
   }
 
   function selectMember(id: string, toggle = false) {
@@ -537,31 +424,32 @@ export function ChatComposer({
     }
   }
 
-  async function send() {
-    if (!canSend) return;
-    const trimmed = text.trim();
-    const outgoingText = draft?.replyTo && !trimmed.startsWith('/')
-      ? formatOutgoingReplyQuote(draft.replyTo, trimmed)
+  async function submit(message: Draft) {
+    const trimmed = message.text.trim();
+    const outgoingText = message.replyTo && !trimmed.startsWith('/')
+      ? formatOutgoingReplyQuote(message.replyTo, trimmed)
       : trimmed;
     setSending(true);
     setPicker(null);
     input.current?.focus();
     try {
       if (trimmed.startsWith('/')) {
-        onDraft({ ...draft, text: '' });
-        setLongPasteNotice(null);
+        onDraft({ ...message, text: '' });
         await onCommand(trimmed);
-      } else if (await onSend(outgoingText, targets, stripPreviewFields(attachments))) {
-        setLongPasteNotice(null);
-        for (const att of attachments) if (att.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(att.previewUrl);
+      } else if (await onSend(outgoingText, targets, stripPreviewFields(message.attachments))) {
+        message.attachments?.forEach(releasePreview);
         onDraft({
           text: '',
-          targetIds: resetDirectedTargetAfterSend || draft?.autoTarget ? undefined : draft?.targetIds,
+          targetIds: resetDirectedTargetAfterSend || message.autoTarget ? undefined : message.targetIds,
         });
       }
     } finally {
       setSending(false);
     }
+  }
+
+  function send() {
+    if (canSend && draft) void submit(draft);
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -589,22 +477,13 @@ export function ChatComposer({
         const f = files[selected - commands.length - members.length];
         if (f) selectFile(f.path);
       }
-    } else if (e.key === 'Escape' && replyTo) {
+    } else if (e.key === 'Escape' && replyTo && !sending && !actionsOpen) {
       e.preventDefault();
       clearReplyQuote();
     } else if (enter) {
       e.preventDefault();
-      void send();
+      send();
     }
-  }
-
-  const targetWarning = missingTarget ? '成员已离开，请重选' : !targets.length ? '请选择收件人' : '';
-  function composerHint() {
-    if (disconnected) return '正在准备运行环境 · 草稿已保留';
-    if (dragOver) return '松开以添加图片附件';
-    if (targetWarning) return targetWarning;
-    if (!isDirectedNonDefault) return 'Enter 发送 · Shift+Enter 换行 · 支持 @成员 / #文件 / 粘贴图片';
-    return resetDirectedTargetAfterSend ? '发送后恢复默认对象' : '发送后保留收件人';
   }
 
   const waiting = selectedRecipients.filter((m) => m?.waitingForPeers);
@@ -620,19 +499,23 @@ export function ChatComposer({
 
   return (
     <div
-      className={`inbar ${isDirectedNonDefault ? 'is-directed' : ''} ${dragOver ? 'is-dragover' : ''}`}
+      className={`inbar message-composer ${isDirectedNonDefault ? 'is-directed' : ''} ${dragOver ? 'is-dragover' : ''}`}
       ref={area}
-      onDragOver={(e) => {
-        if (canAttach && Array.from(e.dataTransfer?.types ?? []).includes('Files')) {
+      {...dragHandlers}
+      onKeyDown={e => {
+        if (actionsOpen && e.key === 'Escape') {
           e.preventDefault();
-          setDragOver(true);
+          e.stopPropagation();
+          setPicker('dismissed');
+          input.current?.focus();
         }
       }}
-      onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragOver(false);
-      }}
-      onDrop={handleDrop}
     >
+      {dragOver && (
+        <div className="composer-drop-hint" role="status">
+          <span>{dropTarget ? `松开发送给 ${targetNames}` : '松开加入草稿'}</span>
+        </div>
+      )}
       {open && (
         <div className={commands.length ? 'cmd-popup' : 'mention-popup'}>
           <div ref={list} className="cmd-popup-list" role="listbox" id="chat-suggestions" aria-label={popupAriaLabel}
@@ -703,220 +586,152 @@ export function ChatComposer({
           )}
         </div>
       )}
-      {replyTo && (
-        <div
-          className="composer-reply-bar"
-        >
-          <div className="reply-bar-main">
-            {replyIdentityRecipient ? (
-              <IdentityTag
-                identity={recipientIdentity(replyIdentityRecipient)}
-                showAt
-                className="reply-bar-chip"
-                title={`回复 @${replyTo.senderName}`}
-              />
-            ) : (
-              <span className="reply-bar-author">
-                回复 @{replyTo.senderName}
-              </span>
-            )}
-            <span className="reply-bar-text">{replyTo.excerpt || '[图片]'}</span>
-          </div>
-          <button
-            type="button"
-            className="reply-bar-close"
-            onClick={clearReplyQuote}
-            title="取消引用回复"
-            aria-label="取消引用回复"
-          >
-            ×
-          </button>
-        </div>
-      )}
-      {recipients && (
-        <div className="composer-recipient-row">
-          <span>发给</span>
-          <button type="button" disabled={sending} className="composer-recipient" aria-haspopup="listbox"
-            aria-expanded={members.length > 0} title={`切换发送对象（左键单选 · 右键多选）${targetNames ? `：${targetNames}` : ''}`}
-            onClick={() => { setPicker(members.length ? 'dismissed' : 'members'); input.current?.focus(); }}>
-            {multi && <span className="recipient-count">{targets.length} 人</span>}
-            {targetWarning ? (
-              <span className="recipient-warning">{targetWarning}</span>
-            ) : (
-              <span className="composer-recipient-chips">
-                {targets.map((id, index) => {
-                  const member = selectedRecipients[index];
-                  return member ? (
-                    <IdentityTag
-                      key={id}
-                      identity={recipientIdentity(member)}
-                      className="composer-recipient-chip"
-                      title={`@${member.label}`}
-                    />
-                  ) : (
-                    <span key={id} className="composer-recipient-missing">{id}（已离开）</span>
-                  );
-                })}
-              </span>
-            )}
-            <Icon name="down" className="ico-xs" />
-          </button>
-          {isDirectedNonDefault && <button type="button" className="mention-reset-btn" title="恢复默认发送对象"
-            disabled={sending} aria-label="恢复默认发送对象" onClick={() => {
-              onDraft({ ...draft, text, targetIds: undefined, autoTarget: false });
-              setPicker('dismissed');
-              input.current?.focus();
-            }}>
-            <Icon name="x" className="ico-xs" />
-          </button>}
-          <span className="composer-target-lock" aria-live="polite">
-            {targetWarning ? '左键重选' : hasPayload ? '收件人已锁定' : '勾选可多选'}
-          </span>
-        </div>
-      )}
-      {routingNote && !isSlash && !targetWarning && !disconnected && (
-        <div className="composer-route-note" role="note">{routingNote}</div>
-      )}
-      <ComposerAttachmentStrip
-        attachments={attachments}
-        disabled={sending || staging}
-        onRemove={removeAttachment}
-      />
-      {showVisionHint && (
-        <div
-          className="composer-vision-hint"
-          role="note"
-          style={{ fontSize: 'var(--text-xs)', color: 'var(--fg)', display: 'flex', alignItems: 'center', gap: 6 }}
-        >
-          <Icon name="info" className="ico-xs" />
-          <span>提示：当前目标绑定的模型（{effectiveModelName}）可能为纯文本模型，若不支持多模态图片可切换视觉模型。</span>
-        </div>
-      )}
-      {longPasteNotice && (
-        <div
-          className="composer-long-paste-bar"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 8,
-            padding: '4px 9px',
-            borderRadius: 'var(--r-m)',
-            border: '1px solid transparent',
-            background: 'var(--elev)',
-            fontSize: 'var(--text-xs)',
-            color: 'var(--mute)',
-          }}
-        >
-          <span>[已粘贴长文本 · {longPasteNotice.lines} 行 / {longPasteNotice.kb} KB]</span>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <div className="composer-details" ref={details}>
+        {replyTo && (
+          <div className="composer-reply-bar">
+            <div className="reply-bar-main">
+              {replyIdentityRecipient ? (
+                <IdentityTag
+                  identity={recipientIdentity(replyIdentityRecipient)}
+                  showAt
+                  className="reply-bar-chip"
+                  title={`回复 @${replyTo.senderName}`}
+                />
+              ) : (
+                <span className="reply-bar-author">
+                  回复 @{replyTo.senderName}
+                </span>
+              )}
+              <span className="reply-bar-text">{replyTo.excerpt || '[图片]'}</span>
+            </div>
             <button
               type="button"
-              className="inline-link"
-              style={{ marginLeft: 0 }}
-              onClick={() => setLongPasteNotice((prev) => (prev ? { ...prev, collapsed: !prev.collapsed } : null))}
+              className="reply-bar-close"
+              disabled={sending} onClick={clearReplyQuote}
+              title="取消引用回复"
+              aria-label="取消引用回复"
             >
-              {longPasteNotice.collapsed ? '展开编辑' : '紧凑折叠'}
+              ×
             </button>
+          </div>
+        )}
+        {routingNote && !isSlash && !targetWarning && !disconnected && (
+          <div className="composer-route-note" role="note">{routingNote}</div>
+        )}
+        <ComposerAttachmentStrip
+          attachments={attachments}
+          disabled={sending || staging}
+          onRemove={removeAttachment}
+        />
+        {showVisionHint && (
+          <div className="composer-vision-hint" role="note">
+            <Icon name="info" className="ico-xs" />
+            <span>提示：当前目标绑定的模型（{effectiveModelName}）可能为纯文本模型，若不支持多模态图片可切换视觉模型。</span>
+          </div>
+        )}
+        {staging && <div className="composer-route-note" role="status">正在添加文件…</div>}
+      </div>
+      <div className="composer-line">
+        {recipients && (
+          <div className="composer-recipient-row">
+            <button type="button" disabled={sending} className="composer-recipient" aria-haspopup="listbox"
+              aria-expanded={members.length > 0} aria-label={targetWarning || `发给 ${targetNames}`}
+              title={`切换发送对象（左键单选 · 右键多选）${targetNames ? `：${targetNames}` : ''}`}
+              onClick={() => { setPicker(members.length ? 'dismissed' : 'members'); input.current?.focus(); }}>
+              {targetWarning ? (
+                <span className="recipient-warning">{targetWarning}</span>
+              ) : recipient && (
+                <IdentityTag identity={recipientIdentity(recipient)} showAt className="composer-recipient-chip" />
+              )}
+              {multi && <span className="recipient-count">+{targets.length - 1}</span>}
+            </button>
+            {isDirectedNonDefault && <button type="button" className="mention-reset-btn" title="恢复默认发送对象"
+              disabled={sending} aria-label="恢复默认发送对象" onClick={() => {
+                onDraft({ ...draft, text, targetIds: undefined, autoTarget: false });
+                setPicker('dismissed');
+                input.current?.focus();
+              }}>
+              <Icon name="x" className="ico-xs" />
+            </button>}
+          </div>
+        )}
+        <textarea
+          ref={input} rows={1} value={text} readOnly={sending}
+          aria-label="输入消息" aria-controls={open ? 'chat-suggestions' : undefined}
+          aria-activedescendant={open ? `suggestion-${selected}` : undefined}
+          aria-describedby={members.length ? 'recipient-help' : undefined}
+          placeholder={multi ? `同时发给 ${targets.length} 位成员` : placeholder ?? '输入消息，或拖入文件发送'}
+          onPaste={onPaste}
+          onSelect={(e) => setCursorIdx(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+          onClick={(e) => {
+            if (picker === 'members' || actionsOpen) setPicker('dismissed');
+            setCursorIdx(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+          }}
+          onKeyUp={(e) => setCursorIdx(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+          onChange={(e) => {
+            const val = e.target.value;
+            // Commit a typed or pasted @prefix to the visible draft, never reroute at send time.
+            if (recipients && (!draft?.targetIds || draft.autoTarget) && /^\s*@\S+\s/.test(val)) {
+              const { targetId } = parseLeadingMention(val, recipients);
+              const body = val.replace(/^\s*@\S+\s+/, '');
+              if (targetId && !body.startsWith('/')) {
+                onDraft({ ...draft, text: body, targetIds: [targetId], autoTarget: false });
+                setCursorIdx(body.length);
+                setPicker('dismissed');
+                return;
+              }
+            }
+            setCursorIdx(e.target.selectionStart ?? val.length);
+            onDraft({ ...draft, text: val });
+            setPicker(null);
+          }}
+          onKeyDown={onKeyDown}
+        />
+        <div className="composer-tools">
+          <button
+            type="button" className={`slash-btn ${actionsOpen ? 'on' : ''}`} disabled={sending}
+            aria-label="更多操作" title="更多操作" aria-expanded={actionsOpen}
+            onClick={() => setPicker(actionsOpen ? 'dismissed' : 'actions')}
+          >
+            <Icon name="plus" />
+          </button>
+          {actionsOpen && (
+            <div className="composer-actions">
+              <button type="button" title="斜杠命令 (/)" aria-label="命令" onClick={() => {
+                setPicker('commands');
+                input.current?.focus();
+              }}>
+                <Icon name="slash" /> 命令
+              </button>
+              {!commandsOnly && (
+                <button type="button" disabled={!canAttach} aria-label="添加图片附件" title="也可直接粘贴图片" onClick={() => {
+                  setPicker('dismissed');
+                  input.current?.focus();
+                  void pickImage();
+                }}>
+                  <Icon name="image" /> 添加图片
+                </button>
+              )}
+            </div>
+          )}
+          {onStop && (
             <button
               type="button"
-              className="inline-link"
-              style={{ marginLeft: 0, color: 'var(--r)' }}
-              onClick={() => {
-                setLongPasteNotice(null);
-                onDraft({ ...draft, text: '' });
-                input.current?.focus();
+              className="stop-pill" disabled={stopping} aria-label="停止" title="停止"
+              onClick={async () => {
+                if (stopping) return;
+                setStopping(true);
+                try { await onStop(); } finally { setStopping(false); }
               }}
             >
-              清空
+              <Icon name="stop" />
             </button>
-          </div>
+          )}
+          <button type="button" className="send-pill" aria-label="发送" title="发送 (Enter) · Shift+Enter 换行"
+            disabled={!canSend} onClick={send}>
+            <Icon name="send" />
+          </button>
         </div>
-      )}
-      <textarea
-        ref={input} rows={2} value={text} readOnly={sending}
-        style={{ maxHeight: longPasteNotice?.collapsed ? 64 : 220, overflowY: 'auto' }}
-        aria-label="输入消息" aria-controls={open ? 'chat-suggestions' : undefined}
-        aria-activedescendant={open ? `suggestion-${selected}` : undefined}
-        aria-describedby={members.length ? 'recipient-help' : undefined}
-        placeholder={multi ? `同时发给 ${targets.length} 位成员` : placeholder ?? '输入消息（支持 @成员、#文件、粘贴/拖拽图片），或输入 / 使用命令'}
-        onPaste={handlePaste}
-        onSelect={(e) => setCursorIdx(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
-        onClick={(e) => {
-          if (picker === 'members') setPicker('dismissed');
-          setCursorIdx(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
-        }}
-        onKeyUp={(e) => setCursorIdx(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
-        onChange={(e) => {
-          const val = e.target.value;
-          // Commit a typed or pasted @prefix to the visible draft, never reroute at send time.
-          if (recipients && (!draft?.targetIds || draft.autoTarget) && /^\s*@\S+\s/.test(val)) {
-            const { targetId } = parseLeadingMention(val, recipients);
-            const body = val.replace(/^\s*@\S+\s+/, '');
-            if (targetId && !body.startsWith('/')) {
-              onDraft({ ...draft, text: body, targetIds: [targetId], autoTarget: false });
-              setCursorIdx(body.length);
-              setPicker('dismissed');
-              return;
-            }
-          }
-          setCursorIdx(e.target.selectionStart ?? val.length);
-          onDraft({ ...draft, text: val });
-          setPicker(null);
-        }}
-        onKeyDown={onKeyDown}
-      />
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/png,image/jpeg,image/gif,image/webp"
-        multiple
-        hidden
-        onChange={(e) => {
-          if (e.target.files?.length) void handleBrowserFiles(e.target.files);
-          e.target.value = '';
-        }}
-      />
-      <div className="composer-tools">
-        <button
-          type="button" disabled={sending} className={`slash-btn ${commands.length ? 'on' : ''}`}
-          aria-haspopup="listbox" aria-expanded={commands.length > 0} title="打开斜杠命令菜单 (/)"
-          onClick={() => {
-            setPicker(commands.length ? 'dismissed' : 'commands');
-            input.current?.focus();
-          }}
-        >
-          <Icon name="slash" /> 命令
-        </button>
-        {!commandsOnly && (
-          <button
-            type="button"
-            disabled={!canAttach}
-            className={`slash-btn ${attachments.length > 0 ? 'on' : ''}`}
-            title="添加图片附件（也可 Ctrl+V 粘贴或直接拖拽图片）"
-            aria-label="添加图片附件"
-            onClick={() => void handleAttachButtonClick()}
-          >
-            <Icon name="image" /> {staging ? '处理中…' : attachments.length > 0 ? `图片 (${attachments.length})` : '图片'}
-          </button>
-        )}
-        <span className="composer-hint">{composerHint()}</span>
-        {onStop && (
-          <button
-            type="button"
-            className="stop-pill"
-            onClick={async () => {
-              if (stopping) return;
-              setStopping(true);
-              try { await onStop(); } finally { setStopping(false); }
-            }}
-          >
-            {stopping ? '停止中…' : '停止'}
-          </button>
-        )}
-        <button className="send-pill" disabled={!canSend} onClick={() => void send()}>
-          {sending ? '发送中…' : '发送'} <Icon name="send" />
-        </button>
       </div>
     </div>
   );
@@ -942,7 +757,7 @@ export function AnswerComposer({
 }: AnswerComposerProps) {
   const [sending, setSending] = useState(false);
   const [staging, setStaging] = useState(false);
-  const input = useAutosize(note, 140);
+  const input = useAnswerSize(note, 140);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const canSend = !sending && !staging && (!!selected || !!note.trim() || attachments.length > 0);
   const send = async () => {

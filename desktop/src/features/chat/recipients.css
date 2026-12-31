@@ -1,9 +1,31 @@
 /* The whole composer, including the answer card, already has a :focus-within ring. */
 .inbar textarea:focus-visible { outline: none; }
 
-.composer-recipient-row > span { white-space: nowrap; }
-.composer-recipient-row .composer-recipient { min-width: 0; max-width: 65%; }
-.composer-recipient-row .composer-target-lock { overflow: hidden; text-overflow: ellipsis; }
+/* Only the name may shrink; keep the count and reset button on the same line. */
+.composer-recipient-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: min(38%, 210px);
+  font-size: var(--text-xs);
+}
+.composer-recipient {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 7px;
+  border: 1px solid var(--line2);
+  border-radius: var(--r-m);
+  background: var(--elev);
+  color: var(--fg);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.composer-recipient:hover,
+.composer-recipient[aria-expanded="true"] { border-color: var(--accent-line); }
 .composer-recipient .recipient-count {
   flex: none;
   padding-inline: 5px;
@@ -12,9 +34,19 @@
   color: var(--accent);
   font-size: var(--text-xs);
 }
-.composer-recipient .recipient-warning { color: var(--fg); }
-.recipient-warning::before,
-.composer-recipient-missing::before { content: '⚠︎ '; background: var(--o-fill); color: var(--o-fill-ink); }
+.composer-recipient .recipient-warning { overflow: hidden; text-overflow: ellipsis; }
+.recipient-warning::before { content: '⚠︎ '; background: var(--o-fill); color: var(--o-fill-ink); }
+.mention-reset-btn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-s);
+  color: var(--mute);
+}
+.mention-reset-btn:hover { background: var(--elev); color: var(--fg); }
+
 .recipient-check {
   display: grid;
   place-items: center;
@@ -93,22 +125,15 @@ button.id-chip:hover,
   color: var(--accent-fill-ink);
 }
 
-/* Composer directed-send targets (@ picker + 发给 row + reply bar): mini avatar + neutral name. */
-.composer-recipient-row .composer-recipient { max-width: min(72%, 420px); }
-.composer-recipient > .composer-recipient-chips {
-  flex: 1 1 auto;
+/* The recipient button already supplies the chip surface. */
+.composer-recipient-chip {
   min-width: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  overflow: visible;
-  white-space: normal;
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
-.composer-recipient-chip { flex: none; padding: 0 6px 0 2px; font-size: var(--text-xs); }
 .composer-recipient-chip .av.xs { --avatar-size: 16px; }
-.composer-recipient-missing { color: var(--fg); }
-.mention-item .mention-pick-chip { flex: none; padding: 0 6px 0 2px; }
+.mention-item .mention-pick-chip { min-width: 0; padding: 0 6px 0 2px; }
 .mention-item .mention-pick-chip .av.xs { --avatar-size: 16px; }
 .reply-bar-main .reply-bar-chip { flex: none; align-self: flex-start; padding: 0 6px 0 2px; font-size: var(--text-xs); }
 .reply-bar-main .reply-bar-chip .av.xs { --avatar-size: 16px; }

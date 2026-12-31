@@ -29,7 +29,6 @@
 
 .inbar-ro span,
 .answer-lead strong,
-.mention-pill-name,
 .mention-label,
 .cmd-desc,
 .cmd-name,
@@ -53,7 +52,6 @@
 .profile-files button,
 .scroll-bottom-pill,
 .slash-btn,
-.mention-pill,
 .send-pill,
 .stop-pill,
 .answer-send,
@@ -73,7 +71,7 @@
 
 .pane-tool-btn,
 .chat-search-close,
-.slash-btn {
+.answer-foot .slash-btn {
   border-radius: var(--r-s);
 }
 
@@ -95,7 +93,6 @@
 .chat-search-close:hover,
 .team-chip:hover,
 .slash-btn:hover,
-.mention-pill:hover,
 .choice:hover {
   background: var(--elev);
   color: var(--fg);
@@ -103,15 +100,13 @@
 
 .pane-tool-btn,
 .team-chip,
-.slash-btn,
-.mention-pill {
+.answer-foot .slash-btn {
   border: 1px solid var(--line2);
 }
 
 .pane-tool-btn.on,
 .team-chip.on,
-.slash-btn.on,
-.mention-pill.on {
+.slash-btn.on {
   color: var(--fg);
   background: var(--accent-soft);
   border-color: transparent;
@@ -445,7 +440,7 @@
 .standby-actions button:first-child:not(:only-child) { color: var(--fg); background: var(--elev); }
 .standby-actions button:hover { color: var(--fg); background: var(--sel); box-shadow: inset 0 0 0 1px var(--ghost); }
 
-/* Two-line editor with toolbar. */
+/* The message line and inline answers share the same editor shell. */
 #reply {
   flex: none;
   position: relative;
@@ -481,11 +476,75 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent), 0 4px 18px #00000044;
 }
 
+.inbar.message-composer {
+  box-sizing: border-box;
+  max-height: 50vh;
+  overflow: visible;
+  padding: 8px 10px;
+  gap: 0;
+}
+
+.composer-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  gap: 6px;
+  flex: none;
+  max-height: 18vh;
+  padding-bottom: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+.composer-details:empty { display: none; }
+
+.composer-line {
+  display: flex;
+  align-items: flex-end;
+  min-height: 0;
+  gap: 8px;
+}
+
+.composer-drop-hint {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  pointer-events: none;
+  border-radius: inherit;
+  background: inherit;
+  color: var(--fg);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.composer-drop-hint > span {
+  max-width: 100%;
+  padding-inline: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .composer-att-strip {
   display: flex;
   flex-wrap: wrap;
   gap: 7px;
   padding: 2px 0;
+}
+
+.composer-details .composer-att-strip {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.composer-details .composer-att-chip {
+  flex: none;
+  max-width: min(100%, 240px);
 }
 
 .composer-att-chip {
@@ -628,29 +687,6 @@
   color: var(--fg);
 }
 
-.composer-recipient-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 25px;
-  color: var(--dim);
-  font-size: var(--text-xs);
-}
-.composer-recipient {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: min(55%, 260px);
-  padding: 3px 8px;
-  border: 1px solid var(--line2);
-  border-radius: var(--r-m);
-  background: var(--elev);
-  color: var(--fg);
-  font-weight: 600;
-}
-.composer-recipient > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.composer-recipient:hover { border-color: var(--accent-line); }
-.composer-target-lock { color: var(--dim); font-size: var(--text-xs); }
 .composer-pause-notice {
   display: flex;
   align-items: center;
@@ -669,37 +705,10 @@
 .composer-pause-notice button { display: inline-flex; align-items: center; gap: 5px; flex: none; color: var(--fg); font-weight: 650; }
 .composer-pause-notice button:hover { color: var(--fg); }
 
-.mention-pill-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  max-width: 38%;
-}
-
-.mention-pill-group .mention-pill {
-  max-width: 100%;
-}
-
-.mention-reset-btn {
-  display: inline-grid;
-  place-items: center;
-  width: 26px;
-  height: 28px;
-  border-radius: var(--r-s);
-  color: var(--mute);
-}
-
-.mention-reset-btn:hover {
-  background: var(--elev);
-  color: var(--fg);
-}
-
 .inbar textarea {
   display: block;
   width: 100%;
   min-width: 0;
-  max-height: min(22vh, 164px);
   resize: none;
   padding: 0 1px;
   border: 0;
@@ -709,6 +718,23 @@
   font: var(--text-base)/1.65 var(--sans);
   caret-color: var(--accent);
   overflow-wrap: anywhere;
+}
+
+.composer-line textarea {
+  flex: 1 1 0;
+  align-self: center;
+  min-height: 1lh;
+  /* Reserve the shell's two 8px insets and 1px borders, plus any details. */
+  max-height: calc(50vh - 18px - var(--composer-details-height, 0px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.composer-line textarea:placeholder-shown,
+.composer-line textarea::placeholder {
+  white-space: nowrap;
+  overflow-x: hidden;
+  text-overflow: ellipsis;
 }
 
 .inbar textarea::placeholder,
@@ -733,30 +759,52 @@
 .composer-att-remove,
 .composer-reply-bar .reply-bar-close,
 .composer-pause-notice button,
-.mention-reset-btn,
 .inbar-ro button,
 .stop-pill {
   box-shadow: inset 0 0 0 1px var(--line2);
 }
 
 .composer-tools {
+  position: relative;
   gap: 5px;
 }
 
-.mention-pill {
-  flex-shrink: 1;
-  min-width: 0;
-  max-width: 33%;
-  background: var(--elev);
+.composer-tools > button {
+  width: 32px;
+  height: 32px;
+  padding: 0;
 }
 
-.composer-hint {
-  margin-left: auto;
-  margin-right: 8px;
-  font-size: var(--text-xs);
-  color: var(--dim);
+.composer-tools > button > svg { width: 18px; height: 18px; }
+
+.composer-actions {
+  position: absolute;
+  z-index: 4;
+  bottom: calc(100% + 8px);
+  right: 0;
+  display: grid;
+  gap: 2px;
+  width: max-content;
+  min-width: 132px;
+  padding: 4px;
+  background: var(--elev);
+  border: 1px solid var(--line2);
+  border-radius: var(--r-m);
+  box-shadow: 0 8px 30px #0005;
+}
+
+.composer-actions button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--r-s);
+  color: var(--fg);
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
+
+.composer-actions button:not(:disabled):hover { background: var(--sel); }
 
 .stop-pill {
   color: var(--r);
@@ -764,6 +812,14 @@
 
 .stop-pill:hover {
   background: #ff898f18;
+}
+
+.composer-vision-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-xs);
+  color: var(--fg);
 }
 
 .composer-vision-hint > .ico-xs {
@@ -866,6 +922,10 @@
   bottom: calc(100% + 8px);
   left: 0;
   width: min(100%, 540px);
+  display: flex;
+  flex-direction: column;
+  /* The absolute containing block is the actual editor height. Leave room for app bars. */
+  max-height: calc(100vh - 100% - 156px);
   background: var(--elev);
   border-radius: var(--r-l);
   border: 1px solid transparent;
@@ -874,6 +934,7 @@
 }
 
 .cmd-popup-list {
+  min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
   max-height: min(36vh, 312px);
@@ -916,6 +977,7 @@
 }
 
 .cmd-popup-foot {
+  flex: none;
   padding: 7px 12px;
   border-top: 1px solid var(--line2);
   color: var(--dim);
@@ -923,7 +985,6 @@
 }
 
 @container conversation (max-width: 600px) {
-  .composer-hint { font-size: 0; margin-right: 0; }
   #feed, #reply, .team-members-strip, .chat-search-bar {
     --gutter: 15px;
   }

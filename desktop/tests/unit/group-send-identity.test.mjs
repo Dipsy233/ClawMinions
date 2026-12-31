@@ -145,12 +145,13 @@ test('desktop team chat merges group sends and renders recipient / @mention / qu
   assert.match(html, /@nav<\/span>/);
   assert.match(html, /@theme<\/span>/);
   // Raw member IDs and role aliases resolve to the display label in the chip.
-  assert.equal((html.match(/@领队<\/span>/g) ?? []).length, 1);
+  assert.equal((html.match(/@领队<\/span>/g) ?? []).length, 2); // Message mention and compact recipient.
   assert.match(html, /@你<\/span>/);
   assert.match(html, /style="--id-color:var\(--b2\)"/);
-  // Directed-send composer row renders the selected recipient as an avatar + color chip.
+  // The compact recipient keeps its identity chip and a full accessible destination.
   assert.match(html, /class="id-chip[^"]*composer-recipient-chip/);
-  assert.match(html, /发给/);
+  assert.match(html, /aria-label="发给 领队"/);
+  assert.doesNotMatch(html, /recipient-count/);
 });
 
 function renderChat(view, room, overrides = {}) {

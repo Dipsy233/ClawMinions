@@ -6,6 +6,7 @@ import type {
   CompactConfig,
   CreatePluginScaffoldOptions,
   CreatePluginScaffoldResult,
+  DroppedFile,
   FetchRemoteModelsResult,
   FileDiffPayload,
   GitChangedFile,
@@ -374,6 +375,10 @@ class DesktopTransport {
       ...(options?.attachments?.length ? { attachments: options.attachments } : {}),
       ...routingParams(options),
     });
+  }
+
+  stageDroppedFile(path: string, options?: SessionRoutingOptions): Promise<DroppedFile> {
+    return this.rpc<DroppedFile>('attachment.stageFile', { path, ...routingParams(options) });
   }
 
   stageAttachmentPath(path: string, options?: SessionRoutingOptions & { name?: string; caption?: string }) {

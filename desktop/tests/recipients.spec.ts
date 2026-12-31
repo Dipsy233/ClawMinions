@@ -20,11 +20,23 @@ async function openRoom(page: Page) {
   const member = (label: string) => menu.getByRole('option').filter({ hasText: label });
   return {
     menu, member, input: page.getByRole('textbox', { name: '输入消息', exact: true }),
-    picker: page.locator('.composer-recipient'), send: page.locator('#reply .send-pill'),
+    picker: page.locator('.composer-line .composer-recipient'), send: page.locator('#reply').getByRole('button', { name: '发送', exact: true }),
   };
 }
 
 const sends = async (page: Page) => (await calls(page)).filter(c => ['continueRun', 'sendFromUser'].includes(c.method));
+
+async function expectRecipients(picker: Locator, first: string, ...others: string[]) {
+  const names = [first, ...others].join('、');
+  await expect(picker).toHaveAttribute('aria-label', `发给 ${names}`);
+  await expect(picker).toHaveAttribute('title', new RegExp(names));
+  await expect(picker.locator('.composer-recipient-chip .id-chip-label')).toHaveText(`@${first}`);
+  await expect(picker.locator('.av.xs')).toHaveCount(1);
+  const count = picker.locator('.recipient-count');
+  if (others.length) await expect(count).toHaveText(`+${others.length}`);
+  else await expect(count).toHaveCount(0);
+  for (const name of others) await expect(picker).not.toContainText(name);
+}
 
 async function expectRadius(element: Locator, tier: 's' | 'm') {
   const radius = await element.evaluate((_, size) => {
@@ -132,6 +144,7 @@ test('right clicks toggle in place; one resume routes the restored draft to exac
     await expect(member(label)).toHaveAttribute('aria-selected', 'true');
   }
   await expect(menu.getByRole('option', { selected: true })).toHaveCount(3);
+  await expectRecipients(picker, '领队', '成员甲', '成员乙');
   await menu.getByRole('option').first().click({ button: 'right' });
   await expect(menu.getByRole('option', { selected: true })).toHaveCount(2);
   await page.keyboard.press('Escape');
@@ -140,10 +153,10 @@ test('right clicks toggle in place; one resume routes the restored draft to exac
   await expect(input).toHaveValue('');
   await page.locator('[data-room="dm"]').click();
   await expect(input).toHaveValue('检查草稿');
-  await expect(picker).toContainText(/2 人.*成员甲.*成员乙/);
+  await expectRecipients(picker, '成员甲', '成员乙');
   await send.click();
   await expect(input).toHaveValue('');
-  await expect(picker).not.toContainText('成员甲');
+  await expectRecipients(picker, '领队');
   const sent = await sends(page);
   expect(sent).toHaveLength(1);
   expect(sent[0]).toMatchObject({ method: 'continueRun', params: { runId, onlyTarget: true, targetIds: ['alice', 'bob'], followUp: '检查草稿' } });
@@ -162,7 +175,8 @@ test('live batch send retains recipients, attachments and text after RPC rejecti
     qa.pickedFolder = 'C:/qa-workspace/test.png';
     qa.rejectMethod = 'sendFromUser';
   }, image);
-  await page.getByRole('button', { name: '添加图片附件' }).click();
+  await page.getByRole('button', { name: '更多操作', exact: true }).click();
+  await page.locator('.composer-actions').getByRole('button', { name: '添加图片附件', exact: true }).click();
   await expect(page.locator('.composer-att-chip')).toBeVisible();
   await picker.click();
   await member('成员乙').click({ button: 'right' });
@@ -170,15 +184,15 @@ test('live batch send retains recipients, attachments and text after RPC rejecti
   await send.click();
   await expect(page.getByText('QA请求被拒绝')).toBeVisible();
   await expect(input).toHaveValue('@alice 这段文字不应覆盖手选收件人');
-  await expect(picker).toContainText('2 人');
+  await expectRecipients(picker, '领队', '成员乙');
   await expect(page.locator('.composer-att-chip')).toBeVisible();
   await page.evaluate(() => { delete (window as any).__qa.rejectMethod; });
   await send.click();
   await expect(input).toHaveValue('');
   await expect(page.locator('.composer-att-chip')).toHaveCount(0);
-  await expect(picker).toContainText('2 人');
+  await expectRecipients(picker, '领队', '成员乙');
   await page.getByRole('button', { name: '恢复默认发送对象' }).click();
-  await expect(picker).not.toContainText('成员乙');
+  await expectRecipients(picker, '领队');
   const sent = await sends(page);
   expect(sent).toHaveLength(2);
   expect(sent[0]).toEqual(sent[1]);
@@ -226,18 +240,17 @@ test('@ completion can add a recipient and quoting a sender switches back to sin
   await expect(menu.getByRole('option', { selected: true })).toHaveCount(2);
   await input.press('Escape');
   await emitFrame(page, { type: 'event', event: { type: 'user.notify', runId, minionId: 'alice', data: { message: '来自甲的消息' } } });
-  await expect(picker).toContainText('2 人');
+  await expectRecipients(picker, '领队', '成员乙');
   await page.locator('.chat-bubble').filter({ hasText: '来自甲的消息' }).hover();
   await page.getByRole('button', { name: '引用回复 @成员甲' }).click();
-  await expect(picker).toContainText('成员甲');
-  await expect(picker).not.toContainText('成员乙');
+  await expectRecipients(picker, '成员甲');
   await expect(input).toHaveValue('检查 ');
 });
 
 test('leading mentions visibly address the draft; the checkbox adds or removes without replacing others', async ({ page }) => {
   const { menu, member, picker, input, send } = await openRoom(page);
   await input.fill('@alice 审核本次修改');
-  await expect(picker).toContainText('成员甲');
+  await expectRecipients(picker, '成员甲');
   await expect(input).toHaveValue('审核本次修改');
   await expect(page.locator('.composer-route-note')).toContainText('发送后，对方可直接回复你');
   await picker.click();
