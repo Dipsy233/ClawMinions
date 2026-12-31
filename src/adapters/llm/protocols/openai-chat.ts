@@ -9,6 +9,7 @@ import {
   emptyResponseError,
   assertNoProviderError,
   parseOpenAIChatUsage,
+  splitMediaToolText,
   ProtocolSseAccumulator,
 } from './shared.js';
 // ============================================================================
@@ -38,8 +39,8 @@ function projectOpenAIChatToolMedia(messages: ChatMessage[], lastUserIndex: numb
     if (i === lastUserIndex) projectedLastUser = projected.length;
     if (message.role === 'tool' && message.contentParts?.length) {
       const { contentParts, ...textResult } = message;
-      projected.push(textResult);
-      parts.push({ type: 'text', text: `Tool result ${message.toolCallId ?? ''}: ${message.content ?? ''}` }, ...contentParts);
+      projected.push({ ...textResult, content: splitMediaToolText(message) });
+      parts.push({ type: 'text', text: `Tool result ${message.toolCallId ?? ''}:` }, ...contentParts);
     } else {
       projected.push(message);
     }

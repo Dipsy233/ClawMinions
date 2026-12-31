@@ -90,3 +90,14 @@ test('mail just before and after sleep stays queued for one non-reentrant wake',
   ]);
   assert.deepEqual(delivered, ['first', 'second']);
 });
+
+test('a failed send skips same-response wait and aliases so the model can correct the delivery', async () => {
+  const { events, requests, delivered, status } = await run([
+    [send('bad', 'missing'), ...['wait', 'org.wait', 'org__wait'].map(name => ({ name, id: name, arguments: '{}' }))],
+    [send('corrected'), sleep('end')],
+  ], { grants: ['send', 'sleep', 'wait'] });
+  assert.equal(status, 'completed');
+  assert.equal(requests.length, 2);
+  assert.deepEqual(delivered, ['corrected']);
+  assert.deepEqual(events.filter(e => e.type === 'tool.skipped').map(e => e.data?.name), ['wait', 'org.wait', 'org__wait']);
+});

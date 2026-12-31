@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { OpenAIAdapter, SUPPORTED_MODEL_PROTOCOLS } from '../../src/adapters/llm/index.js';
-import { LlmRunner } from '../../src/runners/llm-loop/index.js';
+import { LlmRunner, WIRE_MAX_ACTIVE_IMAGES } from '../../src/runners/llm-loop/index.js';
 import type { ChatMessage, RunnerContext } from '../../src/core/types/index.js';
 
 function context(invoke: RunnerContext['invoke']): RunnerContext {
@@ -72,7 +72,7 @@ test('all wire codecs preserve degraded tool media and restrict reasoning replay
       },
     }, {
       role: 'tool', toolCallId: label, content: 'summary', contentParts: [
-        { type: 'text', text: 'metadata' }, { type: 'text', text: label === 'old' ? '[Previously inspected image: uri]' : '[Unavailable image attachment: uri]' },
+        { type: 'text', text: 'metadata' }, { type: 'text', text: label === 'old' ? '[Image folded: uri]' : '[Unavailable image attachment: uri]' },
       ],
     });
   }
@@ -86,13 +86,47 @@ test('all wire codecs preserve degraded tool media and restrict reasoning replay
       fetch: async (_url, init) => { wire = String(init?.body); return new Response('fixture end', { status: 400 }); },
     });
     await assert.rejects(adapter.complete({ model: 'm', messages, capabilities: [], replayFrom: 5 }), /fixture end/);
-    assert.match(wire, /Previously inspected image: uri/, protocol);
+    assert.match(wire, /Image folded: uri/, protocol);
     assert.match(wire, /Unavailable image attachment: uri/, protocol);
     assert.match(wire, /QUJD/, protocol);
     assert.match(wire, /current-thought/, protocol);
     assert.doesNotMatch(wire, /old-(?:thought|signature|text-signature|call-signature)/, protocol);
     if (protocol === 'google-gemini') assert.match(wire, /current-call-signature/);
     assert.deepEqual(messages, saved);
+  }
+});
+
+test('every HTTP codec sends just one runtime status after tool media and omits read hints without permission', async () => {
+  const ctx = context(async () => ({}));
+  ctx.messages = [];
+  ctx.budgetStatus = () => 'budget-marker';
+  ctx.history = [
+    { role: 'user', content: 'inspect' },
+    { role: 'assistant', content: null, toolCalls: [{ id: 'images', name: 'read', arguments: '{}' }] },
+    { role: 'tool', toolCallId: 'images', content: 'summary-marker',
+      contentParts: Array.from({ length: WIRE_MAX_ACTIVE_IMAGES + 1 }, (_, i) => ({
+        type: 'image_ref' as const,
+        ref: { kind: 'workspace' as const, id: `${i}.png`, uri: `${i}.png`, mime: 'image/png', bytes: 3, sha256: 'a'.repeat(64) },
+      })),
+    },
+  ];
+  for (const protocol of SUPPORTED_MODEL_PROTOCOLS) {
+    let wire = '';
+    const adapter = new OpenAIAdapter({ m: { protocol, model: 'fixture' } }, {
+      fetch: async (_url, init) => { wire = String(init?.body); return new Response('fixture end', { status: 400 }); },
+    });
+    const result = await new LlmRunner(adapter, {
+      maxSteps: 1,
+      attachments: { inspect: async () => undefined, toDataUrl: async () => 'data:image/png;base64,QUJD' },
+    }).run(ctx);
+    assert.match(result.error ?? '', /fixture end/, protocol);
+    assert.match(wire, /\[Image folded: 0\.png\]/, protocol);
+    assert.equal(wire.match(/QUJD/g)?.length, WIRE_MAX_ACTIVE_IMAGES, protocol);
+    assert.equal(wire.match(/\[Runtime status\]/g)?.length, 1, protocol);
+    assert.equal(wire.match(/budget-marker/g)?.length, 1, protocol);
+    assert.ok(wire.indexOf('[Runtime status]') > wire.lastIndexOf('QUJD'), protocol);
+    if (protocol === 'openai-chat' || protocol === 'google-gemini') assert.equal(wire.match(/summary-marker/g)?.length, 1, protocol);
+    assert.doesNotMatch(JSON.stringify(result.history), /budget-marker|Image folded|QUJD/, protocol);
   }
 });
 

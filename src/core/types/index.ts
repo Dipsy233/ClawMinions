@@ -3,7 +3,7 @@ export type {
   JsonObject, AttachmentRef, AttachmentResolver, Message, ToolCall, ChatContentPart,
   CompactConfig, CompactState, CapabilityContentResult, ChatMessage, Usage,
 } from './common.js';
-export { DEFAULT_COMPACT } from './common.js';
+export { attachmentPlaceholder, DEFAULT_COMPACT } from './common.js';
 export type {
   WaitMode, AcceptanceGate, MinionSpec, Minion,
 } from './minion.js';

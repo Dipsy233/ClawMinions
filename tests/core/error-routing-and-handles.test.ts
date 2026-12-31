@@ -115,6 +115,7 @@ test('L2 global_config (auth/quota) circuit-breaks when no alternative alias exi
   assert.match(multiRes.reason ?? '', /stalled/);
   assert.deepEqual(leadAlerts.map(text => text.match(/Member (w\d)/)?.[1]).sort(), ['w1', 'w2']);
   assert.match(leadAlerts[0]!, /backup-model/);
+  assert.doesNotMatch(leadAlerts.join(''), /retire it|Switch its model/);
   assert.doesNotMatch(leadAlerts[0]!, /minion-\d+/);
 });
 

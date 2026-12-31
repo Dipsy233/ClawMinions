@@ -42,7 +42,7 @@ for (const status of ['queued', 'running']) {
   });
 }
 
-test('hydrate: file deltas survive reordering, deferred peer batches and repeated saves per recipient', async () => {
+test('hydrate: event file deltas survive reordering, legacy partial receipts and repeated saves per recipient', async () => {
   const files = Array.from({ length: 10 }, (_, i) => `f${i}.ts`);
   // A legacy snapshot has ownership but no receipts. Report its files on first send.
   let saved: JsonObject = {
@@ -57,7 +57,7 @@ test('hydrate: file deltas survive reordering, deferred peer batches and repeate
       telemetry: { emit(event) {
         if (event.type === 'user.message') user.push(event.data?.touchedFiles);
         if (event.type === 'mailbox.send' && event.data?.from === rootId && event.data?.to !== 'user') {
-          peers.push(event.data?.content);
+          peers.push(event.data?.touchedFiles);
         }
       } },
       runner: { async run(ctx) {
@@ -69,19 +69,15 @@ test('hydrate: file deltas survive reordering, deferred peer batches and repeate
     assert.equal((await runtime.continueRun('next')).status, 'completed');
   };
   await run([], ['user', worker]);
-  assert.deepEqual(saved.reportedFileIndices, { [rootId]: { user: 'all', [worker]: [0, 1, 2, 3, 4, 5, 6, 7] } });
+  assert.deepEqual(saved.reportedFileIndices, { [rootId]: { user: 'all', [worker]: 'all' } });
+  // Before peer file reports moved to events only the first eight paths had been reported.
+  saved.reportedFileIndices = { [rootId]: { user: 'all', [worker]: [0, 1, 2, 3, 4, 5, 6, 7] } };
   // A newly touched path sorts between previously reported files before this save.
   await run(['f2a.ts'], [waiter]);
   await run([], ['user', worker, waiter]);
   await run([], ['user', worker, waiter]);
   assert.deepEqual(user, [files, ['f2a.ts'], undefined]);
-  assert.deepEqual(peers, [
-    'update\n[Files touched by root: f0.ts, f1.ts, f2.ts, f3.ts, f4.ts, f5.ts, f6.ts, f7.ts, +2 more]',
-    'update\n[Files touched by root: f0.ts, f1.ts, f2.ts, f2a.ts, f3.ts, f4.ts, f5.ts, f6.ts, +3 more]',
-    'update\n[Files touched by root: f2a.ts, f8.ts, f9.ts]',
-    'update\n[Files touched by root: f7.ts, f8.ts, f9.ts]',
-    'update', 'update',
-  ]);
+  assert.deepEqual(peers, [files, [...files, 'f2a.ts'].sort(), ['f2a.ts', 'f8.ts', 'f9.ts'], undefined, undefined, undefined]);
 });
 
 test('hydrate: isolating a targeted turn does not cancel another member’s active wait or suspended wait', async () => {
@@ -109,9 +105,28 @@ test('hydrate: isolating a targeted turn does not cancel another member’s acti
   assert.deepEqual(saved.waitStates, { [waiter]: wait, [rootId]: pausedManager });
 });
 
-test('hydrate: recorded partial progress includes a retired sleeper and outlives pause and requeue', async () => {
+test('hydrate: reconciling a sleep receipt never substitutes later mail or infers legacy wait mail', async () => {
+  for (const id of [undefined, 'message-3', 'message-4']) {
+    const receipts: Message[] = [];
+    const runtime = Runtime.hydrate({
+      rootId, status: 'stopped', minions: [member(rootId, 'waiting'), member(worker, 'queued')],
+      mailboxes: { [worker]: [{ ...mail(worker, 4), from: rootId }] },
+      wakeState: { [worker]: { sequence: 2, lastSleepWakeId: 2 } },
+      waitStates: { [rootId]: { ...wait, ...(id ? { waitMailIds: { [worker]: id } } : {}) } },
+    }, { workspace: '.', limits, capabilities, runner: { async run(ctx) {
+      if (ctx.minion.id === rootId) receipts.push(...ctx.messages);
+      await ctx.invoke('sleep', {});
+      return {};
+    } } });
+    assert.equal((await runtime.continueRun()).status, 'completed');
+    assert.deepEqual(receipts.map(m => m.metadata?.unclaimedBy), [id === 'message-4' ? [worker] : undefined]);
+  }
+});
+
+test('hydrate: partial progress preserves unclaimed mail receipts across pause, retirement and requeue', async () => {
   const retired = 'minion-3';
-  const progress = { ...wait, waitTargets: [worker, retired], waitWakeIds: { [worker]: 2, [retired]: 1 } };
+  const progress = { ...wait, waitTargets: [worker, retired], waitWakeIds: { [worker]: 2, [retired]: 1 },
+    waitMailIds: { [retired]: 'message-4' } };
   let saved!: JsonObject;
   const options: RuntimeOptions = { workspace: '.', limits, capabilities, persistState: state => { saved = state; },
     runner: { async run(ctx) {
@@ -133,6 +148,8 @@ test('hydrate: recorded partial progress includes a retired sleeper and outlives
   const queued = saved.mailboxes as Record<string, Message[]>;
   for (const id of [rootId, waiter]) {
     assert.deepEqual(queued[id]?.map(m => m.metadata?.settledBy), [[worker, retired]]);
+    assert.deepEqual(queued[id]?.map(m => m.metadata?.unclaimedBy), [[retired]]);
+    assert.match(queued[id]![0]!.content, /still queued at sleep: minion-3/);
   }
 });
 

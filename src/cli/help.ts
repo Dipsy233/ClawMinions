@@ -27,7 +27,7 @@ Options (both "--opt value" and "--opt=value" are accepted; "--" ends option par
   --dashboard        Use the full-screen panel layout instead of the default inline conversation
   --ascii / --unicode Force TUI character set (auto-detected by default)
   --no-bell          Disable terminal bell on clarification/waiting pause
-  --attach path      Attach an image (PNG/JPEG/GIF/WebP) to the initial prompt or resume follow-up (repeatable)
+  --attach path      Attach a local image (PNG/JPEG/GIF/WebP) or staged attachment:// URI (image or text; repeatable)
   --plugin path      Load an extension plugin module (repeatable)
   --log path         Also write human-readable event log to path (always written to .clawminions/runs/<runId>/run.log)
   --dump panel       (watch) Print inline, chat, tree, stats, diff, or receipt from the run ledger and exit

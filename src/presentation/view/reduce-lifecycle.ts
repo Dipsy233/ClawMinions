@@ -1,6 +1,6 @@
 import { phrase, type RunView } from './view-model.js';
-import type { ReduceContext } from './reduce-context.js';
-import { applyBudgetTotal, applyMemberState, parseAttachments, parseCapabilityGrants, rootId, sameAttachments, str, strList, waitProgress } from './reduce-utils.js';
+import { backfillAttachments, type ReduceContext } from './reduce-context.js';
+import { applyBudgetTotal, applyMemberState, attachmentBody, parseAttachments, parseCapabilityGrants, rootId, sameAttachments, str, strList, waitProgress } from './reduce-utils.js';
 
 export function handleRuntimeStart(ctx: ReduceContext): void {
   const { v, at, d, id, m, push } = ctx;
@@ -33,7 +33,7 @@ export function handleRuntimeStart(ctx: ReduceContext): void {
     // Continuations repeat the old goal even when no new input was submitted.
     // Their actual user inputs arrive via mailbox.send.
     if (!d.continuedFromPhase) {
-      push('user', goal, {
+      push('user', attachmentBody(goal, startAttachments), {
         from: 'user',
         to: id,
         ...(startAttachments.length ? { attachments: startAttachments } : {}),
@@ -89,7 +89,7 @@ export function handleMinionSpawn(ctx: ReduceContext): void {
     const goal = d.initialMessage.trim();
     if (!v.goal) v.goal = goal;
     const lastUser = v.items.findLast(it => it.kind === 'user');
-    if (!lastUser || lastUser.text !== goal) {
+    if (!lastUser || lastUser.text !== attachmentBody(goal, lastUser.attachments)) {
       push('user', goal, { from: 'user', to: id });
     }
   }
@@ -381,7 +381,7 @@ export function handleUserResume(ctx: ReduceContext): void {
   }
   const resumeAttachments = parseAttachments(d.attachments);
   if ((typeof d.answer === 'string' && d.answer.trim()) || resumeAttachments.length) {
-    const ans = typeof d.answer === 'string' ? d.answer.trim() : '';
+    const ans = attachmentBody(typeof d.answer === 'string' ? d.answer.trim() : '', resumeAttachments);
     const lastUser = v.items.findLast(it => it.kind === 'user');
     if (!lastUser || lastUser.text !== ans || (lastUser.to && !recipients.includes(lastUser.to)) || !sameAttachments(lastUser.attachments, resumeAttachments)) {
       push('user', ans, {
@@ -395,14 +395,15 @@ export function handleUserResume(ctx: ReduceContext): void {
 
 export function handleUserMessage(ctx: ReduceContext): void {
   const { v, d, id, push } = ctx;
-  const content = str(d.content);
   const attachments = parseAttachments(d.attachments);
+  const content = attachmentBody(str(d.content), attachments);
   if (!content && !attachments.length) return;
   const from = id ?? (typeof d.from === 'string' ? d.from : undefined);
   const messageId = typeof d.messageId === 'string' && d.messageId || undefined;
   const last = messageId ? v.items.findLast(it => it.messageId === messageId) : v.items.at(-1);
-  if (last?.kind === 'msg' && last.to === 'user' && (messageId || (last.from === from && last.text === content))) {
-    if (attachments.length && !last.attachments?.length) last.attachments = attachments;
+  if (last?.kind === 'msg' && last.to === 'user' && (messageId || (last.from === from && last.text === content
+    && (!last.attachments?.length || !attachments.length || sameAttachments(last.attachments, attachments))))) {
+    backfillAttachments(v, last, attachments);
     return;
   }
   push('msg', content, { from, messageId, to: 'user', ...(attachments.length ? { attachments } : {}) });

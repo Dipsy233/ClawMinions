@@ -31,6 +31,13 @@ export class Mailboxes {
     queue.push(structuredClone(message));
   }
   pending(id: string): number { return this.queues.get(id)?.length ?? 0; }
+  /** Wait receipts compare identities without cloning queued bodies or exposing mutable mail. */
+  latestIdFrom(to: string, from: string): string | undefined {
+    return this.queues.get(to)?.findLast(message => message.from === from)?.id;
+  }
+  hasMessage(to: string, from: string, id: string): boolean {
+    return this.queues.get(to)?.some(message => message.from === from && message.id === id) ?? false;
+  }
   /** Empty forced wakes keep priority; same-millisecond deliveries use their numeric sequence. */
   compareOldest(left: string, right: string): number {
     const a = this.queues.get(left)?.[0], b = this.queues.get(right)?.[0];

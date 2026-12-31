@@ -1,3 +1,4 @@
+import { attachmentPlaceholder } from '../../core/types/index.js';
 import { PromptDraft } from './prompt-draft.js';
 import { getAskerIds, rootId, type RunView, type Store } from '../../presentation/view/index.js';
 import type { RunSource } from '../source/types.js';
@@ -429,7 +430,7 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
           if (text && tryHandleAttachmentCommand(text)) return false;
           composerFocused = false;
           chatScroll = 0;
-          const content = text || '[Attached image]';
+          const content = text || attachmentPlaceholder(draft.attachments);
           void draft.submit(text, attachments => {
             if (answering) return source.reply!(content, attachments);
             if (initialReady) return source.startGoal!(content, attachments);

@@ -1,3 +1,4 @@
+import { attachmentPlaceholder } from '../../core/types/index.js';
 import { PromptDraft } from './prompt-draft.js';
 import type {
   RecentRunSummary,
@@ -256,7 +257,7 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
 
   const dispatchUserPrompt: InlineCommandHost['dispatchUserPrompt'] = async (text, options) => {
     const v = store.getSnapshot().view;
-    const effectiveText = text || '[Attached image]';
+    const effectiveText = text || attachmentPlaceholder(draft.attachments);
     await draft.submit(options?.draft ?? text, async attachments => {
       if (options?.newSession) {
         await source.startNewSession!(text || undefined, attachments);

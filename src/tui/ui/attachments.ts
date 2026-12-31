@@ -24,9 +24,10 @@ export function formatAttachmentBytes(bytes: number): string {
 export function formatAttachmentChip(att: AttachmentLike, index?: number): string {
   const label = att.name?.trim()
     || (att.kind === 'workspace' ? basename(att.uri) : att.id.slice(0, 12));
-  const dims = att.width && att.height ? `${att.width}x${att.height}, ` : '';
+  const type = att.mime === 'text/plain' ? 'text' : 'image';
+  const dims = type === 'image' && att.width && att.height ? `${att.width}x${att.height}, ` : '';
   const size = formatAttachmentBytes(att.bytes);
-  const prefix = index !== undefined ? `image #${index + 1}` : 'image';
+  const prefix = index !== undefined ? `${type} #${index + 1}` : type;
   return `[${prefix}: ${label} (${dims}${size})]`;
 }
 

@@ -136,7 +136,7 @@ async function readEventsJsonl(filePath: string): Promise<RuntimeEvent[]> {
 }
 
 /**
- * Export a single run into a self-contained, credential-free `.clawrun.json` v1 archive.
+ * Export a `.clawrun.json` v1 ledger. Attachment references are preserved, not their files.
  * Reads only the run ledger artifacts (`state.json`, `meta.json`, `summary.json`, `events.jsonl`).
  */
 export async function exportRunArchive(options: ExportRunArchiveOptions): Promise<ClawRunArchiveV1> {

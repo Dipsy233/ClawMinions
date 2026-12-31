@@ -231,3 +231,44 @@ test('compactPrefix instructs models to refresh via canonical short tool name "r
   assert.doesNotMatch(summaryMsg, /workspace\.read/);
   assert.doesNotMatch(compactPrefix([], state, false).at(-1)!.content!, /on read/);
 });
+
+test('large teams retain actionable contact handles after the detailed roster is elided', async () => {
+  const capabilities = createOrgCapabilities();
+  let roster = '', contacts = '';
+  const runtime = new Runtime({ workspace: '.', capabilities, runner: { async run(ctx) {
+    roster = ctx.teamSummary?.() ?? '';
+    contacts = ctx.teamSummary?.(true) ?? '';
+    await ctx.invoke('send', { to: 'user', content: 'done' });
+    await ctx.invoke('sleep', {});
+    return {};
+  } } });
+  const root = await runtime.start({ name: 'lead', instructions: 'coord', model: 'm', capabilities: capabilities.map(c => ({ name: c.name, delegable: true })) });
+  const team = await runtime.spawnTeam(root.id, Array.from({ length: 14 }, (_, i) => ({
+    name: i === 13 ? 'x'.repeat(45) : `worker-${i}`, instructions: 'task', model: 'm', start: 'standby' as const,
+  })));
+  assert.equal((await runtime.run()).status, 'completed');
+  assert.ok(roster.includes(`other contacts: worker-12, ${team[13]!.id}`));
+  assert.ok(contacts.endsWith(`worker-12, ${team[13]!.id}`));
+  assert.doesNotMatch(contacts, /idle|status|scope|…/);
+});
+
+test('a fallback manager is not advertised as reachable after an intermediate member retires', async () => {
+  const capabilities = createOrgCapabilities();
+  const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
+  let system = '';
+  const runtime = new Runtime({ workspace: '.', capabilities, runner: new LlmRunner({ async complete(req) {
+    const prompt = req.messages[0]!.content!;
+    if (prompt.includes('Current actor: leaf')) system = prompt;
+    return { message: { role: 'assistant', content: null, toolCalls: [
+      ...(prompt.includes('Current actor: lead') ? [{ id: 's', name: 'send', arguments: '{"to":"user","content":"done"}' }] : []),
+      { id: 'end', name: 'sleep', arguments: '{}' },
+    ] } };
+  } }) });
+  const root = await runtime.start({ name: 'lead', instructions: 'coordinate', model: 'm', capabilities: grants });
+  const parent = await runtime.spawn(root.id, { name: 'middle', instructions: 'work', model: 'm', capabilities: grants });
+  const leaf = await runtime.spawn(parent.id, { name: 'leaf', instructions: 'work', model: 'm', capabilities: grants });
+  await runtime.retire(root.id, parent.id);
+  assert.ok(!runtime.get(leaf.id).contacts?.includes(root.id));
+  assert.equal((await runtime.run()).status, 'completed');
+  assert.match(system, /Manager: lead \(not connected\)/);
+});

@@ -1,4 +1,5 @@
 import type { ChatContentPart, ChatMessage, JsonObject, ToolCall } from '../../core/types/index.js';
+import { attachmentHandle } from '../../shared/attachment.js';
 
 export const MAX_TOOL_RESULT_CHARACTERS = 32_000;
 
@@ -164,6 +165,7 @@ export function callKey(call: ToolCall): string {
 export function copyMessage(message: ChatMessage): ChatMessage {
   return {
     ...message,
+    ...(message.source ? { source: structuredClone(message.source) } : {}),
     ...(message.contentParts ? { contentParts: structuredClone(message.contentParts) } : {}),
     ...(message.toolCalls ? { toolCalls: message.toolCalls.map(call => ({ ...call })) } : {}),
     ...(message.providerData ? { providerData: structuredClone(message.providerData) } : {}),
@@ -187,26 +189,24 @@ function isMediaPart(part: ChatContentPart): boolean {
   return part.type === 'image_ref' || part.type === 'image_url';
 }
 
-function degradedMediaText(part: ChatContentPart): string {
+function degradedMediaText(part: ChatContentPart, canRead: boolean): string {
+  const hint = canRead ? '; read with force:true to view' : '';
   if (part.type === 'image_ref') {
     const dims = part.ref.width !== undefined && part.ref.height !== undefined
       ? ` (${part.ref.width}x${part.ref.height})`
       : '';
-    return `[Previously inspected image: ${part.ref.uri}${dims}; call read("${part.ref.uri}") to view again]`;
+    return `[Image folded: ${attachmentHandle(part.ref)}${dims}${hint}]`;
   }
-  if (part.type === 'image_url') {
-    return '[Previously inspected image folded; call read to view again]';
-  }
-  return part.text;
+  return part.type === 'image_url' ? `[Image folded${hint}]` : part.text;
 }
 
-function foldMessageMedia(message: ChatMessage, keepIndices?: ReadonlySet<number>): ChatMessage {
+function foldMessageMedia(message: ChatMessage, canRead: boolean, keepIndices?: ReadonlySet<number>): ChatMessage {
   if (!message.contentParts?.length) return message;
   let changed = false;
   const contentParts = message.contentParts.map((part, idx) => {
     if (!isMediaPart(part) || keepIndices?.has(idx)) return part;
     changed = true;
-    return { type: 'text' as const, text: degradedMediaText(part) };
+    return { type: 'text' as const, text: degradedMediaText(part, canRead) };
   });
   return changed ? { ...message, contentParts } : message;
 }
@@ -270,9 +270,10 @@ export function foldToolCallArguments(call: ToolCall): ToolCall {
 export function compactWireHistory(
   history: ChatMessage[],
   threshold = WIRE_FOLD_THRESHOLD_CHARS,
-  options: { keepRecent?: number; aggressive?: boolean; maxActiveImages?: number } = {},
+  options: { keepRecent?: number; aggressive?: boolean; maxActiveImages?: number; canRead?: boolean } = {},
 ): ChatMessage[] {
   const keepRecent = options.keepRecent ?? WIRE_FOLD_KEEP_RECENT;
+  const canRead = options.canRead ?? true;
   const aggressive = options.aggressive === true;
   const maxActiveImages = options.maxActiveImages ?? (aggressive ? 2 : WIRE_MAX_ACTIVE_IMAGES);
   let totalChars = 0;
@@ -303,13 +304,14 @@ export function compactWireHistory(
       if (index >= cutoff) return m;
       let current = m;
       if (current.contentParts?.some(isMediaPart)) {
-        current = foldMessageMedia(current);
+        current = foldMessageMedia(current, canRead);
       }
       if (current.role === 'tool' && current.content && current.content.length > WIRE_FOLD_MIN_TOOL_CHARS) {
         const omitted = current.content.length - 700;
+        const hint = canRead ? '; pass force:true to re-read if needed' : '';
         return {
           ...current,
-          content: `${current.content.slice(0, 400)}\n[... ${omitted} chars of earlier tool output folded; pass force:true to re-read if needed ...]\n${current.content.slice(-300)}`,
+          content: `${current.content.slice(0, 400)}\n[... ${omitted} chars of earlier tool output folded${hint} ...]\n${current.content.slice(-300)}`,
         };
       }
       if (aggressive && current.role === 'user' && current.source && current.source.from !== 'user' && index > 0 && current.content && current.content.length > 2_400 && !current.contentParts?.length) {
@@ -358,5 +360,5 @@ export function compactWireHistory(
     }
   }
 
-  return folded.map((m, i) => (m.contentParts?.some(isMediaPart) ? foldMessageMedia(m, retainedByMsg.get(i)) : m));
+  return folded.map((m, i) => (m.contentParts?.some(isMediaPart) ? foldMessageMedia(m, canRead, retainedByMsg.get(i)) : m));
 }

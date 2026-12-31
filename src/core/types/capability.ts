@@ -1,4 +1,4 @@
-import type { JsonObject } from './common.js';
+import type { AttachmentRef, JsonObject } from './common.js';
 import type { RuntimeEvent, RuntimePort } from './runtime.js';
 
 export interface CapabilityGrant {
@@ -24,6 +24,10 @@ export interface CapabilityContext {
   minionId: string;
   /** One-shot text supplied by the runner outside model-controlled arguments. */
   draft?: string;
+  /** Authorize a secondary operation against the live grants of this wake. */
+  requireCapability?(name: string): void;
+  /** Last matching ref in this member's claimed mail or inbox history, never another member's. */
+  receivedAttachment?(matches: (ref: Readonly<AttachmentRef>) => boolean): AttachmentRef | undefined;
   workspace: string;
   signal: AbortSignal;
   runtime: RuntimePort;

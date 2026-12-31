@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
+import { createWorkspaceCapabilities } from '../../src/capabilities/workspace/index.js';
 import { Runtime } from '../../src/core/runtime/index.js';
 import type { AttachmentRef, ChatMessage, JsonObject, ModelRequest, RuntimeEvent, ToolCall } from '../../src/core/types/index.js';
 import { LlmRunner } from '../../src/runners/llm-loop/index.js';
@@ -17,10 +18,10 @@ type Step = ChatMessage | Error | ((request: ModelRequest) => ChatMessage);
 async function fixture() {
   const events: RuntimeEvent[] = [];
   const rootSteps: Step[] = [], peerSteps: Step[] = [];
-  const capabilities = createOrgCapabilities(undefined, { attachments: {
+  const capabilities = [createWorkspaceCapabilities().find(c => c.name === 'read')!, ...createOrgCapabilities(undefined, { attachments: {
     inspect: async path => path === image.uri ? image : undefined,
     toDataUrl: async () => assert.fail('forwarding must not load image bytes'),
-  } });
+  } })];
   const runtime = new Runtime({
     workspace: '.', capabilities, limits: { maxTurns: 5, maxConcurrent: 1, maxDeadlockWakeups: 0 },
     telemetry: { emit: event => { events.push(event); } },
@@ -41,7 +42,7 @@ async function fixture() {
   return { runtime, events, root, peer, rootSteps, peerSteps, error };
 }
 
-test('explicit draft preserves text across new mail and aliases, without copying reasoning or consuming file notices', async () => {
+test('explicit draft preserves text across new mail and aliases, with file deltas only in events', async () => {
   const { runtime, events, root, peer, rootSteps, peerSteps } = await fixture();
   const original = '  0001-023\n' + 'Q017 / Q071\n'.repeat(400) + '  \n';
   rootSteps.push({ ...reply(original), reasoningContent: 'private reasoning' }, request => {
@@ -60,7 +61,8 @@ test('explicit draft preserves text across new mail and aliases, without copying
     assert.equal(message.content, original);
     assert.deepEqual(message.attachments, [image]);
   }
-  assert.match(String(mail[2]!.content), /^next\n\[Files touched by .*edited\.txt\]$/);
+  assert.equal(mail[2]!.content, 'next');
+  assert.deepEqual(mail.map(m => m.touchedFiles), [['edited.txt'], ['edited.txt'], undefined]);
   const history = runtime.get(root.id).history;
   assert.equal(history.filter(m => m.content === original).length, 1);
   assert.doesNotMatch(JSON.stringify(history), /Your last text was not sent/);

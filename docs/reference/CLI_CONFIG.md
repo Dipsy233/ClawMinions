@@ -29,13 +29,15 @@
 ## 2. 子命令、常用参数与退出码
 
 - `clawminions [options] [--] ["goal"]`：主运行（交互 TTY 省略 goal 且无 `--attach` 进入待命；`--plain`/`--verbose` 既无 goal 也无 `--attach` 报 `1`）
-- `clawminions resume [runDir|state.json|latest] [options] [--] ["answer/follow-up"]`：恢复 `waiting`/`stopped`/`completed` 运行（可配合 `--attach` 追加图片引用）
+- `clawminions resume [runDir|state.json|latest] [options] [--] ["answer/follow-up"]`：恢复 `waiting`/`stopped`/`completed` 运行（可配合 `--attach` 追加附件）
 - `clawminions watch [runDir|latest] [...]`：只读观察真实运行账本（不调 `preflight`）；`--dump inline|chat|tree|stats|diff|receipt` 可输出对应视图后退出。
 - `clawminions trace [runDir|latest] [--html report.html]`：并发泳道与 KV 缓存诊断
 - `clawminions update [--check] [--force]`：免安装归档渠道检测 GitHub Releases (`Dipsy233/ClawMinions`) 并校验下载后安装（`--check` 仅检测、`--force` 强制重装但不跳过校验）；标准 npm 安装只显示 npm 检查/更新命令，不覆盖为归档。设 `CLAWMINIONS_NO_UPDATE_CHECK=1` 可关闭启动自动检测。
 - `clawminions trust [--allow|--revoke] [--workspace <path>]`：默认只读查看工作区信任状态；`--allow` 显式批准该工作区真实路径下的项目插件、项目 MCP 与本地 `.env`，`--revoke` 撤销。记录存于固定 `~/.clawminions/workspace-trust/<sha256(realpath)>.json`，不从环境、项目配置或 `CLAWMINIONS_DIR` 取得授权；撤销影响后续加载/重载，既有会话资源需结束会话或重启释放。全局扩展与显式 `--config`/`--plugin`/SDK 资源仍按主动调用处理；详见 [插件与扩展参考](PLUGINS_EXTENSIONS.md)。
 
-常用参数（支持 `--opt val`、`--opt=val` 与 `--` 截断）：`--model <profile>`、`--config <path>`（相对进程 cwd，跳过目录扫描）、`--workspace <path>`、`--snapshot noop|git-shadow|<mode>`、`--max-tokens <N>`、`--attach <path>`（可重复，工作区内图片零拷贝引用、外部图片暂存至 `.clawminions/attachments/`）、`--skin`、`--avatar`、`--dashboard`、`--ascii`/`--unicode`、`--no-bell`、`--plugin <path>`、`--log <path>`、`--plain`、`--verbose`、`--version`、`-h/--help`。
+常用参数（支持 `--opt val`、`--opt=val` 与 `--` 截断）：`--model <profile>`、`--config <path>`（相对进程 cwd，跳过目录扫描）、`--workspace <path>`、`--snapshot noop|git-shadow|<mode>`、`--max-tokens <N>`、`--attach <path|uri>`（可重复）、`--skin`、`--avatar`、`--dashboard`、`--ascii`/`--unicode`、`--no-bell`、`--plugin <path>`、`--log <path>`、`--plain`、`--verbose`、`--version`、`-h/--help`。
+
+`--attach` 接受本地 PNG、JPEG、GIF、WebP 图片路径或当前工作区已暂存的 `attachment://<sha256>.<ext>` 图片、文本引用。本地图片不论工作区内外，均按内容暂存到 `.clawminions/attachments/`；不支持直接上传本地文本文件。非交互输出在每条消息后按顺序列出 `[image: URI]` 或 `[text: URI]`，不展开文件正文。
 
 `--model` 指 `models/<ID>.json(c)` 的**模型组 ID**，不是组内 `models.<alias>` 的模型别名；显式 ID 不存在或为空时报错，不回落到默认组。匹配忽略大小写与首尾空白。未显式指定时仍按已保存选择/就绪组回退。`--config` 与 `--model` 互斥；单文件模式请在文件内设置 `defaultModel`。
 

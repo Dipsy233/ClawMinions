@@ -147,7 +147,7 @@ test('LLM loop preserves send and sleep tool results across user continuation', 
 test('hire seedFiles preloads bounded workspace slices and buildModelHints formats descriptions and relative cost', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'claw-seed-')); t.after(() => rm(dir, { recursive: true, force: true }));
   await writeFile(join(dir, 'notes.txt'), 'line1\nline2\nline3\nline4\n', 'utf8');
-  const capabilities = createOrgCapabilities();
+  const capabilities = [...createOrgCapabilities(), createWorkspaceCapabilities().find(c => c.name === 'read')!];
   const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
   const received: string[] = [];
   const runtime = new Runtime({
@@ -204,6 +204,54 @@ test('hire seedFiles preloads bounded workspace slices and buildModelHints forma
     manager: 'coordination & integration; ~2x cost',
     planner: 'deep reasoning; ~9x cost',
   });
+});
+
+test('hire requires caller read only for actual seedFiles preloads', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-seed-permission-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const capabilities = [...createWorkspaceCapabilities(), ...createOrgCapabilities()];
+  const runtime = new Runtime({ workspace: dir, capabilities, runner: { async run(ctx) {
+    const member = { name: 'idle', model: 'm', instructions: 'work' };
+    const seedFiles = ['missing.txt']; // Permission is checked before even probing for existence.
+    await assert.rejects(ctx.invoke('hire', { members: [member], seedFiles }), /Capability not held: read/);
+    await assert.rejects(ctx.invoke('hire', { members: [{ ...member, seedFiles }] }), /Capability not held: read/);
+    await ctx.invoke('hire', { members: [{ ...member, start: 'standby' }], seedFiles });
+    await ctx.invoke('send', { to: 'user', content: 'checked' });
+    await ctx.invoke('sleep', {});
+    return {};
+  } } });
+  await runtime.start({ name: 'root', model: 'm', instructions: 'go', capabilities: ['hire', 'send', 'sleep'].map(name => ({ name, delegable: false })) });
+  assert.equal((await runtime.run()).output, 'checked');
+  assert.equal(runtime.get('idle').initialMessage, undefined);
+});
+
+test('hire rejects images, binary and invalid UTF-8 anywhere in a seeded file, with or without CAS', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-seed-types-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'image.gif'), Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64'));
+  await writeFile(join(dir, 'binary.txt'), 'text\0data');
+  await writeFile(join(dir, 'invalid.txt'), Buffer.concat([Buffer.from('line\n' + 'x'.repeat(65536)), Buffer.from([0xe4, 0xb8])]));
+  await writeFile(join(dir, 'valid.txt'), 'a'.repeat(65534) + '\n虾\t兵\r\n'); // Character split across byte chunks.
+  for (const tracker of [undefined, new WorkspaceTracker()]) {
+    const capabilities = [...createWorkspaceCapabilities({ tracker }), ...createOrgCapabilities(undefined, { tracker })];
+    const runtime = new Runtime({ workspace: dir, capabilities, runner: { async run(ctx) {
+      if (ctx.minion.name === 'root') {
+        const member = { name: 'child', model: 'm', instructions: 'work' };
+        for (const path of ['image.gif', 'binary.txt', 'invalid.txt']) {
+          await assert.rejects(ctx.invoke('hire', { members: [member], seedFiles: [{ path, endLine: 1 }] }), /UTF-8 text/);
+        }
+        await ctx.invoke('hire', { members: [{ ...member, seedFiles: [{ path: 'valid.txt', startLine: 2 }] }] });
+        await ctx.invoke('send', { to: 'user', content: 'checked' });
+      }
+      await ctx.invoke('sleep', {});
+      return {};
+    } } });
+    await runtime.start({ name: 'root', model: 'm', instructions: 'go', capabilities: ['hire', 'send', 'sleep', 'read'].map(name => ({ name, delegable: false })) });
+    assert.equal((await runtime.run()).output, 'checked');
+    const child = runtime.get('child');
+    assert.match(child.initialMessage!, /2\| 虾\t兵\n/);
+    assert.equal(child.capabilities.some(c => c.name === 'read'), false);
+  }
 });
 
 test('shared seeds are bounded, deduplicated and tracked at read time before any peer can wake', async t => {
@@ -379,7 +427,8 @@ test('explicit reports and team status expose touchedFiles, and seedFiles primes
   assert.match(joined, /leaf-a \(idle, contact, files: a\.txt\)/);
   assert.match(joined, /leaf-c updated seeded c\.txt/);
   assert.match(joined, /leaf-c \(idle, contact, files: c\.txt\)/);
-  assert.match(joined, /leaf-b created b\n\[Files touched by leaf-b: b\.txt\]/);
+  assert.match(joined, /leaf-b created b/);
+  assert.doesNotMatch(joined, /\[Files touched by /);
 });
 
 test('capability bundles defer tool schemas until cap.activate or bundle:<name> delegation', async () => {

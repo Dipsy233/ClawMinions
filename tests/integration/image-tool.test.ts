@@ -4,6 +4,7 @@ import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAttachmentStore } from '../../src/adapters/attachments/index.js';
+import { OpenAIAdapter } from '../../src/adapters/llm/index.js';
 import { ANTHROPIC_MAX_BASE64_BYTES, buildProtocolRequestBody } from '../../src/adapters/llm/protocols/index.js';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import { createWorkspaceCapabilities } from '../../src/capabilities/workspace/index.js';
@@ -128,15 +129,16 @@ test('read tool emits lazy image_ref in persisted history and hydrates to image_
   assert.equal(errBlock.is_error, true);
   assert.equal(typeof errBlock.content, 'string', 'Anthropic is_error tool_result falls back to plain string');
 
-  const hugeB64 = 'A'.repeat(ANTHROPIC_MAX_BASE64_BYTES + 16);
-  assert.throws(
-    () => buildProtocolRequestBody('anthropic-messages', { model: 'fixture' }, {
-      model: 'fixture',
-      capabilities: [],
-      messages: [{ role: 'user', content: 'huge', contentParts: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${hugeB64}` } }] }],
-    }, toWire, 0, false),
-    /exceeds the safe .* ceiling/,
-  );
+  const atLimit = `data:image/png;base64,${'A'.repeat(ANTHROPIC_MAX_BASE64_BYTES)}`;
+  const mixed = buildProtocolRequestBody('anthropic-messages', { model: 'fixture' }, {
+    model: 'fixture', capabilities: [],
+    messages: [{ role: 'user', content: 'images', contentParts: [
+      { type: 'image_url', image_url: { url: `${atLimit}AAAA` } },
+      { type: 'image_url', image_url: { url: atLimit } },
+    ] }],
+  }, toWire, 0, false) as any;
+  assert.match(mixed.messages[0].content[0].text, /Image omitted: .*base64.*4\.5 MiB.*Anthropic/);
+  assert.equal(mixed.messages[0].content[1].source.data.length, ANTHROPIC_MAX_BASE64_BYTES);
 
   // 4. Google Gemini: keeps functionResponse in its own user turn without merging inlineData into the same parts[] block
   const gemini = buildProtocolRequestBody('google-gemini', { model: 'fixture-3' }, request, toWire, 0, false) as any;
@@ -172,6 +174,7 @@ test('universal lazy attachment references: user & peer messages emit zero base6
 
   const store = createAttachmentStore(workspace);
   const staged = await store.stageBytes(makePng(40, 40), { name: 'paste.png', caption: 'login error' });
+  const pastedHandle = `att:${staged.sha256.slice(0, 16)}`;
   const wsTools = createWorkspaceCapabilities({ attachments: store });
   const orgTools = createOrgCapabilities(undefined, { attachments: store });
   const events: RuntimeEvent[] = [];
@@ -220,7 +223,7 @@ test('universal lazy attachment references: user & peer messages emit zero base6
                   arguments: JSON.stringify({
                     to: 'worker',
                     content: 'Check both images',
-                    attachments: ['diagram.png', staged.uri],
+                    attachments: ['diagram.png', pastedHandle, staged.uri],
                   }),
                 },
                 { id: 'w1', name: 'wait', arguments: JSON.stringify({ members: ['worker'] }) },
@@ -237,21 +240,23 @@ test('universal lazy attachment references: user & peer messages emit zero base6
         };
       }
 
-      // Worker: Step 1 sees lazy [Attachments], calls read on diagram.png, then diagram.png is deleted before next turn to test graceful degradation
+      // The workspace file changes after delivery and before the first read.
       if (list.length === 1) {
+        const handles = req.messages[1]?.content?.match(/att:[0-9a-f]{16}/g) ?? [];
+        assert.equal(handles.length, 2);
+        await writeFile(join(workspace, 'diagram.png'), makePng(350, 160));
         return {
           message: {
             role: 'assistant',
             content: null,
             toolCalls: [
-              { id: 'wr1', name: 'read', arguments: JSON.stringify({ path: 'diagram.png' }) },
-              { id: 'wr2', name: 'read', arguments: JSON.stringify({ path: staged.uri }) },
+              { id: 'wr1', name: 'read', arguments: JSON.stringify({ path: handles[0] }) },
+              { id: 'wr2', name: 'read', arguments: JSON.stringify({ path: handles[1] }) },
             ],
           },
         };
       }
       if (list.length === 2) {
-        // Delete diagram.png after cache eviction (or test fresh runner store) -> verify wire has hydrated both right now
         return { message: { role: 'assistant', content: 'Inspected both images.', toolCalls: [{ id: 'sleep-worker', name: 'sleep', arguments: '{}' }] } };
       }
       throw new Error('Unexpected model request after image worker slept');
@@ -282,22 +287,25 @@ test('universal lazy attachment references: user & peer messages emit zero base6
   assert.equal(res.output, 'Verified!');
   assert.equal(wirePerActor.get('worker')?.length, 2);
 
-  // 1. Lead step 1 saw [Attachments] text with read("<uri>") instruction and ZERO image_url parts
+  // The incoming handle appears once. Forwarding keeps name and caption without eagerly loading pixels.
   const leadStep1User = wirePerActor.get('lead')![0]![1]!;
-  assert.match(leadStep1User.content ?? '', /\[Attachments\]/);
-  assert.match(leadStep1User.content ?? '', new RegExp(`inspect with read\\("${staged.uri}"\\)`));
-  assert.equal(leadStep1User.contentParts, undefined, 'user attachments must never eagerly inject pixels');
-
-  // 2. Worker step 1 saw peer-forwarded [Attachments] for both workspace & staged URIs, ZERO eager pixels
+  assert.match(leadStep1User.content ?? '', /\[Attachments\] read/);
+  assert.ok(leadStep1User.content?.includes(pastedHandle));
+  assert.doesNotMatch(leadStep1User.content ?? '', /attachment:\/\//);
+  assert.equal(leadStep1User.contentParts, undefined);
   const workerStep1User = wirePerActor.get('worker')![0]![1]!;
-  assert.match(workerStep1User.content ?? '', /inspect with read\("diagram\.png"\)/);
-  assert.match(workerStep1User.content ?? '', new RegExp(`inspect with read\\("${staged.uri}"\\)`));
+  assert.match(workerStep1User.content ?? '', /att:[0-9a-f]{16} "diagram\.png" \(image\/png, 200x100/);
+  assert.match(workerStep1User.content ?? '', /"paste\.png" .*"login error"/);
+  assert.equal(workerStep1User.content?.split(pastedHandle).length, 2);
   assert.equal(workerStep1User.contentParts, undefined);
 
   // 3. Worker step 2 hydrated both reads on wire
   const workerStep2Tools = wirePerActor.get('worker')![1]!.filter(m => m.role === 'tool');
   assert.equal(workerStep2Tools.length, 2);
   assert.ok(workerStep2Tools.every(tMsg => tMsg.contentParts?.some(p => p.type === 'image_url')));
+
+  const part = workerStep2Tools[0]?.contentParts?.find(p => p.type === 'image_url');
+  assert.equal(part?.image_url.url, `data:image/png;base64,${png.toString('base64')}`);
 
   // 4. ZERO base64 anywhere in telemetry events or state.json snapshot!
   assert.ok(!JSON.stringify(events).includes('base64,'), 'events.jsonl must contain zero base64');
@@ -342,6 +350,50 @@ test('universal lazy attachment references: user & peer messages emit zero base6
   assert.deepEqual(degradedTool?.contentParts, [{ type: 'text', text: '[Unavailable image attachment: diagram.png]' }]);
 });
 
+test('Anthropic omits only the oversized tool image on every HTTP request and keeps its persisted reference', async () => {
+  const large: AttachmentRef = {
+    kind: 'workspace', id: 'large.png', uri: 'large.png', mime: 'image/png',
+    bytes: (ANTHROPIC_MAX_BASE64_BYTES / 4 + 1) * 3, sha256: 'a'.repeat(64),
+  };
+  const history: ChatMessage[] = [
+    { role: 'user', content: 'inspect' },
+    { role: 'assistant', content: null, toolCalls: [{ id: 'read', name: 'read', arguments: '{"path":"large.png"}' }] },
+    { role: 'tool', toolCallId: 'read', content: 'summary', contentParts: [
+      { type: 'text', text: 'large.png' },
+      { type: 'image_ref', ref: large },
+      { type: 'image_ref', ref: { ...large, id: 'small.png', uri: 'small.png', bytes: 3, sha256: 'b'.repeat(64) } },
+    ] },
+  ];
+  const bodies: string[] = [];
+  const adapter = new OpenAIAdapter({ m: { protocol: 'anthropic-messages', model: 'fixture', stream: false } }, {
+    fetch: async (_url, init) => {
+      bodies.push(String(init?.body));
+      return Response.json({ stop_reason: bodies.length === 1 ? 'pause_turn' : 'end_turn', content: [{ type: 'text', text: 'ok' }] });
+    },
+  });
+  const largeUrl = `data:image/png;base64,${'A'.repeat(ANTHROPIC_MAX_BASE64_BYTES + 4)}`;
+  const result = await new LlmRunner(adapter, {
+    maxSteps: 2,
+    attachments: {
+      inspect: async () => undefined,
+      toDataUrl: async ref => ref.uri === large.uri ? largeUrl : 'data:image/png;base64,QUJD',
+    },
+  }).run({
+    minion: { id: 'm0', name: 'worker', model: 'm', instructions: 'inspect', status: 'running', capabilities: [], history },
+    messages: [], history, workspace: '.', capabilities: [], signal: new AbortController().signal,
+    invoke: async () => ({}), emit: () => {},
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(bodies.length, 2);
+  for (const wire of bodies) {
+    assert.ok(wire.length < ANTHROPIC_MAX_BASE64_BYTES);
+    assert.match(wire, /large\.png.*Image omitted: .*base64.*4\.5 MiB.*Anthropic/);
+    assert.match(wire, /QUJD/);
+  }
+  assert.deepEqual(result.history?.[2]?.contentParts?.[1], { type: 'image_ref', ref: large });
+  assert.doesNotMatch(JSON.stringify(result.history), /Image omitted|base64,/);
+});
+
 test('wire media window folding, attachStepContext deduplication, and planCompact over image_ref history', async () => {
   const makeRef = (idx: number): AttachmentRef => ({
     id: `img-${idx}.png`,
@@ -377,7 +429,7 @@ test('wire media window folding, attachStepContext deduplication, and planCompac
   for (const m of folded) {
     for (const p of m.contentParts ?? []) {
       if (p.type === 'image_ref') activeRefs.push(p.ref.uri);
-      else if (p.type === 'text' && p.text.includes('[Previously inspected image:')) degradedNotes.push(p.text);
+      else if (p.type === 'text' && p.text.includes('[Image folded:')) degradedNotes.push(p.text);
     }
   }
   assert.equal(activeRefs.length, WIRE_MAX_ACTIVE_IMAGES);
@@ -390,8 +442,23 @@ test('wire media window folding, attachStepContext deduplication, and planCompac
     'shots/img-8.png',
   ]);
   assert.equal(degradedNotes.length, 2);
-  assert.match(degradedNotes[0]!, /shots\/img-1\.png \(640x480\); call read\("shots\/img-1\.png"\)/);
-  assert.match(degradedNotes[1]!, /shots\/img-2\.png \(640x480\); call read\("shots\/img-2\.png"\)/);
+  assert.match(degradedNotes[0]!, /shots\/img-1\.png \(640x480\); read with force:true/);
+  assert.match(degradedNotes[1]!, /shots\/img-2\.png \(640x480\); read with force:true/);
+  assert.doesNotMatch(degradedNotes.join(' '), /inspected|again/);
+
+  const sha256 = 'b'.repeat(64);
+  const staged: AttachmentRef = { ...makeRef(1), id: `${sha256}.png`, kind: 'staged', uri: `attachment://${sha256}.png`, sha256 };
+  const media: ChatMessage[] = [{ role: 'user', content: 'image', contentParts: [
+    { type: 'image_ref', ref: staged },
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,QUJD' } },
+  ] }];
+  const denied = compactWireHistory(media, 0, { aggressive: true, keepRecent: 0, canRead: false });
+  assert.deepEqual(denied[0]?.contentParts, [
+    { type: 'text', text: '[Image folded: att:bbbbbbbbbbbbbbbb (640x480)]' },
+    { type: 'text', text: '[Image folded]' },
+  ]);
+  assert.deepEqual(media[0]?.contentParts?.[0], { type: 'image_ref', ref: staged });
+  assert.doesNotMatch(JSON.stringify(compactWireHistory(media, undefined, { maxActiveImages: 0, canRead: false })), /read|force:true|inspected|base64/);
 
   // Within budget (<= 6 images and below char threshold): returns exact history reference untouched (preserving KV prefix cache)
   const smallHistory = history.slice(0, 1 + 6 * 2);

@@ -1,5 +1,6 @@
 import type { AttachmentRef, AttachmentResolver, Capability, CapabilityContext, CapabilityGrant, JsonObject, Message, Minion, MinionSpec, SnapshotAdapter } from '../../core/types/index.js';
-import { createAttachmentStore } from '../../adapters/attachments/index.js';
+import { attachmentHandle, isAttachmentHandle } from '../../shared/attachment.js';
+import { createAttachmentStore, isAttachmentUri } from '../../adapters/attachments/index.js';
 import { writableFile } from '../workspace/index.js';
 import type { WorkspaceTrackerPort } from '../workspace/index.js';
 import { configurePatchProperties, hireSchema, schema, string, text, waitModeEnum } from './schemas.js';
@@ -87,6 +88,7 @@ export const undeliveredView = (message: Message, formatActor?: (id: string) => 
   id: message.id,
   from: message.from === 'user' || message.from === 'system' ? message.from : (formatActor?.(message.from) ?? message.from),
   content: clip(message.content, 2000),
+  ...(message.attachments?.length ? { attachments: message.attachments.map(attachmentHandle) } : {}),
 });
 
 /**
@@ -251,60 +253,57 @@ export function createOrgCapabilities(
         ...(undelivered.length ? { undelivered: undelivered.map(m => undeliveredView(m, formatActor)) } : {}),
       };
     }),
-    tool('send', 'send', 'Send a message to contacts.', schema({
+    tool('send', 'send', 'Send text, attachments or both to contacts.', schema({
       to: { anyOf: [text, { type: 'array', items: text }], description: 'Contact name, ID, "user", or a list.' },
       content: text,
       useDraft: { type: 'boolean', description: 'True forwards your last unsent text once, instead of content.' },
       attachments: {
         type: 'array',
         items: text,
-        description: 'Workspace image paths or attachment://<sha256>.<ext> URIs.',
+        description: 'Snapshot workspace images or UTF-8 files (requires read), or forward att: handles or attachment:// URIs. Paths in content stay live.',
       },
     }, ['to']), async (args, ctx) => {
       const useDraft = args.useDraft === true;
       if (args.useDraft !== undefined && (!useDraft || args.content !== undefined)) {
         throw new Error('Provide exactly one of content or useDraft=true.');
       }
-      const content = useDraft ? ctx.draft : string(args, 'content');
+      const rawList = args.attachments == null ? [] : stringList(args.attachments, 'attachments');
+      const attachmentOnly = rawList.length && (args.content == null || (typeof args.content === 'string' && !args.content.trim()));
+      const content = useDraft ? ctx.draft : attachmentOnly ? '' : string(args, 'content');
       if (content === undefined) throw new Error('No draft available. Provide content.');
       const targets = Array.isArray(args.to)
         ? [...new Set(stringList(args.to, 'to'))]
         : typeof args.to === 'string' && args.to.trim() ? [args.to.trim()] : [];
       if (!targets.length) throw new Error('to must include at least one recipient');
       let resolvedAttachments: AttachmentRef[] | undefined;
-      if (args.attachments !== undefined && args.attachments !== null) {
-        const rawList = stringList(args.attachments, 'attachments');
-        if (rawList.length) {
-          const resolver = attachmentResolver ?? createAttachmentStore(ctx.workspace);
-          const refs: AttachmentRef[] = [];
-          const seenUris = new Set<string>();
-          for (const rawItem of rawList) {
-            const ref = await resolver.inspect(rawItem, ctx.signal);
-            if (!ref) {
-              throw new Error(`Attachment "${rawItem}" is not a supported image (PNG, JPEG, GIF, or WebP).`);
-            }
-            if (!seenUris.has(ref.uri)) {
-              seenUris.add(ref.uri);
-              refs.push(ref);
-            }
+      if (rawList.length) {
+        const resolver = attachmentResolver ?? createAttachmentStore(ctx.workspace);
+        const refs = new Map<string, AttachmentRef>();
+        for (const input of new Set(rawList)) {
+          const staged = isAttachmentUri(input) || isAttachmentHandle(input);
+          const prior = staged ? ctx.receivedAttachment?.(ref => ref.kind === 'staged'
+            && (ref.uri === input || attachmentHandle(ref) === input)) : undefined;
+          if (!prior) ctx.requireCapability?.('read');
+          const ref = resolver.snapshot ? await resolver.snapshot(input, ctx.signal) : await resolver.inspect(input, ctx.signal);
+          if (!ref) throw new Error(`Attachment "${input}" is not a supported image or UTF-8 file.`);
+          if (refs.has(ref.uri)) continue;
+          if (prior && (ref.uri !== prior.uri || ref.sha256 !== prior.sha256)) {
+            throw new Error(`Attachment no longer matches the received reference: ${input}`);
           }
-          resolvedAttachments = refs;
+          refs.set(ref.uri, prior ? {
+            ...ref, ...(prior.name ? { name: prior.name } : {}), ...(prior.caption ? { caption: prior.caption } : {}),
+          } : ref);
         }
+        resolvedAttachments = [...refs.values()];
       }
       const sendOptions = useDraft ? { preserveContent: true, attachments: resolvedAttachments }
         : resolvedAttachments?.length ? { attachments: resolvedAttachments } : undefined;
       const statuses = ctx.runtime.sendMany(ctx.minionId, targets, content, undefined, sendOptions);
-      if (targets.length === 1) {
-        return {
-          queued: true,
-          ...(statuses ? { recipientStatus: statuses[targets[0]!] } : {}),
-          ...(resolvedAttachments?.length ? { attachments: resolvedAttachments.map(a => a.uri) } : {}),
-        };
-      }
+      const recipients = targets.length === 1 ? { recipientStatus: statuses?.[targets[0]!] } : { recipients: statuses };
       return {
         queued: true,
-        ...(statuses ? { recipients: statuses } : {}),
-        ...(resolvedAttachments?.length ? { attachments: resolvedAttachments.map(a => a.uri) } : {}),
+        ...(statuses ? recipients : {}),
+        ...(resolvedAttachments?.length ? { attachments: resolvedAttachments.map(attachmentHandle) } : {}),
       };
     }),
     {

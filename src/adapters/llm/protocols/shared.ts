@@ -339,6 +339,12 @@ export function parseGeminiUsage(value: unknown): Usage {
   };
 }
 
+/** Chat and Gemini send tool media separately. Keep the runtime status only after the image. */
+export function splitMediaToolText(message: ChatMessage): string {
+  const text = message.content ?? '';
+  return message.contentParts?.length && message.bodyLength !== undefined ? text.slice(0, message.bodyLength) : text;
+}
+
 export function parseDataUrl(url: string): { mimeType: string; data: string } | undefined {
   const match = url.match(/^data:([a-zA-Z0-9/+.-]+);base64,([\s\S]+)$/);
   if (!match) return undefined;

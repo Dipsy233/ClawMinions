@@ -14,16 +14,27 @@ export interface AttachmentRef {
   name?: string;
   caption?: string;
 }
+
+/** A text fallback for sends that contain attachments but no message body. */
+export function attachmentPlaceholder(refs: readonly { mime: string }[] = []): string {
+  if (!refs.length) return '';
+  return refs.every(ref => ref.mime.startsWith('image/')) ? '[Attached image]' : '[Attachments]';
+}
+
 export interface AttachmentResolver {
   /** Stage raw image bytes into content-addressed .clawminions/attachments/<sha2>/<sha256>.<ext>. */
   stageBytes?(bytes: Uint8Array, options?: { name?: string; caption?: string; mime?: string }): Promise<AttachmentRef>;
-  /** Stage an external file path or reference an in-workspace file zero-copy. */
-  resolveInput?(inputPath: string, options?: { caption?: string; signal?: AbortSignal }): Promise<AttachmentRef>;
-  /** Resolve a workspace path or attachment://<sha256>.<ext> URI into AttachmentRef metadata (validates magic bytes & limits). */
+  /** Trusted host entry: stage an image path (including external paths) or reuse a staged attachment. */
+  resolveInput?(inputPath: string, options?: { name?: string; caption?: string; signal?: AbortSignal }): Promise<AttachmentRef>;
+  /** Snapshot a relative workspace image or UTF-8 file for delivery, or validate and reuse a staged URI / att: handle. */
+  snapshot?(input: string, signal?: AbortSignal): Promise<AttachmentRef>;
+  /** Read a staged URI or att: handle once, returning metadata and the exact validated bytes. */
+  open?(input: string, signal?: AbortSignal): Promise<{ ref: AttachmentRef; bytes: Uint8Array }>;
+  /** Inspect a workspace image without staging, or validate a staged image/text URI or att: handle. */
   inspect(uri: string, signal?: AbortSignal): Promise<AttachmentRef | undefined>;
-  /** Lazily hydrate an AttachmentRef into a data URL (data:<mime>;base64,...) for LLM wire transmission (with LRU cache). */
+  /** Lazily hydrate an image into a data URL (data:<mime>;base64,...) for LLM wire transmission (with LRU cache). */
   toDataUrl(ref: AttachmentRef, options?: { signal?: AbortSignal; maxBase64Bytes?: number }): Promise<string>;
-  /** Read raw bytes + mime for serving previews (e.g. LAN GET /v1/attachments/:id). */
+  /** Read staged image/text bytes by URI, id or att: handle, or a workspace image by path. */
   readBytes?(idOrUri: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; mime: string; sha256: string; name?: string } | undefined>;
 }
 export interface Message {
@@ -69,7 +80,7 @@ export interface CapabilityContentResult {
 }
 export interface ChatMessage {
   /** Local inbox provenance, never a provider message field. */
-  source?: { id: string; from: string };
+  source?: { id: string; from: string; attachments?: AttachmentRef[] };
   /** Original length before the first appended runtime status. */
   bodyLength?: number;
   role: 'system' | 'user' | 'assistant' | 'tool';

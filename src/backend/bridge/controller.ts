@@ -1,7 +1,9 @@
 import { existsSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import type { AttachmentRef, JsonObject, ModelConfig, RuntimeEvent, RuntimeResult } from '../../core/types/index.js';
+import {
+  attachmentPlaceholder, type AttachmentRef, type JsonObject, type ModelConfig, type RuntimeEvent, type RuntimeResult,
+} from '../../core/types/index.js';
 import { runShell } from '../../capabilities/workspace/index.js';
 import {
   buildRunSummaryFromState,
@@ -360,7 +362,7 @@ export class RuntimeBridgeController {
       instructions,
       model: this.resources.config.defaultModel,
       capabilities: session.initialGrants,
-      initialMessage: goal.trim() || (attachments?.length ? '[Attached image]' : ''),
+      initialMessage: goal.trim() || attachmentPlaceholder(attachments),
     }, attachments?.length ? { attachments } : undefined);
     return this.acceptedTurn(session, session.runtime.run());
   }
@@ -662,6 +664,7 @@ export class RuntimeBridgeController {
         }
         if (typeof input.path === 'string' && input.path.trim()) {
           return this.resources.attachmentStore.resolveInput(input.path, {
+            name: input.name,
             caption: input.caption,
           });
         }

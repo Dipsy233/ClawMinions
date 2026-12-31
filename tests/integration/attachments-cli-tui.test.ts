@@ -114,10 +114,10 @@ test('parseCliArgs supports repeatable --attach and CLI --attach stages metadata
   assert.equal(wireMessages.length, 1);
   const firstUserContent = String(wireMessages[0]?.find((m: any) => m.role === 'user')?.content ?? '');
   assert.match(firstUserContent, /\[Attachments\]/);
-  assert.match(firstUserContent, /ui\.png \(image\/png/);
-  assert.match(firstUserContent, /attachment:\/\/[0-9a-f]{64}\.png \(image\/png/);
-  assert.match(firstUserContent, /inspect with read\("ui\.png"\)/);
-  assert.match(firstUserContent, /inspect with read\("attachment:\/\/[0-9a-f]{64}\.png"\)/);
+  assert.match(firstUserContent, /att:[a-f0-9]{16} "ui\.png" \(image\/png/);
+  assert.match(firstUserContent, /att:[a-f0-9]{16} "shot\.png" \(image\/png/);
+  assert.equal(firstUserContent.match(/read\(/g)?.length, 1);
+  assert.doesNotMatch(firstUserContent, /attachment:\/\/|\[Attached image\]/);
   assert.doesNotMatch(firstUserContent, /data:image\//, 'initial user message must be lazy metadata, never eager base64');
 
   const latest = JSON.parse(await readFile(join(dir, '.clawminions', 'latest.json'), 'utf8'));
@@ -130,8 +130,8 @@ test('parseCliArgs supports repeatable --attach and CLI --attach stages metadata
   assert.equal(wireMessages.length, 2);
   const secondPrompt = JSON.stringify(wireMessages[1]);
   assert.match(secondPrompt, /Follow up/);
-  assert.match(secondPrompt, /attachment:\/\/[0-9a-f]{64}\.png/);
-  assert.match(secondPrompt, /inspect with read/);
+  assert.match(secondPrompt, /att:[0-9a-f]{16}/);
+  assert.match(secondPrompt, /\[Attachments\] read/);
 });
 
 test('shared view parseAttachments rejects data URLs and projects attachments across lifecycle, org send, and state hydration', () => {
@@ -270,7 +270,14 @@ test('TUI attachments: chip formatting, dropped path detection, rendering, and /
     name: 'mockup.png',
   };
 
+  const sha256 = 'a'.repeat(64);
+  const note: AttachmentRef = {
+    id: `${sha256}.txt`, kind: 'staged', uri: `attachment://${sha256}.txt`,
+    mime: 'text/plain', bytes: 54, sha256, name: 'notes.md',
+  };
+
   assert.equal(formatAttachmentChip(sampleAtt, 0), '[image #1: mockup.png (1280x720, 84 KiB)]');
+  assert.equal(formatAttachmentChip(note, 1), '[text #2: notes.md (54 B)]');
   assert.equal(detectDroppedImagePath(`"${imgPath}"`), imgPath);
   assert.equal(detectDroppedImagePath('mockup.png', dir), imgPath);
   assert.equal(detectDroppedImagePath('not-an-image.txt', dir), undefined);
@@ -282,13 +289,14 @@ test('TUI attachments: chip formatting, dropped path detection, rendering, and /
   const store = new Store({}, 0);
   store.apply({ type: 'runtime.start', minionId: 'm0', data: { goal: 'Inspect mockup', attachments: [sampleAtt] } });
   store.apply({ type: 'minion.spawn', minionId: 'm0', model: 'fast', data: { parentId: null, name: 'orchestrator' } });
-  store.apply({ type: 'user.message', minionId: 'm0', data: { content: 'Annotated', attachments: [sampleAtt] } });
+  store.apply({ type: 'user.message', minionId: 'm0', data: { content: 'Annotated', attachments: [sampleAtt, note] } });
   store.flush();
   const view = store.getSnapshot().view;
 
   for (const item of view.items.filter(it => it.kind === 'user' || (it.kind === 'msg' && it.to === 'user'))) {
     const lines = renderInlineItem(item, view, skin, st, 90).map(stripAnsi).join('\n');
     assert.match(lines, /\[image #1: mockup\.png \(1280x720, 84 KiB\)\]/);
+    if (item.kind === 'msg') assert.match(lines, /\[text #2: notes\.md \(54 B\)\]/);
   }
 
   const editor = new LineEditor();
@@ -320,6 +328,7 @@ test('TUI attachments: chip formatting, dropped path detection, rendering, and /
     stop() {},
     async stageAttachment(input) {
       stagedInputs.push(input);
+      if (input.path === note.uri) return note;
       stageCounter++;
       const name = input.name ?? 'mockup.png';
       return {
@@ -398,6 +407,9 @@ test('TUI attachments: chip formatting, dropped path detection, rendering, and /
   assert.equal(submittedGoals[2]?.goal, 'Retry with more turns');
   await sendLine('Done');
   assert.deepEqual(submittedGoals[3], { goal: 'Done', attachments: undefined });
+  await sendLine(`/attach ${note.uri}`);
+  await sendLine('');
+  assert.deepEqual(submittedGoals[4], { goal: '[Attachments]', attachments: [note] });
 
   const newGoals: typeof submittedGoals = [];
   fakeSource.startNewSession = async (goal, attachments) => {
@@ -431,10 +443,15 @@ test('TUI attachments: chip formatting, dropped path detection, rendering, and /
   await sendLine('/paste');
   await sendLine('This one');
   await sendLine('');
+  await sendLine('/paste');
+  await sendLine(`/attach ${note.uri}`);
+  await sendLine('');
   fakeIn.write('\x03');
   await dashboard;
   assert.match(stripAnsi(capturedOut), /Answer rejected/);
   assert.equal(answers[0]?.goal, 'This one');
   assert.equal(answers[0]?.attachments?.[0]?.name, 'answer.png');
   assert.deepEqual(answers[1], answers[0]);
+  assert.equal(answers[2]?.goal, '[Attachments]');
+  assert.deepEqual(answers[2]?.attachments?.map(att => att.mime), ['image/png', 'text/plain']);
 });

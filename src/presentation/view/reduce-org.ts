@@ -1,6 +1,6 @@
 import { phrase, type Phrase } from './view-model.js';
-import type { ReduceContext } from './reduce-context.js';
-import { ensureMember, parseAttachments, sameAttachments, str, strList } from './reduce-utils.js';
+import { backfillAttachments, type ReduceContext } from './reduce-context.js';
+import { attachmentBody, ensureMember, parseAttachments, sameAttachments, str, strList } from './reduce-utils.js';
 
 export function handleCapabilityActivated(ctx: ReduceContext): void {
   const { d, id, m, say } = ctx;
@@ -41,7 +41,7 @@ export function handleMailboxSend(ctx: ReduceContext): void {
   const attachments = parseAttachments(d.attachments);
   const existing = messageId && v.items.findLast(it => it.messageId === messageId);
   if (existing) {
-    if (attachments.length && !existing.attachments?.length) existing.attachments = attachments;
+    backfillAttachments(v, existing, attachments);
     return;
   }
   if (to && to !== 'user' && to !== 'system') {
@@ -73,9 +73,10 @@ export function handleMailboxSend(ctx: ReduceContext): void {
       const recipient = ensureMember(v, to, at);
       if (!recipient.contacts.includes('user')) recipient.contacts.push('user');
     }
-    const content = str(d.content).trim();
+    const raw = str(d.content).trim();
+    const content = attachmentBody(raw, attachments);
     if (content || attachments.length) {
-      if (!v.goal && content) v.goal = content;
+      if (!v.goal && raw) v.goal = raw;
       // runtime.start/spawn can project the initial goal just before its mailbox event.
       const goal = v.items.findLast(it => it.kind === 'user');
       if (goal && !goal.messageId && goal.text === content && goal.to === to && sameAttachments(goal.attachments, attachments)) {
@@ -95,7 +96,7 @@ export function handleMailboxSend(ctx: ReduceContext): void {
     }
     return;
   }
-  push('msg', str(d.content), {
+  push('msg', attachmentBody(str(d.content), attachments), {
     from: sender,
     messageId,
     to,

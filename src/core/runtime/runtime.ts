@@ -1,5 +1,6 @@
 import { CapabilityRegistry } from '../capability/index.js';
 import { Mailboxes } from '../mailbox/index.js';
+import { attachmentPlaceholder } from '../types/index.js';
 import {
   ACTIVE_WAIT_STATUSES, USER_CONTACT_ID, errorText, hasPausedWake, zeroUsage,
   type Actor,
@@ -180,8 +181,9 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     const actor = this.createActor(expanded);
     this.root = actor.minion.id;
     this.mail.connect(this.root, USER_CONTACT_ID);
-    const goalText = expanded.initialMessage ?? 'Begin the task described in your instructions.';
     const startAttachments = options?.attachments?.length ? structuredClone(options.attachments) : undefined;
+    const goalText = startAttachments && !expanded.initialMessage?.trim()
+      ? attachmentPlaceholder(startAttachments) : expanded.initialMessage ?? 'Begin the task described in your instructions.';
     this.goal = goalText;
     this.emit({
       type: 'runtime.start',
@@ -247,14 +249,18 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     }
 
     // Name and ID may denote the same peer. Deliver once; report actual queue state by input reference.
+    const files = this.filesOf(fromId);
+    const refs = options?.attachments;
+    if (refs?.length && !content.trim()) content = attachmentPlaceholder(refs);
     for (const recipient of new Set(resolvedTargets.values())) {
-      this.sendOne(sender, recipient, content, metadata, options?.attachments, options?.preserveContent);
+      const touched = this.takeTouched(sender, recipient?.minion.id ?? USER_CONTACT_ID, files);
+      this.sendOne(sender, recipient, content, touched, metadata, refs);
     }
     this.changed();
     return Object.fromEntries([...resolvedTargets].map(([ref, target]) => [ref, target?.minion.status ?? USER_CONTACT_ID]));
   }
 
-  private sendOne(sender: Actor, recipient: Actor | undefined, content: string, metadata?: JsonObject, refs?: AttachmentRef[], preserveContent?: boolean): void {
+  private sendOne(sender: Actor, recipient: Actor | undefined, content: string, touched: string[], metadata?: JsonObject, refs?: AttachmentRef[]): void {
     if (!recipient) {
       const attachments = refs?.length ? structuredClone(refs) : undefined;
       const messageId = `message-${this.nextMessage++}`;
@@ -267,7 +273,6 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
         ...(attachments ? { attachments } : {}),
       });
       this.output = content;
-      const { files: touched } = this.takeTouched(sender, USER_CONTACT_ID);
       this.emit({
         type: 'mailbox.send',
         minionId: sender.minion.id,
@@ -294,15 +299,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
       return;
     }
 
-    const resolvedTo = recipient.minion.id;
-    let delivered = content;
-    if (!preserveContent) {
-      const { files, remaining } = this.takeTouched(sender, resolvedTo, 8);
-      const missing = files.filter(path => !content.includes(path));
-      if (remaining) missing.push(`+${remaining} more`);
-      if (missing.length) delivered += `\n[Files touched by ${this.handleOf(sender.minion.id)}: ${missing.join(', ')}]`;
-    }
-    this.enqueue(sender.minion.id, resolvedTo, delivered, metadata, refs);
+    this.enqueue(sender.minion.id, recipient.minion.id, content, metadata, refs, touched);
   }
 
   sleep(actorRef: string): { sleeping: true; wakeId: number } {
@@ -451,7 +448,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
       throw new Error('Cannot target a minion while runtime is waiting for user input; use resume to answer the pending question');
     }
     const continueAttachments = overrides.attachments?.length ? structuredClone(overrides.attachments) : undefined;
-    const trimmedInput = input?.trim() || (continueAttachments ? '[Attached image]' : undefined);
+    const trimmedInput = input?.trim() || (continueAttachments ? attachmentPlaceholder(continueAttachments) : undefined);
     const previousPhase = this.phase;
     if (!trimmedInput && previousPhase === 'completed') throw new Error('Continuing a completed run requires a follow-up user instruction');
     if (!trimmedInput && previousPhase === 'waiting') throw new Error('Resuming a waiting run requires a user answer');
@@ -537,7 +534,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     const clonedAttachments = attachments?.length ? structuredClone(attachments) : undefined;
     const textContent = typeof content === 'string' && content.trim()
       ? content
-      : (clonedAttachments?.length ? '[Attached image]' : '');
+      : (clonedAttachments ? attachmentPlaceholder(clonedAttachments) : '');
     if (!textContent) throw new Error('Message content must not be empty');
     const recipients = this.userRecipients(Array.isArray(target) ? target : [target]);
     const messages = recipients.map(id => this.enqueue('user', id, textContent, undefined, clonedAttachments));
@@ -572,7 +569,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     }
     if (!content.trim()) {
       if (!attachments?.length) throw new Error('Resuming a waiting run requires a user answer');
-      content = '[Attached image]';
+      content = attachmentPlaceholder(attachments);
     }
     this.assertResumeBudget(this.limits, this.budgetTokens());
     const rawRecipients = this.askingActors.length ? [...this.askingActors] : [this.askingActor!];
@@ -750,14 +747,18 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     if (!prior?.size) return live;
     return [...new Set([...prior, ...live])].sort();
   }
-  /** Only paths in the delivered batch count as reported to this recipient. */
-  private takeTouched(sender: Actor, toId: string, limit?: number) {
+  /** Per-recipient event evidence only; neither the inbox nor the draft text carries paths. */
+  private takeTouched(sender: Actor, toId: string, files: string[]): string[] {
+    if (!files.length) return [];
     const reported = sender.reportedFiles?.get(toId) ?? new Set<string>();
-    const delta = [...new Set(this.filesOf(sender.minion.id))].filter(path => !reported.has(path));
-    const files = limit === undefined ? delta : delta.slice(0, limit);
-    for (const path of files) reported.add(path);
-    if (files.length) (sender.reportedFiles ??= new Map()).set(toId, reported);
-    return { files, remaining: delta.length - files.length };
+    const delta: string[] = [];
+    for (const path of files) {
+      if (reported.has(path)) continue;
+      reported.add(path);
+      delta.push(path);
+    }
+    if (delta.length) (sender.reportedFiles ??= new Map()).set(toId, reported);
+    return delta;
   }
   buildSpawnData(
     actor: Actor,
@@ -907,7 +908,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     }
     return this.root;
   }
-  enqueue(from: string, to: string, content: string, metadata?: JsonObject, attachments?: AttachmentRef[]): Message {
+  enqueue(from: string, to: string, content: string, metadata?: JsonObject, attachments?: AttachmentRef[], touchedFiles?: string[]): Message {
     if (typeof content !== 'string') throw new Error('Message content must be a string');
     const actor = this.liveActor(to);
     // A user-initiated direct message establishes the return path for this recipient only.
@@ -941,6 +942,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
         content,
         metadata,
         ...(clonedAttachments ? { attachments: clonedAttachments } : {}),
+        ...(touchedFiles?.length ? { touchedFiles } : {}),
         recipientStatus: actor.minion.status,
         pending: this.mail.pending(to),
       },

@@ -20,8 +20,8 @@ export interface RunnerContext {
   sleepRequested?(): boolean;
   /** Persist completed step history mid-wake so state.json stays observable if interrupted. */
   checkpoint?(history: ChatMessage[], text?: string, compact?: CompactState | null): void;
-  /** Compact one-line summary of live teammates when >1 minion exists, avoiding redundant org.list calls. */
-  teamSummary?(): string | undefined;
+  /** Live teammates or, on an unchanged step, only the extra contact handles not in the system prompt. */
+  teamSummary?(contactsOnly?: boolean): string | undefined;
   /** Live peers currently awaiting this minion's settlement via waitFor or org.wait, if any. */
   awaitedBy?(): string[] | undefined;
   /** Current team-wide scheduling limits for actors that can launch members, separate from token warnings. */
@@ -44,6 +44,8 @@ export interface RunnerContext {
   initialAcceptanceGate?: Readonly<AcceptanceGate> | null;
   /** Optional display handle of this minion's manager (parent), used in AI-facing prompts instead of raw parentId. */
   managerName?: string;
+  /** A fallback manager after retirement need not be a direct contact. */
+  managerIsContact?: boolean;
   /** Optional resolver translating internal actor IDs (e.g. "minion-0") to AI-facing handles (e.g. "orchestrator"). */
   formatActor?: (id: string) => string;
   /** Optional poll callback returning true once when a manual compact is requested mid-wake. */

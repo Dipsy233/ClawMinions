@@ -2,6 +2,7 @@ import { stderr, stdout } from 'node:process';
 import { createInterface } from 'node:readline/promises';
 import type { AttachmentRef } from '../core/types/index.js';
 import type { BackendTurn, PreparedRun } from '../backend/index.js';
+import { attachmentBody } from '../presentation/view/index.js';
 import { formatRunSummary } from './summary.js';
 
 export interface RunHeadlessOptions {
@@ -18,8 +19,12 @@ function printNewMessages(run: PreparedRun, result: Awaited<BackendTurn['complet
     stdout.write(`\n${result.output}\n`);
   }
   for (const message of result.messages) {
-    stdout.write(`\n${message.content}\n`);
-    for (const att of message.attachments ?? []) stdout.write(`[image: ${att.uri}]\n`);
+    const text = attachmentBody(message.content, message.attachments);
+    stdout.write(text ? `\n${text}\n` : '\n');
+    for (const att of message.attachments ?? []) {
+      const type = att.mime === 'text/plain' ? 'text' : 'image';
+      stdout.write(`[${type}: ${att.uri}]\n`);
+    }
   }
 }
 

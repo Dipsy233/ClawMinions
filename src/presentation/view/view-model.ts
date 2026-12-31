@@ -132,7 +132,7 @@ export interface ConvItem {
   kind: ItemKind;
   /** Stable mailbox identity across event mirrors and state snapshots. */
   messageId?: string;
-  /** Raw text (model/user content, error message); empty when `phrase` carries the display text. */
+  /** Message body or error text; empty for phrase-only or attachment-only rows. */
   text: string;
   phrase?: Phrase;
   from?: string;
@@ -153,7 +153,7 @@ export interface ConvItem {
   sendTo?: string[];
   /** True when a `send` / `org.send` tool completed and queued its message(s). */
   sendQueued?: boolean;
-  /** Sanitized image attachment metadata envelopes (zero base64). */
+  /** Sanitized image or text attachment metadata only (no file bodies). */
   attachments?: AttachmentView[];
 }
 

@@ -97,6 +97,9 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
       get managerName() {
         return actor.minion.parentId ? rt.handleOf(rt.manager(actor.minion)) : undefined;
       },
+      get managerIsContact() {
+        return actor.minion.parentId ? rt.mail.connected(id, rt.manager(actor.minion)) : undefined;
+      },
       formatActor: (actorRef: string) => rt.handleOf(actorRef),
       messages,
       history: structuredClone(actor.minion.history),
@@ -133,15 +136,14 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
         else if (compact) actor.minion.compact = structuredClone(compact);
         rt.changed();
       },
-      teamSummary: (): string | undefined => buildTeamSummary({
+      teamSummary: (contactsOnly = false): string | undefined => buildTeamSummary({
         actor,
         actors: rt.actors,
         root: rt.root,
-        pending: minionId => rt.mail.pending(minionId),
         connected: (leftId, rightId) => rt.mail.connected(leftId, rightId),
         resolveName: name => rt.registry.resolveName(name),
         filesOf: minionId => rt.filesOf(minionId),
-      }),
+      }, contactsOnly),
       awaitedBy: (): string[] | undefined => formatAwaitedBy(rt.actors, id),
       capacityStatus: (): string | undefined => capacityStatusText({
         canHire: actor.minion.capabilities.some(g => rt.registry.resolveName(g.name) === 'hire'),
@@ -192,6 +194,24 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
         return capability.execute(args, {
           minionId: id,
           draft: options?.draft,
+          requireCapability: name => {
+            assertActive();
+            rt.registry.require(rt.liveActor(id).minion.capabilities, name);
+          },
+          receivedAttachment: matches => {
+            assertActive();
+            const claimed = actor.claimed ?? [];
+            for (let i = claimed.length - 1; i >= 0; i--) {
+              const ref = claimed[i]!.attachments?.find(item => matches({ ...item }));
+              if (ref) return structuredClone(ref);
+            }
+            const history = actor.minion.history;
+            for (let i = history.length - 1; i >= 0; i--) {
+              const ref = history[i]!.source?.attachments?.find(item => matches({ ...item }));
+              if (ref) return structuredClone(ref);
+            }
+            return undefined;
+          },
           workspace: rt.options.workspace,
           signal: controller.signal,
           runtime,
@@ -209,7 +229,11 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
         for (const message of actor.uncheckpointed ?? []) {
           rt.deliveryAttempts.delete(message.id);
           actor.minion.history.push({
-            role: 'user' as const, content: `[${message.from}] ${message.content}`, source: { id: message.id, from: message.from },
+            role: 'user' as const, content: `[${message.from}] ${message.content}`,
+            source: {
+              id: message.id, from: message.from,
+              ...(message.attachments?.length ? { attachments: structuredClone(message.attachments) } : {}),
+            },
           });
         }
         if (result.text !== undefined) actor.minion.history.push({ role: 'assistant', content: result.text });

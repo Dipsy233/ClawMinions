@@ -167,6 +167,54 @@ test('sleep N settles its waiter exactly once even with work already queued for 
   assert.ok(events.indexOf(settled[0]!) < secondWake);
 });
 
+for (const claimNow of [false, true]) {
+  test(`send then wait reports only pre-wait mail left unclaimed at sleep (drain=${claimNow})`, async () => {
+    const events: RuntimeEvent[] = [];
+    let started!: () => void, release!: () => void;
+    const running = new Promise<void>(resolve => { started = resolve; });
+    const armed = new Promise<void>(resolve => { release = resolve; });
+    const deliveries: string[][] = [];
+    const receipts: string[] = [];
+    const runtime = new Runtime({
+      workspace: '.', capabilities, limits: { maxConcurrent: 2, maxTurns: 8 },
+      telemetry: { emit: event => { events.push(event); } },
+      runner: { async run(ctx) {
+        if (ctx.minion.name === 'worker') {
+          const messages = [...ctx.messages];
+          if (!deliveries.length) {
+            started();
+            await armed;
+            if (claimNow) messages.push(...ctx.drainMessages!());
+            runtime.sendFromUser('other sender', ctx.minion.id);
+          }
+          deliveries.push(messages.map(m => m.content));
+        } else if (ctx.messages.some(m => m.metadata?.waitCompletion)) {
+          receipts.push(...ctx.messages.map(m => m.content));
+        } else {
+          await running;
+          try {
+            await ctx.invoke('send', { to: 'worker', content: 'follow-up' });
+            await ctx.invoke('wait', { members: ['worker'], mode: 'any' });
+          } finally { release(); }
+          return {};
+        }
+        await ctx.invoke('sleep', {});
+        return {};
+      } },
+    });
+    const root = await runtime.start(spec('root'));
+    const worker = await runtime.spawn(root.id, spec('worker'));
+    assert.equal((await runtime.run()).status, 'completed');
+    assert.deepEqual(deliveries, claimNow ? [['begin', 'follow-up'], ['other sender']] : [['begin'], ['follow-up', 'other sender']]);
+    assert.equal(receipts.length, 1);
+    assert.match(receipts[0]!, /Wait completed .*: worker\./);
+    assert.equal(receipts[0]!.includes('still queued at sleep: worker'), !claimNow);
+    const settled = events.filter(e => e.type === 'wait.settled');
+    assert.deepEqual(settled.map(e => e.data?.unclaimedBy), [claimNow ? undefined : [worker.id]]);
+    assert.ok(events.indexOf(settled[0]!) < events.findIndex(e => e.type === 'minion.wake' && e.minionId === worker.id && e.data?.wakeId === 2));
+  });
+}
+
 test('failure interrupts only the manager; a downstream dependency settles on the successful retry', async () => {
   const events: RuntimeEvent[] = [];
   const notices: string[] = [];

@@ -87,12 +87,28 @@ export function parseAttachments(raw: unknown): AttachmentView[] {
   return out;
 }
 
+const IMAGE_ONLY = '[Attached image]';
+const FILES_ONLY = '[Attachments]';
+
+/** Protocol placeholders, not UI copy. Keep in sync with the runtime's attachmentPlaceholder. */
+export function attachmentOnlyText(refs: readonly Pick<AttachmentView, 'mime'>[] = []): string {
+  if (!refs.length) return '';
+  return refs.every(ref => ref.mime.startsWith('image/')) ? IMAGE_ONLY : FILES_ONLY;
+}
+
+export function attachmentBody(text: string, files?: readonly AttachmentView[]): string {
+  return files?.length && (text === IMAGE_ONLY || text === FILES_ONLY) ? '' : text;
+}
+
 export function sameAttachments(a?: readonly AttachmentView[], b?: readonly AttachmentView[]): boolean {
   const al = a?.length ?? 0;
   const bl = b?.length ?? 0;
   if (al !== bl) return false;
   for (let i = 0; i < al; i++) {
-    if (a![i]!.id !== b![i]!.id || a![i]!.uri !== b![i]!.uri) return false;
+    const left = a![i]!, right = b![i]!;
+    if (left.id !== right.id || left.uri !== right.uri || left.sha256 !== right.sha256 || left.bytes !== right.bytes
+      || left.kind !== right.kind || left.mime !== right.mime || left.width !== right.width || left.height !== right.height
+      || left.name !== right.name || left.caption !== right.caption) return false;
   }
   return true;
 }

@@ -110,9 +110,9 @@ export interface BackendBridge {
   submitContinuation?(followUp: string, overrides?: FollowUpOptions): Promise<{ runId?: string; completion?: Promise<unknown> }>;
   /** Queue a non-preemptive user note to the selected live minions (default: root) while running. */
   sendFromUser(content: string, target?: string | string[], runId?: string, attachments?: AttachmentRef[]): void;
-  /** Stage an external image file or raw image bytes (or reference a workspace image zero-copy) into an AttachmentRef. */
+  /** Freeze an image file or raw image bytes, or resolve an existing staged attachment. */
   stageAttachment?(input: { path?: string; bytes?: Uint8Array; name?: string; mime?: string; caption?: string }): Promise<AttachmentRef>;
-  /** Read raw image bytes + mime for a staged attachment id/URI or relative workspace image path. */
+  /** Read bytes and MIME for a staged image or text snapshot, or a relative workspace image path. */
   readAttachment?(idOrUri: string): Promise<{ bytes: Uint8Array; mime: string; sha256: string; name?: string } | undefined>;
   /** Cooperatively stop the active run (e.g. Esc / `/stop` / double Ctrl+C), or a specific live runId. */
   stop(reason?: string, runId?: string): void;

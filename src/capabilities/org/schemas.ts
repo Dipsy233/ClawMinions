@@ -16,7 +16,7 @@ const grants = {
 };
 const seedFiles = {
   type: 'array',
-  description: 'Files preloaded into its first message.',
+  description: 'UTF-8 workspace files preloaded into its first message (caller needs read).',
   items: { anyOf: [text, schema({ path: text, startLine: positive, endLine: positive }, ['path'])] },
 };
 export const waitModeEnum = { type: 'string', enum: ['all', 'any'], description: '"all" (default) or "any".' };
@@ -50,7 +50,7 @@ export const hireSchema = schema({
   members: { type: 'array', minItems: 1, items: member },
   brief: { ...text, description: 'Shared instructions for the new members.' },
   sharedCapabilities: { ...strings, description: 'Tool names granted to all new members, non-delegable by default.' },
-  seedFiles: { ...seedFiles, description: 'Files preloaded for all except standby members without waitFor.' },
+  seedFiles: { ...seedFiles, description: 'UTF-8 files for all except standby members without waitFor (caller needs read).' },
   linkPeers: { type: 'boolean', description: 'Connect the new members to each other. Default true.' },
   stepBack: { type: 'boolean', description: 'End your wake after hiring, without counting as sleep.' },
 }, ['members']);

@@ -17,7 +17,8 @@ import {
 // 2. Anthropic Messages (`/v1/messages`)
 // ============================================================================
 
-export const ANTHROPIC_MAX_BASE64_BYTES = Math.floor(4.5 * 1024 * 1024);
+const ANTHROPIC_MAX_BASE64_MIB = 4.5;
+export const ANTHROPIC_MAX_BASE64_BYTES = ANTHROPIC_MAX_BASE64_MIB * 1024 * 1024;
 
 function serializeAnthropicPart(part: ChatContentPart): JsonObject | undefined {
   if (part.type === 'text') {
@@ -29,17 +30,11 @@ function serializeAnthropicPart(part: ChatContentPart): JsonObject | undefined {
   const parsed = parseDataUrl(part.image_url.url);
   if (parsed) {
     if (parsed.data.length > ANTHROPIC_MAX_BASE64_BYTES) {
-      throw new ModelRequestError(
-        `Anthropic image base64 payload (${parsed.data.length} bytes) exceeds the safe ${ANTHROPIC_MAX_BASE64_BYTES}-byte ceiling (~5 MiB wire limit). Resize or compress the image before reading it.`,
-        400,
-        false,
-        1,
-        undefined,
-        undefined,
-        undefined,
-        'image_too_large',
-        'upstream',
-      );
+      // A rejected image would otherwise block every request replaying this history.
+      return {
+        type: 'text',
+        text: `[Image omitted: base64 payload (${parsed.data.length} bytes) exceeds the ${ANTHROPIC_MAX_BASE64_MIB} MiB safety limit for Anthropic.]`,
+      };
     }
     return {
       type: 'image',

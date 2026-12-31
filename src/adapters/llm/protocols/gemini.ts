@@ -9,6 +9,7 @@ import {
   emptyResponseError,
   assertNoProviderError,
   parseGeminiUsage,
+  splitMediaToolText,
   parseDataUrl,
   safeParseArgsObject,
   ProtocolSseAccumulator,
@@ -194,7 +195,7 @@ export function buildGoogleGeminiBody(
         functionResponse: {
           ...(sendId ? { id: callId } : {}),
           name: wireName,
-          response: { output: msg.content ?? '' },
+          response: { output: splitMediaToolText(msg) },
         },
       }], { functionTurn: true });
       if (request.messages[i + 1]?.role !== 'tool') {

@@ -150,7 +150,7 @@ test('the default leader uses its tools, delegates a subset and keeps access whe
   assert.match(prompt, /The user is the contact "user"\./);
   assert.doesNotMatch(prompt, /stepBack|routine reports|sleep:true|Use wait|Use shell|Never poll|Batch independent/);
   const send = requests[0]!.tools.find(t => t.function.name === 'send')!.function;
-  assert.equal(send.description, 'Send a message to contacts.');
+  assert.equal(send.description, 'Send text, attachments or both to contacts.');
   assert.deepEqual(Object.keys(send.parameters.properties).sort(), ['attachments', 'content', 'sleep', 'to', 'useDraft']);
   const leadResults = requests[1]!.messages.filter(m => m.role === 'tool');
   assert.match(leadResults.find(m => m.tool_call_id === 'read-input')!.content!, /sample value/);

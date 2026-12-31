@@ -213,7 +213,7 @@ export async function executeToolBatch(
   let sendFailed = false;
 
   const executeCall = async (call: ToolCall): Promise<Outcome> => {
-    if (context.signal.aborted || (sendFailed && ['sleep', 'org.sleep', 'org__sleep'].includes(call.name))) {
+    if (context.signal.aborted || (sendFailed && ['sleep', 'org.sleep', 'org__sleep', 'wait', 'org.wait', 'org__wait'].includes(call.name))) {
       const reason = context.signal.aborted ? 'wake was aborted' : 'an earlier send failed in this response';
       emit({ type: 'tool.skipped', data: { name: call.name, toolCallId: call.id, arguments: call.arguments.slice(0, 1000), reason } });
       return {

@@ -228,7 +228,14 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
           const sequence = target.wakeSequence ?? 0;
           waitWakeIds[id] = statuses.get(id) === 'idle' || statuses.get(id) === 'running' ? Math.max(1, sequence) : sequence + 1;
         }
-        return { waitingFor, waitTargets, waitWakeIds, ...(raw.waitMode === 'any' ? { waitMode: 'any' } : {}) };
+        // Never infer a pre-wait message from a restored queue: later mail may already be present.
+        let waitMailIds: Record<string, string> | undefined;
+        if (raw.waitMailIds && typeof raw.waitMailIds === 'object' && !Array.isArray(raw.waitMailIds)) {
+          for (const [id, messageId] of Object.entries(raw.waitMailIds)) {
+            if (Object.hasOwn(waitWakeIds, id) && typeof messageId === 'string' && messageId) (waitMailIds ??= {})[id] = messageId;
+          }
+        }
+        return { waitingFor, waitTargets, waitWakeIds, waitMailIds, ...(raw.waitMode === 'any' ? { waitMode: 'any' } : {}) };
       };
       for (const [id, raw] of Object.entries(snapshot.waitStates as Record<string, JsonObject>)) {
         const actor = runtime.actors.get(id);
@@ -242,6 +249,7 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
         actor.waitingFor = new Set(active.waitingFor);
         actor.waitTargets = active.waitTargets;
         actor.waitWakeIds = active.waitWakeIds;
+        actor.waitMailIds = active.waitMailIds;
         actor.waitMode = active.waitMode;
         if (!actor.suspended) actor.minion.status = 'waiting';
       }

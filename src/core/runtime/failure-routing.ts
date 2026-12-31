@@ -47,7 +47,7 @@ export function routeMinionFailure(
   errorKind?: RunnerErrorKind,
 ): void {
   const id = actor.minion.id;
-  const handle = clip(actor.minion.name, 60);
+  const handle = actor.minion.name.length > 60 ? id : actor.minion.name;
   const model = actor.minion.model;
   actor.minion.lastError = clip(error, 1000);
   rt.emit({
@@ -83,6 +83,8 @@ export function routeMinionFailure(
     : [];
   const managerId = rt.manager(actor.minion);
   const manager = rt.actors.get(managerId)!;
+  const alternatives = alternativeModels.length && manager.minion.capabilities.some(g => rt.registry.resolveName(g.name) === 'configure')
+    ? ` Alternative models: ${alternativeModels.join(', ')}.` : '';
   const notifyManager = (content: string): void => {
     const targets = manager.waitingFor?.size && dependsOn(rt, manager, id)
       ? `\nSuspended wait: ${[...manager.waitingFor].map(peer => rt.actors.get(peer)?.minion.name).join(', ')}. Completion progress is preserved.` : '';
@@ -100,18 +102,15 @@ export function routeMinionFailure(
       return;
     }
     notifyManager(
-      `Member ${handle} paused due to a model configuration/quota issue on "${model}" (${summarizeFailureReason(error)}). Switch its model with configure (available alternatives: ${alternativeModels.join(', ')}) or retire it.`,
+      `Member ${handle} paused due to a model configuration/quota issue on "${model}" (${summarizeFailureReason(error)}).${alternatives}`,
     );
     return;
   }
 
   // L1: keep a concise alert for each failed wake, even when several share a model.
   if (errorKind === 'transient_infra') {
-    const modelHint = alternativeModels.length
-      ? ` You can switch its model with configure (${alternativeModels.join(', ')}), message it to retry, or retire it.`
-      : ' Message it to retry when ready, or retire it if no longer needed.';
     notifyManager(
-      `Member ${handle} paused after transient upstream failure on "${model}" (${summarizeFailureReason(error)}). Its history is kept.${queued}${modelHint}`,
+      `Member ${handle} paused after transient upstream failure on "${model}" (${summarizeFailureReason(error)}). Its history is kept.${queued}${alternatives}`,
     );
     return;
   }
@@ -122,6 +121,6 @@ export function routeMinionFailure(
   if (files.length > touched.length) touched.push(`+${files.length - touched.length} more`);
   const touchedLine = touched.length ? `\nFiles touched: ${touched.join(', ')}` : '';
   notifyManager(
-    `Member ${handle} failed: ${clip(error, 600)}${touchedLine}\nIts history is kept.${queued} It remains suspended until retry or new mail. Options: message it to retry, change its model with configure first, or retire it (returns its unfinished messages) and reassign the work.`,
+    `Member ${handle} failed: ${clip(error, 600)}${touchedLine}\nIts history is kept.${queued} It remains suspended until retry or new mail.`,
   );
 }

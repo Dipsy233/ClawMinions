@@ -229,6 +229,29 @@ test('continueRun targets only the selected warm member, including root, in comp
   }
 });
 
+test('attachment-only mail distinguishes images from text and mixed attachments in both directions', async () => {
+  const image = { id: 'pic', kind: 'workspace' as const, uri: 'pic.png', mime: 'image/png', bytes: 42, sha256: 'a'.repeat(64) };
+  const text = { ...image, id: 'note', uri: 'note.txt', mime: 'text/plain', sha256: 'b'.repeat(64) };
+  const deliveries: string[] = [];
+  const runtime = new Runtime({
+    workspace: '.', capabilities: createOrgCapabilities(),
+    runner: { async run(ctx) {
+      deliveries.push(...ctx.messages.map(m => m.content));
+      await ctx.invoke('sleep', {});
+      return {};
+    } },
+  });
+  const root = await runtime.start({ name: 'root', instructions: 'test', model: 'm', capabilities: [{ name: 'send', delegable: false }, { name: 'sleep', delegable: false }] }, { attachments: [text] });
+  runtime.sendFromUser('', root.id, [image]);
+  runtime.sendFromUser(' ', root.id, [text]);
+  runtime.sendMany(root.id, [root.id, 'user'], '  ', undefined, { attachments: [image, text] });
+  runtime.send(root.id, 'user', '', undefined, { attachments: [image] });
+  assert.deepEqual(runtime.getUserMessages().map(m => m.content), ['[Attachments]', '[Attached image]']);
+  assert.equal((await runtime.run()).status, 'completed');
+  assert.equal((await runtime.continueRun('', { attachments: [image, text] })).status, 'completed');
+  assert.deepEqual(deliveries, ['[Attachments]', '[Attached image]', '[Attachments]', '[Attachments]', '[Attachments]']);
+});
+
 test('continueRun rejects unknown/retired targets before changing the run', async () => {
   const caps = createOrgCapabilities();
   let savedState: JsonObject = {};

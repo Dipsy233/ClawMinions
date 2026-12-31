@@ -1,5 +1,5 @@
 import { assertResolvable, blockedWaiters, type WaitGraph } from './wait-graph.js';
-import { ACTIVE_WAIT_STATUSES, clip, clearWait, errorText, hasPausedWake, type Actor } from './actor.js';
+import { ACTIVE_WAIT_STATUSES, clearWait, errorText, hasPausedWake, type Actor } from './actor.js';
 import type { RuntimeContext } from './context.js';
 import type { WaitMode } from '../types/index.js';
 
@@ -34,7 +34,7 @@ function suspendWait(actor: Actor): WaitState {
   const pending = [...actor.waitingFor!];
   const state = {
     waitingFor: pending, waitTargets: actor.waitTargets ?? [...pending],
-    waitWakeIds: actor.waitWakeIds ?? {}, waitMode: actor.waitMode,
+    waitWakeIds: actor.waitWakeIds ?? {}, waitMailIds: actor.waitMailIds, waitMode: actor.waitMode,
   };
   clearWait(actor);
   actor.suspendedWait = state;
@@ -63,7 +63,7 @@ export function interruptFailedDependency(rt: RuntimeContext, actor: Actor): boo
       && (metadata.failedWakeId === undefined || metadata.failedWakeId === target.wakeSequence));
     if (!hasNotice) {
       rt.enqueue('system', managerId,
-        `Control notice: dependency ${target.minion.name} failed. Suspended wait: ${state.waitingFor.map(peer => rt.handleOf(peer)).join(', ')}. Retry, reconfigure, or retire it.`,
+        `Control notice: dependency ${target.minion.name} failed. Suspended wait: ${state.waitingFor.map(peer => rt.handleOf(peer)).join(', ')}. Completion progress is preserved.`,
         { failureNotice: true, failedMemberId: id, failedWakeId: target.wakeSequence, waitFailure: true });
     } else if (!actor.suspended && actor.minion.status !== 'running') {
       // Failure routing already queued the control mail while this wait was active.
@@ -83,7 +83,11 @@ export function reconcileWaitProgress(rt: RuntimeContext, actor: Actor): void {
   const pending = previous.filter(id => {
     const expected = wait.waitWakeIds?.[id];
     // Legacy snapshots can omit the expected wake only for an already idle member.
-    return expected !== undefined && (rt.actors.get(id)!.lastSleepWakeId ?? 0) < expected;
+    if (expected !== undefined && (rt.actors.get(id)!.lastSleepWakeId ?? 0) < expected) return true;
+    // Freeze the result at this edge's sleep, not when the last peer in an all-wait sleeps.
+    const messageId = wait.waitMailIds?.[id];
+    if (messageId && !rt.mail.hasMessage(id, actor.minion.id, messageId)) delete wait.waitMailIds![id];
+    return false;
   });
   if (pending.length === previous.length) return;
   if (actor.suspendedWait) actor.suspendedWait.waitingFor = pending;
@@ -116,13 +120,27 @@ function planWaitTargets(
   return { pendingWait, earlySettled, waitWakeIds };
 }
 
-function formatStillActive(ids: string[], actors: Map<string, Actor>): string {
-  if (!ids.length) return '';
-  const labels = ids.map(id => {
-    const peer = actors.get(id);
-    return peer ? `${clip(peer.minion.name, 30)} (${peer.minion.status})` : id;
+function waitLabels(rt: RuntimeContext, ids: string[], withStatus = false): string {
+  const labels = ids.slice(0, 12).map(id => {
+    const status = rt.actors.get(id)?.minion.status;
+    const name = rt.handleOf(id);
+    const handle = status === 'retired' || name.length > 30 ? id : name;
+    return withStatus && status ? `${handle} (${status})` : handle;
   });
-  return `\n[Still active: ${labels.join(', ')} — call wait to await more or retire to cancel]`;
+  if (ids.length > labels.length) labels.push(`+${ids.length - labels.length} more`);
+  return labels.join(', ');
+}
+
+function enqueueReceipt(rt: RuntimeContext, waiterId: string, receipt: {
+  mode: WaitMode; settledBy: string[]; stillActive?: string[]; unclaimedBy?: string[];
+}, idle = false): void {
+  const { settledBy, stillActive, unclaimedBy } = receipt;
+  const count = settledBy.length;
+  const heading = idle ? 'Wait already satisfied (idle)' : `Wait completed (${count} target${count === 1 ? '' : 's'} satisfied)`;
+  let status = `${heading}: ${waitLabels(rt, settledBy)}.`;
+  if (unclaimedBy?.length) status += `\n[Your latest pre-wait message was still queued at sleep: ${waitLabels(rt, unclaimedBy)}]`;
+  if (stillActive?.length) status += `\n[Still active: ${waitLabels(rt, stillActive, true)}]`;
+  rt.enqueue('system', waiterId, status, { waitCompletion: true, ...receipt });
 }
 
 function reachableWaitGraph(rt: RuntimeContext, target: Actor, edges: string[], mode: WaitMode): WaitGraph {
@@ -154,6 +172,14 @@ function armWait(rt: RuntimeContext, actor: Actor, targets: Actor[], pending: st
   actor.waitingFor = new Set(pending);
   actor.waitTargets = targets.map(peer => peer.minion.id);
   actor.waitWakeIds = wakeIds;
+  // Only an already-running wake can sleep without draining mail present at arm time.
+  // FIFO drains are atomic, so the latest message from this waiter is sufficient.
+  for (const target of targets) {
+    const { id, status } = target.minion;
+    if (status !== 'running' || target.wakeId !== wakeIds[id]) continue;
+    const messageId = rt.mail.latestIdFrom(id, actor.minion.id);
+    if (messageId) (actor.waitMailIds ??= {})[id] = messageId;
+  }
   actor.waitMode = mode === 'any' ? 'any' : undefined;
   if (!actor.suspended && actor.minion.status !== 'running') actor.minion.status = 'waiting';
   emitActorWait(rt, actor, pending);
@@ -184,9 +210,10 @@ export function armActorWaitFor(
     actor.minion.status = rt.mail.pending(actor.minion.id) > 0 ? 'queued' : 'idle';
   }
   if (earlySettled.length) {
-    rt.enqueue('system', actor.minion.id, 'Wait already satisfied by members that were idle when the wait was configured.', {
-      waitCompletion: true, settledBy: earlySettled.map(peer => peer.minion.id), mode: waitMode === 'any' ? 'any' : 'all',
-    });
+    enqueueReceipt(rt, actor.minion.id, {
+      settledBy: earlySettled.map(peer => peer.minion.id), mode: waitMode ?? 'all',
+      ...(pendingWait.length ? { stillActive: pendingWait } : {}),
+    }, true);
   }
 }
 
@@ -249,6 +276,7 @@ function removeRetiredTarget(rt: RuntimeContext, waiter: Actor, target: Actor): 
   const mode = wait.waitMode ?? 'all';
   wait.waitTargets = wait.waitTargets?.filter(peer => peer !== id);
   if (wait.waitWakeIds) delete wait.waitWakeIds[id];
+  if (wait.waitMailIds) delete wait.waitMailIds[id];
   const remaining = [...wait.waitingFor!];
   if (!remaining.length) clearWait(waiter);
   else if (!suspended && mode === 'any') {
@@ -288,15 +316,14 @@ function settlePeerWaiter(rt: RuntimeContext, waiter: Actor): void {
   const pending = new Set(wait.waitingFor);
   const stillActive = [...pending];
   const settledBy = (wait.waitTargets ?? []).filter(id => !pending.has(id));
+  const unclaimedBy = settledBy.filter(id => wait.waitMailIds?.[id]);
   clearWait(waiter);
   if (waiter.minion.status === 'retired') return;
-  rt.emit({
-    type: 'wait.settled', minionId: waiter.minion.id,
-    data: { settledBy, mode, ...(stillActive.length ? { stillActive } : {}) },
-  });
-  const activeNote = mode === 'any' ? formatStillActive(stillActive, rt.actors) : '';
-  const status = `Wait completed (${settledBy.length} targets satisfied).${activeNote}`;
-  rt.enqueue('system', waiter.minion.id, status, { waitCompletion: true, settledBy, mode });
+  const receipt = {
+    settledBy, mode, ...(stillActive.length ? { stillActive } : {}), ...(unclaimedBy.length ? { unclaimedBy } : {}),
+  };
+  rt.emit({ type: 'wait.settled', minionId: waiter.minion.id, data: receipt });
+  enqueueReceipt(rt, waiter.minion.id, receipt);
 }
 
 function emitActorWait(rt: RuntimeContext, actor: Actor, pending: string[]): void {

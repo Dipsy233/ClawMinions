@@ -1,3 +1,4 @@
+import { attachmentHandle } from '../../shared/attachment.js';
 import { createModelStream } from './stream.js';
 import { createAttachmentStore } from '../../adapters/attachments/index.js';
 import { DEFAULT_COMPACT, type CompactConfig } from '../../core/types/index.js';
@@ -38,14 +39,11 @@ export function formatMessageAttachments(attachments?: readonly AttachmentRef[],
   const lines = attachments.map(att => {
     const dims = att.width !== undefined && att.height !== undefined ? `, ${att.width}x${att.height}` : '';
     const sizeKiB = Math.max(1, Math.ceil(att.bytes / 1024));
-    const extras: string[] = [];
-    if (att.name && att.name !== att.uri && att.name !== att.id) extras.push(att.name);
-    if (att.caption) extras.push(`"${att.caption}"`);
-    const meta = extras.length ? ` [${extras.join(' — ')}]` : '';
-    const hint = suggestRead ? ` — inspect with read("${att.uri}")` : '';
-    return `- ${att.id}: ${att.uri} (${att.mime}${dims}, ${sizeKiB} KiB)${meta}${hint}`;
+    const name = att.name && att.name !== att.uri && att.name !== att.id ? ` ${JSON.stringify(att.name)}` : '';
+    const caption = att.caption ? ` ${JSON.stringify(att.caption)}` : '';
+    return `- ${attachmentHandle(att)}${name} (${att.mime}${dims}, ${sizeKiB} KiB)${caption}`;
   });
-  return `\n[Attachments]\n${lines.join('\n')}`;
+  return `\n[Attachments]${suggestRead ? ' read(path)' : ''}\n${lines.join('\n')}`;
 }
 
 async function hydrateWireMessages(
@@ -76,7 +74,7 @@ async function hydrateWireMessages(
         if (signal.aborted) throw err;
         hydratedParts.push({
           type: 'text',
-          text: `[Unavailable image attachment: ${part.ref.uri}]`,
+          text: `[Unavailable image attachment: ${attachmentHandle(part.ref)}]`,
         });
       }
     }
@@ -156,7 +154,7 @@ export class LlmRunner implements Runner {
     const start = currentCompact?.end ?? 0;
     const suggestRead = canRead(context.capabilities);
     const prefix = currentCompact ? compactPrefix(history, currentCompact, suggestRead) : [];
-    const currentWire = [...prefix, ...compactWireHistory(history.slice(start), foldThreshold)];
+    const currentWire = [...prefix, ...compactWireHistory(history.slice(start), foldThreshold, { canRead: suggestRead })];
     const before = messageTokens(currentWire);
     const window = ctxWin ?? Math.max(before, 32_000);
     const force = context.force ?? true;
@@ -182,7 +180,7 @@ export class LlmRunner implements Runner {
       return { compact: currentCompact ?? null, usage, applied: false, before, after: before, reason: 'summary_failed' };
     }
     const candidatePrefix = compactPrefix(history, candidate, suggestRead);
-    const retained = messageTokens(compactWireHistory(history.slice(plan.end), foldThreshold));
+    const retained = messageTokens(compactWireHistory(history.slice(plan.end), foldThreshold, { canRead: suggestRead }));
     const after = retained + messageTokens(candidatePrefix);
     const applied = force ? plan.end > start : after < before;
     emit({
@@ -239,10 +237,14 @@ export class LlmRunner implements Runner {
     const appendMessages = (incoming: typeof context.messages): void => {
       for (const message of incoming) {
         const attachments = message.attachments?.length ? formatMessageAttachments(message.attachments, canRead(context.capabilities)) : '';
+        const placeholder = attachments && ['[Attached image]', '[Attachments]'].includes(message.content);
         history.push({
           role: 'user',
-          source: { id: message.id, from: message.from },
-          content: `[From: ${senderLabel(message.from)}]\n${message.content}${attachments}`,
+          source: {
+            id: message.id, from: message.from,
+            ...(message.attachments?.length ? { attachments: structuredClone(message.attachments) } : {}),
+          },
+          content: `[From: ${senderLabel(message.from)}]${placeholder ? '' : `\n${message.content}`}${attachments}`,
         });
       }
     };
@@ -259,9 +261,10 @@ export class LlmRunner implements Runner {
     const previews = new Map<number, { original?: number; length: number; text: string }>();
     const projectTail = (start: number, aggressive: boolean, threshold: number): ChatMessage[] => {
       const tail = start ? history.slice(start) : history;
+      const suggestRead = canRead(context.capabilities);
       const wire = aggressive
-        ? compactWireHistory(tail, 0, { keepRecent: 2, aggressive: true })
-        : compactWireHistory(tail, threshold);
+        ? compactWireHistory(tail, 0, { keepRecent: 2, aggressive: true, canRead: suggestRead })
+        : compactWireHistory(tail, threshold, { canRead: suggestRead });
       const projected = previews.size ? wire.slice() : wire;
       for (const [index, { original, length, text }] of previews) {
         if (index < start || (original !== undefined && (original < start || wire[original - start] !== history[original]))) continue;
@@ -315,7 +318,8 @@ export class LlmRunner implements Runner {
       const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${scopeKey}`);
       const hasDelivery = minion.contacts?.includes('user') && capabilities.some(c => c.name === 'send');
       const system = buildSystemPrompt({
-        minion, capabilities, acceptanceGate: pinnedGate, workspace: context.workspace, managerName: context.managerName,
+        minion, capabilities, acceptanceGate: pinnedGate, workspace: context.workspace,
+        managerName: context.managerName, managerIsContact: context.managerIsContact,
         availableModels: context.availableModels, modelHints: context.modelHints,
         deferredBundles: context.deferredBundles, delegableBundles: context.delegableBundles,
         availableSkills: context.availableSkills, agentsInstructions: context.agentsInstructions,
@@ -334,12 +338,15 @@ export class LlmRunner implements Runner {
         const teamKey = (isCoordinator
           ? team?.replace(/, \d+ queued/g, '')
           : team?.replace(/\((?:running|queued)(?=[,)])/g, '(active')) ?? '';
+        const contacts = team && teamKey === lastTeamKey && capabilities.some(c => c.name === 'send')
+          ? context.teamSummary?.(true) : undefined;
         const capacity = context.capacityStatus?.();
         let text = buildStepContext({
           capabilities,
           workspaceOverview: overviewSent ? undefined : context.workspaceOverview,
           gateUpdate: gateLine !== pinnedGateLine ? gateLine ?? 'Acceptance gate cleared.' : undefined,
           teamSummary: () => teamKey !== lastTeamKey ? team : undefined,
+          contacts: contacts !== team ? contacts : undefined,
           capacityStatus: () => capacity !== lastCapacity ? capacity : undefined,
           budgetStatus: context.budgetStatus,
         });

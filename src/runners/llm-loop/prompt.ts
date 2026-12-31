@@ -17,7 +17,7 @@ export function formatAcceptanceGate(gate?: Readonly<AcceptanceGate>): string | 
  * across the entire conversation history; volatile step status is attached at the wire tail via buildStepContext().
  */
 export function buildSystemPrompt(
-  context: Pick<RunnerContext, 'minion' | 'managerName' | 'workspace' | 'capabilities' | 'availableModels' | 'modelHints' | 'deferredBundles' | 'delegableBundles' | 'availableSkills' | 'acceptanceGate' | 'agentsInstructions'>,
+  context: Pick<RunnerContext, 'minion' | 'managerName' | 'managerIsContact' | 'workspace' | 'capabilities' | 'availableModels' | 'modelHints' | 'deferredBundles' | 'delegableBundles' | 'availableSkills' | 'acceptanceGate' | 'agentsInstructions'>,
 ): string {
   const capNames = new Set(context.capabilities.map(c => c.name));
   const has = (name: string): boolean => capNames.has(name);
@@ -27,7 +27,7 @@ export function buildSystemPrompt(
 
   const managerHandle = context.managerName?.trim() || context.minion.parentId;
   const actorLine = managerHandle
-    ? `Current actor: ${context.minion.name} | Manager: ${managerHandle}`
+    ? `Current actor: ${context.minion.name} | Manager: ${managerHandle}${context.managerIsContact === false ? ' (not connected)' : ''}`
     : `Current actor: ${context.minion.name}`;
   const scopeLine = context.minion.writablePaths?.length
     ? `\nAssigned writable scope: ${context.minion.writablePaths.join(', ')}`
@@ -102,13 +102,14 @@ export function buildSystemPrompt(
 
 /** Build ephemeral per-step status lines attached only at the wire tail (never mutating system or persisted history). */
 export function buildStepContext(
-  context: Pick<RunnerContext, 'capabilities' | 'teamSummary' | 'capacityStatus' | 'budgetStatus' | 'workspaceOverview'> & { gateUpdate?: string },
+  context: Pick<RunnerContext, 'capabilities' | 'teamSummary' | 'capacityStatus' | 'budgetStatus' | 'workspaceOverview'> & { gateUpdate?: string; contacts?: string },
 ): string | undefined {
   const dynamic: string[] = [];
   if (context.workspaceOverview?.trim()) dynamic.push(context.workspaceOverview.trim());
   if (context.gateUpdate) dynamic.push(context.gateUpdate);
   const team = context.teamSummary?.();
   if (team) dynamic.push(`Live teammates: ${team}`);
+  else if (context.contacts) dynamic.push(`Contacts: ${context.contacts}`);
   const capacity = context.capacityStatus?.();
   if (capacity) dynamic.push(capacity);
   const budget = context.budgetStatus?.();

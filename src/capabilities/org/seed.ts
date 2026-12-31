@@ -42,6 +42,7 @@ export function seedBatch(ctx: CapabilityContext, tracker?: WorkspaceTrackerPort
   return async (raw: JsonObject, common: WorkspaceSliceRef[] = []) => {
     if (raw.initialMessage !== undefined && typeof raw.initialMessage !== 'string') throw new Error('initialMessage must be a string');
     const refs = raw.seedFiles === undefined ? common : [...common, ...normalizeSeedRefs(raw.seedFiles)];
+    if (refs.length) ctx.requireCapability?.('read');
     const seen = new Set<string>();
     const slices: SeedSlice[] = [];
     const blocks: string[] = [];
@@ -59,7 +60,8 @@ export function seedBatch(ctx: CapabilityContext, tracker?: WorkspaceTrackerPort
       let slice = cache.get(key);
       if (!slice) {
         const prepared = tracker && await prepareTrackedRead(ctx.workspace, ref, ctx.signal);
-        const data = prepared ? await prepared.read(limit) : await readWorkspaceSlice(ctx.workspace, ref, { limit, signal: ctx.signal });
+        const data = prepared ? await prepared.read(limit, { strictText: true })
+          : await readWorkspaceSlice(ctx.workspace, ref, { limit, signal: ctx.signal, strictText: true });
         slice = { ...data, digest: prepared?.digest ?? null, requestedEnd: ref.endLine ?? Number.MAX_SAFE_INTEGER };
         cache.set(key, slice);
       }

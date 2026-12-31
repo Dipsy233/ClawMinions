@@ -18,7 +18,7 @@ export interface SlashCommand {
 }
 
 export const SLASH_COMMANDS: readonly SlashCommand[] = [
-  { name: 'attach', aliases: ['img', 'image'], desc: 'cmd.attach', arg: '<path|clear>' },
+  { name: 'attach', aliases: ['img', 'image'], desc: 'cmd.attach', arg: '<path|uri|clear>' },
   { name: 'paste', desc: 'cmd.paste' },
   { name: 'model', desc: 'cmd.model', arg: '[profile]' },
   { name: 'budget', aliases: ['limits'], desc: 'cmd.budget', arg: '[tokens|preset]' },
@@ -99,8 +99,8 @@ function buildDynamicOptions(cmdName: string, skin: UiSkin, ctx?: SuggestionCont
       opts.push({
         value: 'clear',
         label: skin.words.lang === 'zh'
-          ? `清空 ${ctx!.pendingAttachmentCount} 张待发送图片`
-          : `Clear ${ctx!.pendingAttachmentCount} pending image(s)`,
+          ? `清空 ${ctx!.pendingAttachmentCount} 个待发送附件`
+          : `Clear ${ctx!.pendingAttachmentCount} pending attachment(s)`,
       });
     }
     for (const f of imgFiles) {

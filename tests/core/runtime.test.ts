@@ -539,6 +539,7 @@ test('org tools tolerate strict-schema placeholders on configure, hire, wait, an
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const { createDiscoveryCapability } = await import('../../src/capabilities/org/index.js');
+  const { createWorkspaceCapabilities } = await import('../../src/capabilities/workspace/index.js');
   const dir = await mkdtemp(join(tmpdir(), 'claw-strict-org-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, 'docs'), { recursive: true });
@@ -546,6 +547,7 @@ test('org tools tolerate strict-schema placeholders on configure, hire, wait, an
 
   const customCaps = [
     ...capabilities,
+    createWorkspaceCapabilities().find(c => c.name === 'read')!,
     createDiscoveryCapability(),
     { name: 'demo.tool', description: 'deferred', bundle: 'demo', parameters: { type: 'object', properties: {} }, execute: async () => ({ ok: true }) },
   ];
@@ -644,6 +646,7 @@ test('org tools tolerate strict-schema placeholders on configure, hire, wait, an
   });
   const rootCaps = [
     ...grants,
+    { name: 'read', delegable: false },
     { name: 'activate_tools', delegable: true },
     { name: 'demo.tool', delegable: true, deferred: true },
   ];

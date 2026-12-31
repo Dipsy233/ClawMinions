@@ -6,11 +6,13 @@ test('headless prints each new envelope in order, independent of completion, pau
   let stdout = '', stderr = '';
   t.mock.method(process.stdout, 'write', (s: string) => { stdout += s; return true; });
   t.mock.method(process.stderr, 'write', (s: string) => { stderr += s; return true; });
+  const note = `attachment://${'a'.repeat(64)}.txt`;
   for (const status of ['completed', 'waiting', 'stopped']) {
     stdout = ''; stderr = '';
     const messages = [
       { id: '2', content: 'repeat' },
       { id: '3', content: 'repeat', attachments: [{ uri: 'result.png' }] },
+      { id: '3b', content: '[Attachments]', attachments: [{ uri: note, mime: 'text/plain' }] },
       { id: '4', content: 'last' },
     ];
     const code = await runHeadlessCli({
@@ -26,7 +28,7 @@ test('headless prints each new envelope in order, independent of completion, pau
     } as unknown as RunHeadlessOptions);
     assert.equal(code, status === 'completed' ? 0 : 2);
     const beforeSummary = stdout.split('Summary:')[0]!.trim().split(/\n+/);
-    assert.deepEqual(beforeSummary, ['repeat', 'repeat', '[image: result.png]', 'last',
+    assert.deepEqual(beforeSummary, ['repeat', 'repeat', '[image: result.png]', `[text: ${note}]`, 'last',
       ...(status === 'waiting' ? ['[Question] Which branch?'] : status === 'stopped' ? ['turn-limit'] : [])]);
     if (status === 'waiting') assert.match(stderr, /resume "run-dir"/);
     else assert.equal(stderr, '');

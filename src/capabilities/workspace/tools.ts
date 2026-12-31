@@ -7,8 +7,9 @@ import { WorkspaceTracker, computeFileDigest, digestAfterWrite, fingerprint, typ
 import { BoundedText, IGNORED_TREE_DIRS, MAX_SEARCH_CONCURRENCY, MAX_SEARCH_FILE_BYTES, RESERVED_DIRS, checkAbort, countLines, integer, isTempArtifact, notFound, textArg } from './text.js';
 import { atomicWriteUtf8, localPath, resolveLocalPath, resolveShell, withFileMutationQueue } from './fs.js';
 import { attributeShellChanges, snapshotShellFiles } from './snapshot.js';
-import { isAttachmentUri, readImageAttachment } from './image.js';
-import { writableFile, prepareResolvedRead } from './read.js';
+import { createAttachmentStore } from '../../adapters/attachments/index.js';
+import { formatImageReadResult, isAttachmentUri } from './image.js';
+import { writableFile, prepareResolvedRead, renderSlice } from './read.js';
 import { applyTextEdit } from './edit.js';
 import { runShell } from './shell.js';
 
@@ -50,54 +51,52 @@ export function createWorkspaceCapabilities(options: {
   };
   const positive = { type: 'integer', minimum: 1 };
   return [
-    make('read', 'read', 'Read UTF-8 file lines or load a PNG, JPEG, GIF, or WebP image (workspace path or attachment://<sha256>.<ext>) into model context. Optional 1-based startLine/endLine apply only to text; images ignore line ranges. Unchanged repeated reads return a compact notice unless force:true.', {
+    make('read', 'read', 'Read UTF-8 lines or load a PNG, JPEG, GIF or WebP image from a workspace path, att: handle or attachment:// URI. Line ranges apply only to text. Unchanged reads return a notice unless force:true.', {
       path: string,
       startLine: { ...positive, description: '1-based start line (inclusive).' },
       endLine: { ...positive, description: '1-based end line (inclusive).' },
       force: { type: 'boolean', description: 'Return full lines or image even if unchanged since your earlier read.' },
     }, ['path'], async (args, ctx) => {
       const rawPath = textArg(args, 'path');
-      if (isAttachmentUri(rawPath)) {
-        const image = await readImageAttachment(ctx.workspace, rawPath, ctx.signal, attachments);
-        if (!image) throw new Error(`Attachment not found: ${rawPath}`);
-        const trackKey = image.ref.uri;
-        if (args.force !== true && tracker.hasSeenDigest(trackKey, ctx.minionId, image.digest)) {
-          tracker.recordRead(trackKey, ctx.minionId, image.digest);
-          return {
-            path: rawPath,
-            content: `[Image unchanged since your earlier read (${image.ref.mime}); pass force:true to reload into context.]`,
-            unchanged: true,
-          };
-        }
-        tracker.recordRead(trackKey, ctx.minionId, image.digest);
-        return image.result;
-      }
-      const { resolved: file } = await resolveLocalPath(ctx.workspace, rawPath);
-      const image = await readImageAttachment(ctx.workspace, rawPath, ctx.signal, attachments).catch(async error => {
-        // Image inspection opens the file before text CAS and may already have wrapped ENOENT.
-        await stat(file).catch(cause => {
-          if (cause.code === 'ENOENT' && !ctx.signal.aborted) tracker.recordRead(file, ctx.minionId, null);
+      const store = attachments ?? createAttachmentStore(ctx.workspace);
+      const staged = isAttachmentUri(rawPath) || rawPath.startsWith('att:');
+      const opened = staged && store.open ? await store.open(rawPath, ctx.signal) : undefined;
+      const resolved = staged ? undefined : (await resolveLocalPath(ctx.workspace, rawPath)).resolved;
+      const ref = opened?.ref ?? await store.inspect(rawPath, ctx.signal).catch(async error => {
+        // Inspection can wrap ENOENT before the ordinary text CAS check.
+        if (resolved) await stat(resolved).catch(cause => {
+          if (cause.code === 'ENOENT' && !ctx.signal.aborted) tracker.recordRead(resolved, ctx.minionId, null);
         });
         throw error;
       });
-      if (image) {
-        if (args.force !== true && tracker.hasSeenDigest(file, ctx.minionId, image.digest)) {
-          tracker.recordRead(file, ctx.minionId, image.digest);
-          return {
-            path: rawPath,
-            content: `[Image unchanged since your earlier read (${image.ref.mime}); pass force:true to reload into context.]`,
-            unchanged: true,
-          };
-        }
-        tracker.recordRead(file, ctx.minionId, image.digest);
-        return image.result;
+      if (staged && !ref) throw new Error(`Attachment not found: ${rawPath}`);
+      const file = resolved ?? ref!.uri;
+      if (ref?.mime.startsWith('image/')) {
+        const unchanged = args.force !== true && tracker.hasSeenDigest(file, ctx.minionId, ref.sha256);
+        tracker.recordRead(file, ctx.minionId, ref.sha256);
+        if (unchanged) return {
+          path: rawPath,
+          content: `[Image unchanged since your earlier read (${ref.mime}); pass force:true to reload into context.]`,
+          unchanged: true,
+        };
+        return formatImageReadResult(ref, rawPath);
       }
       const rawStart = integer(args.startLine, 1, 'startLine');
       const rawEnd = integer(args.endLine === 0 ? undefined : args.endLine, Number.MAX_SAFE_INTEGER, 'endLine');
       const rangeSwapped = rawEnd < rawStart;
       const start = rangeSwapped ? rawEnd : rawStart;
       const end = rangeSwapped ? rawStart : rawEnd;
-      const prepared = await prepareResolvedRead(file, { path: rawPath, startLine: start, endLine: end }, ctx.signal);
+      const range = { path: rawPath, startLine: start, endLine: end };
+      // Snapshot keys are full URIs, isolated from both live workspace CAS and abbreviated handles.
+      const prepared = staged ? {
+        resolvedPath: file, digest: ref!.sha256,
+        read: async (limit: number) => {
+          const data = opened ?? await store.readBytes?.(file, ctx.signal);
+          if (!data || ('sha256' in data && data.sha256 !== ref!.sha256)) throw new Error(`Unavailable attachment: ${rawPath}`);
+          const bytes = Buffer.from(data.bytes.buffer, data.bytes.byteOffset, data.bytes.byteLength);
+          return renderSlice(file, range, { limit, signal: ctx.signal }, bytes);
+        },
+      } : await prepareResolvedRead(file, range, ctx.signal);
       const { resolvedPath: resolvedFile, digest: currentDigest } = prepared;
       if (currentDigest === null) {
         tracker.recordRead(file, ctx.minionId, null);

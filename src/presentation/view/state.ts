@@ -1,6 +1,6 @@
 import { phrase, type ConvItem, type RunView } from './view-model.js';
-import { applyBudgetTotal, applyMemberState, ensureMember, parseAttachments, parseCapabilityGrants, strList, waitProgress } from './reduce.js';
-import { appendItem, CONVERSATION_WINDOW } from './reduce-context.js';
+import { applyBudgetTotal, applyMemberState, attachmentBody, ensureMember, parseAttachments, parseCapabilityGrants, sameAttachments, strList, waitProgress } from './reduce.js';
+import { appendItem, backfillAttachments, CONVERSATION_WINDOW } from './reduce-context.js';
 import { updateThroughputClock } from './throughput.js';
 
 const isObj = (x: unknown): x is Record<string, unknown> =>
@@ -130,6 +130,7 @@ export function hydrateFromState(v: RunView, state: unknown): void {
   if (Array.isArray(state.userMessages) && state.userMessages.length) {
     // Snapshots cover the current round only, while the event history spans rounds.
     const byId = new Map<string, ConvItem>();
+    const filled = new Map<number, ConvItem>();
     const legacy = new Map<string, ConvItem[]>();
     for (const item of v.items) {
       if (item.kind !== 'msg' || item.to !== 'user') continue;
@@ -148,24 +149,31 @@ export function hydrateFromState(v: RunView, state: unknown): void {
     for (const [index, message] of messages.entries()) {
       if (!isObj(message)) continue;
       const from = typeof message.from === 'string' ? message.from : undefined;
-      const text = typeof message.content === 'string' ? message.content : '';
       const attachments = parseAttachments(message.attachments);
+      const text = attachmentBody(typeof message.content === 'string' ? message.content : '', attachments);
       if (!text && !attachments.length) continue;
       const messageId = typeof message.id === 'string' ? message.id : undefined;
       let item = messageId ? byId.get(messageId) : undefined;
-      item ??= legacy.get(JSON.stringify([from, text]))?.shift();
+      if (!item) {
+        const candidates = legacy.get(JSON.stringify([from, text]));
+        const match = candidates?.findIndex(it => !attachments.length || !it.attachments?.length || sameAttachments(it.attachments, attachments));
+        if (candidates && match !== undefined && match >= 0) item = candidates.splice(match, 1)[0];
+      }
       if (!item) {
         if (index <= lastKnown) continue;
         const time = typeof message.timestamp === 'string' ? Date.parse(message.timestamp) : NaN;
         item = { seq: v.seq++, at: Number.isFinite(time) ? time : v.lastAt, kind: 'msg', to: 'user', from, text };
+        if (attachments.length) item.attachments = attachments;
         appendItem(v, item);
+      } else {
+        item = backfillAttachments(v, item, attachments, filled);
       }
       if (messageId) {
         item.messageId = messageId;
         byId.set(messageId, item);
       }
-      if (attachments.length && !item.attachments?.length) item.attachments = attachments;
     }
+    if (filled.size) v.items = v.items.map(item => filled.get(item.seq) ?? item);
   }
   if (state.status === 'waiting' && typeof state.question === 'string') {
     v.status = 'waiting';

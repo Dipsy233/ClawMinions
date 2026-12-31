@@ -19,10 +19,12 @@ export function waitStatesSnapshot(actors: Map<string, Actor>): Record<string, J
         waitingFor: [...(a.waitingFor ?? [])],
         ...(a.waitTargets ? { waitTargets: [...a.waitTargets] } : {}),
         ...(a.waitWakeIds ? { waitWakeIds: { ...a.waitWakeIds } } : {}),
+        ...(a.waitMailIds ? { waitMailIds: { ...a.waitMailIds } } : {}),
         ...(a.waitMode === 'any' ? { waitMode: 'any' } : {}),
         ...(a.suspendedWait ? { suspendedWait: {
           waitingFor: [...a.suspendedWait.waitingFor], waitTargets: [...a.suspendedWait.waitTargets],
           waitWakeIds: { ...a.suspendedWait.waitWakeIds }, ...(a.suspendedWait.waitMode ? { waitMode: a.suspendedWait.waitMode } : {}),
+          ...(a.suspendedWait.waitMailIds ? { waitMailIds: { ...a.suspendedWait.waitMailIds } } : {}),
         } } : {}),
       }]),
   );

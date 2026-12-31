@@ -1,4 +1,4 @@
-import { type ConvItem, type RunView, getAskerIds, rootId } from '@claw-view';
+import { type AttachmentView, type ConvItem, type RunView, attachmentBody, getAskerIds, rootId, sameAttachments } from '@claw-view';
 import { actorLabel, getActiveWordConfig, renderPhrase } from './format';
 
 export type FeedEntry =
@@ -23,8 +23,8 @@ export type FeedEntry =
       memberIds: string[];
     };
 
-export type MessageFilter = '' | 'message' | 'inbox' | 'trace' | 'system';
-export function messageCategory(kind: ConvItem['kind']): Exclude<MessageFilter, ''> {
+export type MessageFilter = '' | 'message' | 'inbox' | 'attachment' | 'trace' | 'system';
+export function messageCategory(kind: ConvItem['kind']): Exclude<MessageFilter, '' | 'inbox' | 'attachment'> {
   if (kind === 'think' || kind === 'act' || kind === 'private') return 'trace';
   if (kind === 'sys' || kind === 'warn' || kind === 'err') return 'system';
   return 'message';
@@ -33,6 +33,7 @@ export function messageCategory(kind: ConvItem['kind']): Exclude<MessageFilter, 
 /** Inbox filtering uses the actual message recipient, without changing its kind. */
 function matchesType(item: ConvItem, filter: MessageFilter): boolean {
   return !filter || messageCategory(item.kind) === filter ||
+    (filter === 'attachment' && Boolean(item.attachments?.length)) ||
     (filter === 'inbox' && item.kind === 'msg' && item.to === 'user');
 }
 
@@ -82,7 +83,7 @@ export function formatOutgoingReplyQuote(reply: ReplyQuoteRef, bodyText: string)
   // The header enters the model context and ledger. Display names may be localized skin labels.
   const handle = reply.senderHandle?.trim();
   const author = handle && !/[\]\r\n]/.test(handle) ? handle : reply.senderId || 'unknown';
-  const header = `> [@${author}${seqTag}]: ${cleanExcerpt || '[图片]'}`;
+  const header = `> [@${author}${seqTag}]: ${cleanExcerpt || '[attachment]'}`;
   return bodyText.trim() ? `${header}\n\n${bodyText}` : header;
 }
 
@@ -486,7 +487,7 @@ export function extractCursorTriggerQuery(
 }
 
 function itemMatchesSearch(view: RunView, item: ConvItem, needle: string): boolean {
-  const attText = item.attachments?.map((a) => `${a.name ?? ''} ${a.uri}`).join(' ') ?? '';
+  const attText = item.attachments?.map((a) => `${a.name ?? ''} ${a.caption ?? ''} ${a.uri} ${a.mime}`).join(' ') ?? '';
   const fields = [
     item.text,
     attText,
@@ -527,14 +528,10 @@ export function broadcastRecipientId(item: ConvItem): string | null {
   return item.from && item.from !== 'user' && item.from !== 'system' ? to : null;
 }
 
-function attachmentSignature(item: ConvItem): string {
-  return item.attachments?.map((a) => `${a.id}|${a.uri}|${a.bytes}`).join(',') ?? '';
-}
-
 function broadcastFingerprint(item: ConvItem): string | null {
   if (!broadcastRecipientId(item)) return null;
   const body = item.phrase ? JSON.stringify(item.phrase) : item.text;
-  return `${item.kind}\u0000${item.from ?? ''}\u0000${body}\u0000${attachmentSignature(item)}`;
+  return `${item.kind}\u0000${item.from ?? ''}\u0000${body}`;
 }
 
 export function buildRoomFeed(
@@ -612,6 +609,7 @@ export function buildRoomFeed(
       signature &&
       toId &&
       openBroadcast.signature === signature &&
+      sameAttachments(openBroadcast.entry.item.attachments, item.attachments) &&
       !openBroadcast.toIds.includes(toId) &&
       item.seq > openBroadcast.entry.item.seq &&
       Math.abs(item.at - openBroadcast.lastAt) <= BROADCAST_MERGE_WINDOW_MS
@@ -662,16 +660,25 @@ export function countRoomUnread(
   return count;
 }
 
-function attachmentFallbackText(count: number): string {
-  const { language } = getActiveWordConfig();
-  if (language === 'en') return count > 1 ? `[Image ×${count}]` : '[Image]';
-  return count > 1 ? `[图片 ×${count}]` : '[图片]';
+function attachmentFallbackText(files: readonly AttachmentView[], language: 'zh' | 'en'): string {
+  if (!files.length) return '';
+  const english = language === 'en';
+  const images = files.every(file => file.mime.startsWith('image/'));
+  const label = images ? (english ? 'Image' : '图片') : (english ? 'Attachment' : '附件');
+  return `[${label}${files.length > 1 ? ` ×${files.length}` : ''}]`;
 }
 
-/**
- * Get the latest chat message preview for a room (for IM-style contact list previews in LeftRail).
- * Pure-image messages (empty `text` with `attachments`) gracefully preview as `[图片]`.
- */
+/** A quote is text only. Leave room for the filenames even when quoting a long message. */
+export function quoteExcerpt(bodyText: string, attachments: readonly AttachmentView[] = []): string {
+  const text = attachmentBody(bodyText.trim(), attachments).replace(/\s+/g, ' ');
+  if (!attachments.length) return text.slice(0, 100);
+  const names = attachments.map(a => a.name || a.caption || (a.kind === 'workspace' ? a.uri : '')).filter(Boolean);
+  // Quotes can enter the ledger. Unlike previews, they must not depend on the UI language.
+  const label = names.length ? `[${names.join(', ').replace(/\s+/g, ' ').slice(0, text ? 47 : 98)}]` : attachmentFallbackText(attachments, 'en');
+  return text ? `${text.slice(0, 99 - label.length)} ${label}` : label;
+}
+
+/** Get the latest chat message preview for a room. */
 export function getRoomLastPreview(
   view: RunView,
   room: string,
@@ -691,11 +698,10 @@ export function getRoomLastPreview(
     }
     if (!itemBelongsToRoom(item, room, rId)) continue;
     const parsedQuote = parseLeadingReplyQuote(item.text || '');
-    const cleanBody = (parsedQuote.body || renderPhrase(view, item.phrase)).replace(/\s+/g, ' ').trim();
-    const attCount = item.attachments?.length ?? 0;
-    const raw = cleanBody
-      ? (attCount > 0 ? `${attachmentFallbackText(attCount)} ${cleanBody}` : cleanBody)
-      : (attCount > 0 ? attachmentFallbackText(attCount) : '');
+    const cleanBody = attachmentBody(parsedQuote.body.trim(), item.attachments) || renderPhrase(view, item.phrase);
+    const files = item.attachments ?? [];
+    const prefix = files.length ? attachmentFallbackText(files, getActiveWordConfig().language) : '';
+    const raw = [prefix, cleanBody.replace(/\s+/g, ' ').trim()].filter(Boolean).join(' ');
     if (!raw) continue;
     return {
       text: raw,
@@ -703,7 +709,7 @@ export function getRoomLastPreview(
       kind: item.kind,
       fromId: item.from,
       toId: item.to,
-      hasAttachments: attCount > 0,
+      hasAttachments: files.length > 0,
     };
   }
   return null;

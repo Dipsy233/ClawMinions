@@ -35,7 +35,7 @@ export async function readImageAttachment(
 ): Promise<{ result: CapabilityContentResult; ref: AttachmentRef; digest: string } | undefined> {
   const store = resolver ?? createAttachmentStore(workspace);
   const ref = await store.inspect(uriOrPath, signal);
-  if (!ref) return undefined;
+  if (!ref?.mime.startsWith('image/')) return undefined;
   return {
     ref,
     digest: ref.sha256,

@@ -43,8 +43,13 @@ export type Actor = {
   waitingFor?: Set<string>;
   waitTargets?: string[];
   waitWakeIds?: Record<string, number>;
+  /** Last queued mail from this waiter at arm time; retained on settled edges only if still unclaimed at sleep. */
+  waitMailIds?: Record<string, string>;
   waitMode?: WaitMode;
-  suspendedWait?: { waitingFor: string[]; waitTargets: string[]; waitWakeIds: Record<string, number>; waitMode?: WaitMode };
+  suspendedWait?: {
+    waitingFor: string[]; waitTargets: string[]; waitWakeIds: Record<string, number>;
+    waitMailIds?: Record<string, string>; waitMode?: WaitMode;
+  };
   lastYieldReason?: string;
   /** Frozen acceptanceGate snapshot at history start (null = no gate in messages[0]) to keep KV cache intact across wakes. */
   systemGate?: AcceptanceGate | null;
@@ -71,5 +76,6 @@ export function clearWait(actor: Actor): void {
   actor.waitingFor = undefined;
   actor.waitTargets = undefined;
   actor.waitWakeIds = undefined;
+  actor.waitMailIds = undefined;
   actor.waitMode = undefined;
 }

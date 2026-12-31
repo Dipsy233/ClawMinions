@@ -47,6 +47,7 @@ presentation/copy/ → TUI 与 Web 展示
 | `view/store.ts` | `Store`：节流订阅容器（默认 50–60ms），终端与桌面端共用 |
 | `web/components/MarkdownText.tsx`、`Icons.tsx`、`Avatar.tsx`、`Mentions.tsx` | Desktop/Mobile 共用的安全 GFM、图标、头像与身份胶囊（迷你头像 + 成员色姓名，`@提及` 经 `IdentityScope` 渲染） |
 | `web/lib/chatModel.ts`、`format.ts`、`avatars.ts`、`mentions.ts` | 房间/消息投影（连续多收件人同内容群发合并为单条 `mergedTo` 条目；成员私有模型文本仅在本人房间的跟踪视图显示）、文案派生、头像偏好与成员身份/`@` 别名分词 |
+| [`web/lib/attachments.ts`](../../src/presentation/web/lib/attachments.ts) | 跨端附件版本键、可预览类型判断、纯附件占位与 UTF-8 文本预览。具体读取、权限校验与缓存隔离由各端负责 |
 | [`web/lib/modelTypes.ts`](../../src/presentation/web/lib/modelTypes.ts)、[`modelProfileFields.ts`](../../src/presentation/web/lib/modelProfileFields.ts)、`modelDraft.ts`、`mobileModelDraft.ts` | 双端共用模型组类型、端点、别名继承及数值校验；只有桌面桥接保证返回文件路径。桌面高级字段与移动端脱敏草稿分别转换 |
 | `web/components/ErrorBoundary.tsx` | 共用渲染错误边界 |
 | [`copy/index.ts`](../../src/presentation/copy/index.ts)、`copy/words.ts`、`copy/faces.ts` | 共享前端词包；`buildWords(lang, labels = {})` 仅按语言与可选角色显示名构造，只服务展示，Web 不反向依赖 TUI |
@@ -66,8 +67,8 @@ presentation/copy/ → TUI 与 Web 展示
 
 - `rootId(view)` 优先读取 `RunView.rootId`。成员快照中匹配的 `rootId` 和明确 `parentId: null` 的 `minion.spawn` 可确认领队。仅回放尾部事件时，首个活动成员可能是普通成员；续跑的 `runtime.start.minionId` 也可能是定向收件人。
 - `RunView.sessionTouchedFiles` 仅记录会话快照提供的文件并集，不代表任一成员的写入。`getTouchedFileOwners(view)` 合并它与各 `Member.touchedFiles`，以 `/` 分隔的路径为键，成员 ID 列表为空表示作者未知。写入和编辑只在成功时归属，优先采用 `artifactPath`、结构化参数的 `path` 或旧 LAN 路径预览，不拆分显示摘要中的空格或冒号。
-- `ConvItem.messageId` 对齐 `mailbox.send` / `user.message` 与 `userMessages[].id`，保持跨轮回放幂等，同文异 ID 分别保留。旧日志缺 ID 时只能按来源、文本和出现次数兼容。`ActiveQuestion.actorIds` 记录全部提问者，`actorId` 仍指首位，三端通过 `getAskerIds(view)` 读取。`runtime.persistence_error` 即使是临时事件或到达时已收到 `runtime.complete`，也会将视图切为停止并显示原因。
-- 事件与快照共用会话窗口（超过 4256 条时裁掉最早 256 条）。只回放事件尾部或已裁剪时，`userMessages` 以最后一个命中窗口的 ID 为界：已知回复原位补附件，只追加其后缺失的回复，不把旧回复当作最新消息。没有重叠 ID 时按快照顺序恢复最近的回复。
+- `ConvItem.messageId` 对齐 `mailbox.send` / `user.message` 与 `userMessages[].id`，保持跨轮回放幂等，同文异 ID 分别保留。旧日志缺 ID 时按来源、文本和出现次数兼容；两边均有附件时还要求附件顺序、版本与展示元数据一致。`ActiveQuestion.actorIds` 记录全部提问者，`actorId` 仍指首位，三端通过 `getAskerIds(view)` 读取。`runtime.persistence_error` 即使是临时事件或到达时已收到 `runtime.complete`，也会将视图切为停止并显示原因。
+- 事件与快照共用会话窗口（超过 4256 条时裁掉最早 256 条）。只回放事件尾部或已裁剪时，`userMessages` 以最后一个命中窗口的 ID 为界：已知回复补附件时保持位置和序号，替换对应行和数组以刷新列表及筛选缓存，只追加其后缺失的回复，不把旧回复当作最新消息。没有重叠 ID 时按快照顺序恢复最近的回复。
 - `Member.waitState` 仅投影当前有效等待。`waitReported` 是 `waitTargets` 减 `waitingFor` 的已结算集合。`wait.failed` 有剩余活边时继续等待，`suspended` 的故障恢复边不阻塞管理者。`runtime.deadlock` 的 `unresolved` 表示工作未决。仅回放历史事件时保留 `no_delivery` 的未发信提示。
 - `Member.pendingMail` 可在运行、等待或手动暂停时非零，不据此改写运行时状态。`minion.sleep` / `minion.wake.end` 与 `minions[]` 提供 `status`、`retryable`，重试入口只在 `retryable === true` 时开放。瘦快照省略 `pendingMessages` 或 `waitStates` 时，不清除事件流中仍有效的计数或等待边。
 
@@ -81,6 +82,8 @@ presentation/copy/ → TUI 与 Web 展示
 
 - 消息展示依据显式通信记录，不从普通正文、运行结束或工具结果推断提问、交付或进展。姓名、消息原文、收件人、路由、真实状态与错误保留；历史问题继续通过实际问题与提问者路由回答。
 
+- `ConvItem.attachments` 仅投影图片或文本附件的元数据。只有带附件且正文恰为 `[Attached image]` 或 `[Attachments]` 的消息才隐藏占位，保留原始事件与 `view.goal`。`attachmentOnlyText` 生成的纯附件协议占位与运行时一致，不随语言切换。`buildRoomFeed` 的 `attachment` 筛选仍遵守房间及收件人范围，搜索覆盖附件名、备注、URI 与 MIME；同文群发仅在 `sameAttachments` 一致时合并。`quoteExcerpt` 保留最多 100 字符的文字和附件名摘要，不附带文件；会话预览可翻译，发出的引用不使用界面词包。
+- `attachmentVersion` 按 URI 与 SHA-256 标识同一工作区内的内容，不因名称或备注变化而重读；各端另加工作区或连接作用域。`isSupportedAttachment` 支持 PNG、JPEG、GIF、WebP 和已暂存的纯文本，工作区旧图片必须有版本摘要。`previewAttachmentText` 只解码前 256 KiB，省略截断处的半个 UTF-8 字符并返回 `truncated` 标志，不改变原始文件。
 - `cacheHitPercentages(view)` 返回累计输入缓存命中率 `overall` 和可选的最近一次 `latest`（整数百分比），无上报或无输入时为 `undefined`。`fmtCacheHit` 复用同一计算。
 - [`memberActivity(view, member)`](../../src/presentation/web/lib/format.ts) 返回 `tone`、短标签 `badge`、补充 `detail`、独立邮箱计数 `pending` 与合并 `text`；`memberStatusText` 取同一 `text`。依据进行中的工具、模型请求/压缩、最新流式片段**类型**展示动作，不展示片段正文、命令参数、错误或备注。不用运行结束推断某个成员已交付；无明确对象的 `waiting` 不表示待用户回复。模型队列位置仅指入队时的位置，不等同于普通待调度。
 - [`canAnswerInRoom(view, room)`](../../src/presentation/web/lib/chatModel.ts) 仅在有待答问题时允许从收件箱、群聊或实际提问成员的房间答复；旧快照缺提问人时回退主成员房间。`questionKey(view)` 结合会话、问题时间、正文与全部提问者作内存中的草稿/提交校验，无待答问题时为空串。
