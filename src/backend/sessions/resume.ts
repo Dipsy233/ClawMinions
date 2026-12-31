@@ -1,5 +1,6 @@
-import { open, readFile, stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { scanPersistedEvents } from '../../adapters/telemetry/index.js';
 import type { JsonObject, RuntimeEvent } from '../../core/types/index.js';
 import { resolveRunDirectory } from '../../runs/index.js';
 
@@ -11,29 +12,15 @@ export async function readEventsFromDisk(
   fallbackRunId: string,
   maxEvents?: number,
 ): Promise<{ events: RecordedEvent[]; lastSeq: number }> {
-  const file = await open(join(dir, 'events.jsonl'), 'r').catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return undefined;
-    throw error;
-  });
-  if (!file) return { events: [], lastSeq: 0 };
   const limit = maxEvents === undefined ? Infinity : Math.max(0, Math.floor(maxEvents));
   const events: RecordedEvent[] = [];
   let lastSeq = 0;
   let oldest = 0;
-  for await (const line of file.readLines()) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    let item: RecordedEvent;
-    try {
-      item = JSON.parse(trimmed) as RecordedEvent;
-    } catch {
-      continue; // A partial line must not prevent recovery of other events.
-    }
-    if (!item || typeof item !== 'object' || typeof item.type !== 'string' || item.ephemeral === true) continue;
+  await scanPersistedEvents(dir, item => {
     lastSeq = typeof item.seq === 'number' && Number.isSafeInteger(item.seq) && item.seq > lastSeq
       ? item.seq
       : lastSeq + 1;
-    if (!limit) continue;
+    if (!limit) return;
     const event = { ...item, runId: item.runId || fallbackRunId, seq: lastSeq };
     if (events.length < limit) events.push(event);
     else {
@@ -41,7 +28,7 @@ export async function readEventsFromDisk(
       events[oldest] = event;
       oldest = (oldest + 1) % limit;
     }
-  }
+  });
   return { events: oldest ? events.slice(oldest).concat(events.slice(0, oldest)) : events, lastSeq };
 }
 

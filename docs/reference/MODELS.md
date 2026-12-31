@@ -18,18 +18,18 @@
 
 ### 1.1 四大原生协议与配置规则
 
-同一 `models` 配置中不同别名可混用不同 `protocol`（忽略大小写/连字符，默认 `openai-chat`）。配置校验、请求和模型目录查询共用 [`normalizeModelProtocol` 和 `defaultBaseUrl`](../../src/shared/model-protocol.ts)：
+同一 `models` 配置中不同别名可混用不同 `protocol`（忽略大小写、空白及 `_`、`/`、`-`，默认 `openai-chat`）。配置校验、请求和模型目录查询共用 [`normalizeModelProtocol` 和 `defaultBaseUrl`](../../src/shared/model-protocol.ts)：
 
 | 规范 `protocol` | 兼容别名 | 默认 `baseUrl` | 端点补全与协议特性 |
 | :--- | :--- | :--- | :--- |
-| `openai-chat` | `openaichat`, `openai-completions`, `chat-completions` | `https://api.openai.com/v1` | 补 `/chat/completions`；`thinkingLevel` 写入 `thinkingField ?? 'reasoning_effort'`；重放 `reasoning_content` |
+| `openai-chat` | `openaichat`, `openai-completions`, `openai-chat-completions`, `chat-completions` | `https://api.openai.com/v1` | 补 `/chat/completions`；`thinkingLevel` 写入 `thinkingField ?? 'reasoning_effort'`；重放 `reasoning_content` |
 | `openai-responses` | `openairesponses`, `responses` | `https://api.openai.com/v1` | 补 `/responses`；`store: false`；工具显式 `strict: false`；`reasoning: { effort, summary: 'auto' }` 并重放推理项 |
 | `anthropic-messages` | `anthropicmessages`, `anthropic` | `https://api.anthropic.com/v1` | 补 `/v1/messages`（避免双 `/v1`）；`max_tokens` 默认 `8192`；自动加 `cache_control: ephemeral`（`requestOptions.cacheControl: false` 可关）；`thinkingLevel` 支持 `adaptive`/`minimal`/`light`/`low`/`medium`/`high`/`xhigh`/`max`（16384）或 `>= 1024` 整数，并重放带签名思考块 |
 | `google-gemini` | `googlegemini`, `google-generative-ai`, `gemini`, `google` | `https://generativelanguage.googleapis.com/v1beta` | 补 `/models/<id>:streamGenerateContent?alt=sse`（非流式 `:generateContent`）；剥离 Schema `$schema`/`additionalProperties`；重放 `thought` 与 `thoughtSignature` |
 
 - **凭据与头**：优先 `apiKey`，为空或省略时读 `process.env[apiKeyEnv]`（不默认读 `OPENAI_API_KEY`）；自定义 `headers` 按 key 优先覆盖默认鉴权头（`Bearer` / `x-api-key` / `x-goog-api-key`）。`redactSecrets` 自动脱敏错误信息中的密钥。
-- **流式与重试**：默认 `stream: true`，文本/推理/工具名与参数增量通过 `onDelta({ kind: 'text' | 'thinking' | 'tool', text })` 回调；每次尝试受 `AbortSignal.any([caller, requestTimeoutMs=300000, streamIdleTimeoutMs=90000])` 约束。HTTP `408/409/425/429/500-599`、网络错误、超时/流假死、空响应触发指数退避重试（默认 `maxRetries: 2`，`retryBaseDelayMs: 1000`，`maxRetryDelayMs: 30000`，遵循 `Retry-After` 且封顶 `maxRetryDelayMs`；含 HTML 错页摘要）。配额不足、4xx、截断（`length`/`max_output_tokens`/`max_tokens`/`MAX_TOKENS`）不重试；截断抛出 `ModelRequestError(kind='length')` 并保留已解析 `usage`。
-- **SSE 解析**：流式读取与整段文本共用[分帧器](../../src/adapters/llm/transport.ts)，支持跨块 UTF-8、CR/LF/CRLF 及多行 `data:`，兼容部分供应商在连续 JSON 对象之间省略空行。
+- **流式与重试**：默认 `stream: true`，文本/推理/工具名与参数增量通过 `onDelta({ kind: 'text' | 'thinking' | 'tool', text })` 回调；每次尝试受 `AbortSignal.any([caller, requestTimeoutMs=300000, streamIdleTimeoutMs=90000])` 约束。HTTP `408/409/425/429/500-599`、网络错误、超时/流假死、空响应触发指数退避重试（默认 `maxRetries: 2`，`retryBaseDelayMs: 1000`，`maxRetryDelayMs: 30000`，本地退避封顶 `maxRetryDelayMs`；若服务端 `Retry-After` 超过此上限，直接报错而不提前重试）。默认不重试配额不足和其他 4xx；HTTP 响应头 `x-should-retry: true/false` 可覆盖状态码与正文判定。截断（`length`/`max_output_tokens`/`max_tokens`/`MAX_TOKENS`）不重试；截断抛出 `ModelRequestError(kind='length')` 并保留已解析 `usage`。
+- **SSE 解析**：流式读取与整段文本共用[分帧器](../../src/adapters/llm/transport.ts)，支持跨块 UTF-8、CR/LF/CRLF 及多行 `data:`，兼容部分供应商在连续 JSON 对象之间省略空行。四协议[共用帧解码与首 token 通知](../../src/adapters/llm/protocols/sse.ts)，空增量不触发通知；Chat 工具调用 ID 可单独标记首 token，但不作为工具内容展示。`[DONE]` 能停止读取，不代表所有协议都已完成。
 - **流结束校验**：SSE 提前 EOF（已有增量但没有协议完成状态）按可重试连接错误处理，不返回半截响应。Chat 接受 `finish_reason` 或 `[DONE]`；Anthropic 要求 `message_stop`；Responses 要求 `response.completed` / `response.done` / `response.incomplete`，扁平或嵌套 `error` 帧立即终止读取，不接受后续完成帧；Gemini 接受 `finishReason` 或 prompt 拦截反馈，不要求 `[DONE]`。流读取结束或解析失败会取消响应 reader。流结束并不表示工具可执行：JSON 与 SSE 均拒绝显式非成功终态（包括 Responses 的取消、未完成、输出项状态异常，以及仅有 `output_item.added`、无已完成调用的回退结果），不向 Runner 返回任何部分工具批次。限长和安全拦截按各协议单独报错；兼容未提供状态字段的网关。
 - **Wire 工具名与云端用量**：满足 `/^[a-zA-Z0-9_-]{1,64}$/` 原样发送；含 `.` 等字符先转为 `__` 短名，碰撞或超长回退 `claw_<sha256前56位>`。用量按云端返回严格归一化（`Anthropic` 自动合入缓存读写 token 到 `inputTokens`；未返回缓存字段则 `cachedInputTokens` 保持 `undefined`）。
 

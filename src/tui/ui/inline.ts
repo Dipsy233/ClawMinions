@@ -1,33 +1,32 @@
 import { attachmentPlaceholder } from '../../core/types/index.js';
+import { syncTerminalSignals } from './terminal-signals.js';
 import { PromptDraft } from './prompt-draft.js';
 import type {
   RecentRunSummary,
 } from '../../runs/index.js';
-import type { PluginSlashCommand } from '../../plugins/index.js';
 import { rootId, type RunView, type Store } from '../../presentation/view/index.js';
 import type { RunSource } from '../source/types.js';
 import type { UiSkin } from '../skin/types.js';
 import { saveUserPreference } from '../skin/loader.js';
-import { createStyler, type Styler } from '../term/ansi.js';
+import { createStyler } from '../term/ansi.js';
 import { InlineScreen } from '../term/inline-screen.js';
 import { KeyParser, type KeyEvent } from '../term/keys.js';
 import type { WordKey } from '../i18n/words.js';
 import { actorName, t } from './format.js';
 import type { PanelId } from './top-bar.js';
-import { nextThemeName, runTuiApp, windowTitle } from './controller.js';
+import { runTuiApp } from './controller.js';
 import { renderExitReceipt } from './receipt.js';
 import { shouldAutoCheckUpdates } from '../../updates/index.js';
 
-import { findCommand, buildSuggestions, defaultSelection, type SuggestionContext } from './inline-suggestions.js';
+import { buildSuggestions, defaultSelection, type SuggestionContext } from './inline-suggestions.js';
 import { runSlashCommand, type InlineCommandHost } from './inline-commands.js';
 import {
-  inlineVisible, isBlock, renderInlineItem, renderInlineHeader, renderHelp, renderLiveRegion,
+  inlineVisible, isBlock, renderInlineItem, renderInlineHeader, renderLiveRegion,
   scanWorkspacePaths,
 } from './inline-render.js';
 import {
   detectDroppedImagePath,
   formatAttachmentChip,
-  formatAttachmentChipsLine,
   stageClipboardAttachment,
   type ClipboardImageResult,
 } from './attachments.js';
@@ -159,18 +158,11 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
   };
 
   const syncSignals = (v: RunView) => {
+    syncTerminalSignals(screen, v, skin, prevStatus);
     if (v.status !== prevStatus) {
-      if (v.status === 'waiting' && skin.behavior.bellOnQuestion) screen.bell();
       if (v.status === 'completed' || v.status === 'stopped') refreshRecentRuns();
       prevStatus = v.status;
     }
-    if (skin.behavior.osc7501Status) {
-      if (v.status === 'running') screen.setProgramStatus('working', v.goal);
-      else if (v.status === 'waiting') screen.setProgramStatus('blocked', v.question?.text);
-      else if (v.status === 'completed') screen.setProgramStatus('done', v.goal);
-      else if (v.status === 'stopped') screen.setProgramStatus('error', v.stopReason);
-    }
-    if (skin.behavior.windowTitle) screen.setWindowTitle(windowTitle(v, skin));
     const spin = v.status === 'running';
     if (spin && !spinTimer) spinTimer = setInterval(() => { frame++; paint(); }, 180);
     else if (!spin && spinTimer) { clearInterval(spinTimer); spinTimer = undefined; }

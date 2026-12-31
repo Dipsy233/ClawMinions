@@ -6,6 +6,7 @@ import {
   type Actor,
 } from './actor.js';
 import { evaluateTokenBudget } from './budget-routing.js';
+import { RuntimeCatalog } from './catalog.js';
 import type { RuntimeContext, RuntimePhase } from './context.js';
 import { executeActorWake } from './executor.js';
 import { canActorOwnGate, gateEventData, mergeAcceptanceGates } from './gates.js';
@@ -43,10 +44,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
   readonly actors = new Map<string, Actor>();
   readonly active = new Map<string, Promise<void>>();
   readonly limits: Required<RuntimeLimits>;
-  validModels?: Set<string>;
-  defaultModel?: string;
-  modelHints?: Record<string, string>;
-  availableSkills?: Array<{ name: string; description: string }>;
+  readonly catalog = new RuntimeCatalog();
   readonly usage: Usage = zeroUsage();
   readonly actorUsage = new Map<string, Usage>();
   readonly deliveryAttempts = new Map<string, number>();
@@ -81,10 +79,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     this.limits = resolveRuntimeLimits(options.limits);
     this.mail.add(USER_CONTACT_ID);
     this.registry = new CapabilityRegistry(options.capabilities, options.defaultSend);
-    if (options.validModels?.length) this.validModels = new Set(options.validModels);
-    if (options.defaultModel?.trim()) this.defaultModel = options.defaultModel.trim();
-    if (options.modelHints && Object.keys(options.modelHints).length) this.modelHints = { ...options.modelHints };
-    if (options.availableSkills?.length) this.availableSkills = options.availableSkills.map(s => ({ ...s }));
+    this.catalog.update(options);
     this.concurrencyScope = options.concurrencyScope ?? 'wake';
   }
 
@@ -111,48 +106,10 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     const nextLimits = patch.limits && mergeRuntimeLimits(this.limits, patch.limits);
     const limitsChanged = nextLimits && (Object.keys(nextLimits) as (keyof RuntimeLimits)[])
       .some(key => nextLimits[key] !== this.limits[key]);
-    if (patch.validModels !== undefined) {
-      this.validModels = patch.validModels.length ? new Set(patch.validModels) : undefined;
-    }
-    if (patch.defaultModel !== undefined) {
-      this.defaultModel = patch.defaultModel.trim() || undefined;
-    }
-    if (patch.modelHints !== undefined) {
-      this.modelHints = Object.keys(patch.modelHints).length ? { ...patch.modelHints } : undefined;
-    }
-    if (patch.availableSkills !== undefined) {
-      this.availableSkills = patch.availableSkills.length ? patch.availableSkills.map(s => ({ ...s })) : undefined;
-    }
-    const modelEvents: RuntimeEvent[] = [];
-    if (patch.defaultModel) {
-      for (const actor of this.actors.values()) {
-        if (actor.minion.status === 'retired') continue;
-        // Resolve each live actor's model against the new profile aliases:
-        // - If the new profile has a matching alias (exact or case-insensitive), keep/canonicalize to that alias;
-        // - Otherwise fall back to the new profile's defaultModel.
-        let nextModel: string | undefined;
-        if (this.validModels?.size) {
-          if (this.validModels.has(actor.minion.model)) {
-            nextModel = actor.minion.model;
-          } else {
-            const lower = actor.minion.model.toLowerCase();
-            const ciMatch = [...this.validModels].find(alias => alias.toLowerCase() === lower);
-            nextModel = ciMatch ?? patch.defaultModel;
-          }
-        } else if (patch.syncAllModels === true || actor.minion.id === this.root) {
-          nextModel = patch.defaultModel;
-        }
-        if (nextModel && actor.minion.model !== nextModel) {
-          actor.minion.model = nextModel;
-          modelEvents.push({
-            type: 'minion.configured',
-            minionId: actor.minion.id,
-            model: nextModel,
-            data: { fields: ['model'], model: nextModel },
-          });
-        }
-      }
-    }
+    this.catalog.update(patch);
+    const modelEvents = patch.defaultModel
+      ? this.catalog.syncModels(this.actors.values(), this.root, patch.defaultModel, patch.syncAllModels)
+      : [];
     if (limitsChanged) {
       Object.assign(this.limits, nextLimits);
       const used = this.budgetTokens();
@@ -808,7 +765,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     return actor;
   }
   validateSpec(spec: GrantedSpec): void {
-    validateMinionSpec(spec, { registry: this.registry, validModels: this.validModels });
+    validateMinionSpec(spec, { registry: this.registry, validModels: this.catalog.validModels });
   }
   assertUniqueLiveName(name: string, excludeId?: string): void {
     const trimmed = name.trim();

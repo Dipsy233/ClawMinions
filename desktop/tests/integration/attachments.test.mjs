@@ -212,8 +212,6 @@ test('desktop attachment staging, reading, and RPC handlers stage files without 
     broadcastModelsUpdated: () => {},
     buildSnapshot: async () => ({}),
     loadRawRunSnapshot: async () => ({ events: [] }),
-    getProfileDirs: () => ({}),
-    readProfileDoc: async () => null,
     isWorker: true,
   });
 
@@ -264,7 +262,6 @@ test('desktop attachment staging, reading, and RPC handlers stage files without 
     getLanReady: () => ({}),
     refreshLanRecentRuns: async () => {},
     buildLanRunSnapshot: async () => ({}),
-    readProfileDoc: async () => null,
   });
 
   await assert.rejects(

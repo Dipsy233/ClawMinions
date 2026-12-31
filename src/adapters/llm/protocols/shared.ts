@@ -1,9 +1,6 @@
 import { createHash } from 'node:crypto';
 import { defaultBaseUrl, type ModelProtocol } from '../../../shared/model-protocol.js';
-import type {
-  CapabilityDefinition, ChatContentPart, ChatMessage, JsonObject, ModelConfig, ModelErrorKind,
-  ModelRequest, ModelResponse, ModelStreamDelta, ToolCall, Usage,
-} from '../../../core/types/index.js';
+import type { ChatMessage, JsonObject, ModelErrorKind, Usage } from '../../../core/types/index.js';
 
 export const isObject = (value: unknown): value is JsonObject =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -113,7 +110,7 @@ export function classifyHttpErrorKind(status: number | undefined, rawText: strin
 }
 
 export function assertNoProviderError(payload: JsonObject, secret?: string): void {
-  const errObj = payload.type === 'error' && payload.error !== undefined ? payload.error : payload.error;
+  const errObj = payload.error;
   if (errObj === undefined || errObj === null) return;
   const rawDetail = JSON.stringify(errObj).slice(0, 2000);
   const detail = redactSecrets(rawDetail, secret);
@@ -357,11 +354,4 @@ export function safeParseArgsObject(raw: string): JsonObject {
     if (isObject(parsed)) return parsed;
   } catch { /* fallback for folded or malformed historic arguments */ }
   return {};
-}
-
-
-export interface ProtocolSseAccumulator {
-  /** Returns true when stream reached an explicit terminal frame (`[DONE]`, `message_stop`, `response.completed`). */
-  onData(data: string, eventName?: string): boolean;
-  finalize(): JsonObject;
 }

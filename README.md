@@ -23,7 +23,9 @@ npm install -g clawminions
 clawminions
 ```
 
-Type `/exit` to return to the shell. In `~/.clawminions/models/`, copy the generated `example.json` to `default.json` unless `default.json` already exists. Set the protocol, base URL, API key, and model IDs in `default.json`, then run:
+Type `/exit` to return to the shell. For a fresh setup, copy `example.json` to `default.json` in `~/.clawminions/models/`. Set `protocol`, `baseUrl`, `apiKey` and `model` for your provider. Check the `model` fields under `models` too: they override the top-level model ID.
+
+If you already have a profile, use it directly. `--model` takes the profile filename without its extension (`default` for `default.json`), not the provider’s model ID:
 
 ```bash
 clawminions --model default "Build a searchable documentation homepage for this project"

@@ -132,16 +132,7 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
       const expandedCaps = runtime.registry.memberGrants(grants);
       runtime.registry.validate(expandedCaps);
       const status = raw.status === 'retired' ? 'retired' : raw.status === 'failed' ? 'failed' : 'idle';
-      let model = raw.model;
-      if (status !== 'retired' && runtime.validModels?.size && !runtime.validModels.has(model)) {
-        const lower = model.toLowerCase();
-        const ciMatch = [...runtime.validModels].find(alias => alias.toLowerCase() === lower);
-        if (ciMatch) {
-          model = ciMatch;
-        } else if (runtime.defaultModel && runtime.validModels.has(runtime.defaultModel)) {
-          model = runtime.defaultModel;
-        }
-      }
+      const model = status === 'retired' ? raw.model : runtime.catalog.restoreModel(raw.model);
       const minion: Minion = { ...structuredClone(raw), model, capabilities: expandedCaps, status };
       minion.history ??= [];
       // Never trust the UI projection or legacy private assistant text as runtime state.

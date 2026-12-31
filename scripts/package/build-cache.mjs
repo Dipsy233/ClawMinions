@@ -96,8 +96,9 @@ export function frontendBuildCache(rootDir, app) {
   const stamp = join(rootDir, '.clawminions-cache', `${app}-frontend.json`);
   const inputs = ['src', 'public', 'index.html', 'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts']
     .map(file => `${app}/${file}`);
-  // Mobile tsc also checks its integration tests, which import the TUI and backend types.
-  const shared = app === 'mobile' ? ['src', 'mobile/capacitor.config.ts'] : ['src/presentation', 'src/shared'];
+  if (app === 'mobile') inputs.push('mobile/capacitor.config.ts');
+  // Both web clients consume the same shared source boundary, not the CLI or backend.
+  const shared = ['src/presentation', 'src/shared/model-protocol.ts'];
   const env = [process.version, process.env.NODE_ENV ?? 'production'];
   // desktop/vite.config.ts switches minification and sourcemaps on this flag.
   if (app === 'desktop') env.push(String(Boolean(process.env.TAURI_ENV_DEBUG)));

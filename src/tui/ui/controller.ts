@@ -1,10 +1,11 @@
 import { attachmentPlaceholder } from '../../core/types/index.js';
+import { syncTerminalSignals } from './terminal-signals.js';
 import { PromptDraft } from './prompt-draft.js';
-import { getAskerIds, rootId, type RunView, type Store } from '../../presentation/view/index.js';
+import { getAskerIds, rootId, type Store } from '../../presentation/view/index.js';
 import type { RunSource } from '../source/types.js';
 import type { UiSkin } from '../skin/types.js';
 import {
-  createKaomojiAvatarProvider, listThemeNames, lookupTheme, NONE_AVATAR_PROVIDER,
+  createKaomojiAvatarProvider, nextThemeName, lookupTheme, NONE_AVATAR_PROVIDER,
 } from '../skin/presets.js';
 import { createStyler, type Styler } from '../term/ansi.js';
 import { KeyParser, type KeyEvent } from '../term/keys.js';
@@ -32,22 +33,6 @@ const FILTERS: readonly TreeFilter[] = ['all', 'active', 'attention', 'retired']
 const AVATAR_CYCLE = ['kaomoji', 'none'] as const;
 /** Single-key shortcuts; any other printable key starts typing a message when input is possible. */
 const SHORTCUT_KEYS = new Set(['i', 'q', 'a', 'T', 'o', 'f', 'g', 'G', 't']);
-
-export function windowTitle(v: RunView, skin: UiSkin): string {
-  const prefix = v.status === 'waiting'
-    ? t(skin, 'title.waiting')
-    : v.status === 'completed'
-      ? t(skin, 'title.done')
-      : v.status === 'running'
-        ? t(skin, 'title.running')
-        : '';
-  return `${prefix}ClawMinions${v.goal ? ' · ' + v.goal.slice(0, 32) : ''}`;
-}
-
-export function nextThemeName(current: string): string {
-  const names = listThemeNames();
-  return names[(names.indexOf(current) + 1) % names.length]!;
-}
 
 export interface TuiAppOptions {
   store: Store;
@@ -134,8 +119,9 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
     }, 2200);
   };
 
-  const syncSpinTimer = () => {
-    const shouldSpin = store.getSnapshot().view.status === 'running';
+  const syncSignals = () => {
+    const v = store.getSnapshot().view;
+    const shouldSpin = v.status === 'running';
     if (shouldSpin && !spinTimer) {
       spinTimer = setInterval(() => {
         frame++;
@@ -145,21 +131,8 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
       clearInterval(spinTimer);
       spinTimer = undefined;
     }
-  };
-
-  const syncTerminalSignals = () => {
-    const v = store.getSnapshot().view;
-    if (v.status !== prevStatus) {
-      if (v.status === 'waiting' && skin.behavior.bellOnQuestion) screen.bell();
-      prevStatus = v.status;
-    }
-    if (skin.behavior.osc7501Status) {
-      if (v.status === 'running') screen.setProgramStatus('working', v.goal);
-      else if (v.status === 'waiting') screen.setProgramStatus('blocked', v.question?.text);
-      else if (v.status === 'completed') screen.setProgramStatus('done', v.goal);
-      else if (v.status === 'stopped') screen.setProgramStatus('error', v.stopReason);
-    }
-    if (skin.behavior.windowTitle) screen.setWindowTitle(windowTitle(v, skin));
+    syncTerminalSignals(screen, v, skin, prevStatus);
+    prevStatus = v.status;
   };
 
   const canAnswerQuestion = (): boolean => {
@@ -305,8 +278,7 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
     );
 
     const unsubStore = store.subscribe(() => {
-      syncSpinTimer();
-      syncTerminalSignals();
+      syncSignals();
       paint();
     });
 
@@ -528,8 +500,7 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
       return false;
     }
 
-    syncSpinTimer();
-    syncTerminalSignals();
+    syncSignals();
     paint();
     if (!embedded) {
       void source.start(store.apply, store.hydrate);

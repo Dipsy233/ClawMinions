@@ -9,8 +9,8 @@
 import { createInterface } from 'node:readline';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { basename, join } from 'node:path';
+import { loadBridgeContext } from '../bootstrap.mjs';
 import {
   safeResolveRunDir,
   listGitChangedFiles,
@@ -23,9 +23,6 @@ import {
 } from '../lan/lan-projector.mjs';
 import { createBridgeRpcHandler } from '../rpc/rpc-handlers.mjs';
 import { readEventsFromDisk } from '../files/event-reader.mjs';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
 
 const rawStdoutWrite = process.stdout.write.bind(process.stdout);
 
@@ -50,60 +47,13 @@ console.log = (...args) => {
   process.stderr.write(`${args.map(String).join(' ')}\n`);
 };
 
-function parseWorkerArgs(argv) {
-  let workspace = process.cwd();
-  let cliEntry = '';
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === '--workspace' && argv[i + 1]) {
-      workspace = resolve(argv[++i]);
-    } else if (arg.startsWith('--workspace=')) {
-      workspace = resolve(arg.slice('--workspace='.length));
-    } else if (arg === '--cli-entry' && argv[i + 1]) {
-      cliEntry = resolve(argv[++i]);
-    } else if (arg.startsWith('--cli-entry=')) {
-      cliEntry = resolve(arg.slice('--cli-entry='.length));
-    }
-  }
-  return { workspace, cliEntry };
-}
-
-async function loadSdk(cliEntry) {
-  if (cliEntry) {
-    if (!existsSync(cliEntry)) {
-      throw new Error(`ClawMinions SDK entry not found: ${cliEntry}`);
-    }
-    return await import(pathToFileURL(cliEntry).href);
-  }
-  const candidates = [
-    process.env.CLAW_CLI_ENTRY,
-    process.env.CLAWMINIONS_SDK_PATH,
-    resolve(__dirname, '../../clawminions-sdk.mjs'),
-    resolve(__dirname, '../../src-tauri/resources/clawminions-sdk.mjs'),
-    resolve(__dirname, '../../../dist/index.js'),
-  ].filter(Boolean);
-
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) {
-      return await import(pathToFileURL(candidate).href);
-    }
-  }
-  throw new Error(
-    `ClawMinions SDK not found. Checked: ${candidates.join(', ')}. Run "npm run build" first.`,
-  );
-}
-
 async function replayRunEvents(runDir, runId) {
   const parsed = await readEventsFromDisk(runDir);
   if (parsed.length > 0) emitEventsBatched(parsed, true, runId || basename(runDir));
 }
 
 async function boot() {
-  const { workspace, cliEntry } = parseWorkerArgs(process.argv.slice(2));
-  const claw = await loadSdk(cliEntry);
-  if (typeof claw.openBackend !== 'function') {
-    throw new Error('ClawMinions SDK must export openBackend; CLI-only entries are not supported.');
-  }
+  const { workspace, claw } = await loadBridgeContext();
 
   const runWorkspaceWorker = async (bridge) => {
     const sessionId = () => basename(bridge.runDir || '') || '';
@@ -241,22 +191,6 @@ async function boot() {
         })
       : () => {};
 
-    const getProfileDirs = () => {
-      const globalDir = typeof claw.getGlobalClawDir === 'function' ? claw.getGlobalClawDir() : resolve('.clawminions');
-      const projectDir = typeof claw.getProjectClawDir === 'function'
-        ? claw.getProjectClawDir(bridge.workspace)
-        : join(bridge.workspace, '.clawminions');
-      return { globalDir, projectDir };
-    };
-
-    const readProfileDoc = async (filePath) => {
-      if (typeof claw.readModelProfileRaw === 'function') {
-        return await claw.readModelProfileRaw(filePath);
-      }
-      const rawText = await readFile(filePath, 'utf8');
-      return typeof claw.parseJsonc === 'function' ? claw.parseJsonc(rawText) : JSON.parse(rawText);
-    };
-
     const buildSnapshot = async ({ deferGit = false } = {}) => {
       const [recentRuns, gitFiles] = await Promise.all([
         bridge.listRecentRuns ? bridge.listRecentRuns().catch(() => []) : Promise.resolve([]),
@@ -324,8 +258,6 @@ async function boot() {
         broadcastModelsUpdated,
         buildSnapshot,
         loadRawRunSnapshot,
-        getProfileDirs,
-        readProfileDoc,
         isWorker: true,
       });
 

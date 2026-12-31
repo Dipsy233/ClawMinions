@@ -33,8 +33,8 @@
     - `stopMinion(targetRef, reason?)` 只合作式暂停指定成员，发 `minion.stopped`，不清除等待进度。系统控制信不越过用户暂停。
     - `retryMinion(targetRef)` 对可重试的成员清理损坏尾部并请求原地唤醒（`forceWake`），不注入伪造用户消息；等待用户答复、依赖未满足、正在执行或压缩、预算耗尽时拒绝。`beginRetryMinion(targetRef)` 将受理与完成分开，先返回 `{ minionId, completion }`。从 `stopped` 或 `completed` 重试时保留已有等待者；前者沿用本轮 `output` 和 `userMessages`，后者清空这两项。
     - `compactMinion(targetRef, { resumeAfter? })` 用法见 [Compact](../design/COMPACT.md)；停止、退役和重置历史会取消正在进行的压缩，`revision` 校验防止过期结果覆盖新状态。
-  - Runner 每次读取 `modelHints` 和 `availableSkills` 都拿到当前配置的独立副本（含各技能条目）；`updateConfig` 的修改在下次读取时可见。
-  - **模型方案热切换（`updateConfig`）**：切换激活模型方案时优先保留/归一至新方案中的同名别名（忽略大小写），无匹配别名时回退 `defaultModel`（无 `validModels` 列表且 `syncAllModels: true` 或为 `root` 时直接切至 `defaultModel`），并同步广播 `minion.configured`；`hydrate` 恢复历史运行若成员别名在新方案中失效，亦按同名优先 → `defaultModel` 迁移。
+  - **[模型与技能目录](../../src/core/runtime/catalog.ts)**：Runner 每次读取 `availableModels`、`modelHints` 和 `availableSkills` 都拿到当前配置的独立副本（含各技能条目）；`updateConfig` 的修改在下次读取时可见。
+  - **模型方案切换和恢复**：`updateConfig` 传入非空 `defaultModel` 时和 `hydrate` 恢复时，活成员优先保留完全匹配的别名，其次采用 `validModels` 中首个忽略大小写的匹配项；退役成员保留历史模型。热切换时，未匹配项改用传入的 `defaultModel`；若无别名列表，只切换 `root`（`syncAllModels: true` 时切换全部活成员）。模型发生变化的成员各发一条 `minion.configured`。恢复时，只有 `defaultModel` 在别名列表内才用它替换失效别名，否则保留原值。
 
 ---
 

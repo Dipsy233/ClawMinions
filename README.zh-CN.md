@@ -23,7 +23,9 @@ npm install -g clawminions
 clawminions
 ```
 
-输入 `/exit` 退出交互界面。在 `~/.clawminions/models/` 下，将生成的 `example.json` 复制为 `default.json`（已有则跳过复制）。在 `default.json` 中设置接口协议、接口地址、API Key 和模型 ID，然后运行：
+输入 `/exit` 退出交互界面。首次配置时，在 `~/.clawminions/models/` 下将 `example.json` 复制为 `default.json`，按服务商要求填写 `protocol`、`baseUrl`、`apiKey` 和 `model`。注意检查 `models` 下各项的 `model` 字段，它们会覆盖顶层模型 ID。
+
+已有配置可直接使用。`--model` 接受的是不带扩展名的配置文件名（如 `default.json` 对应 `default`），不是服务商的模型 ID：
 
 ```bash
 clawminions --model default "给这个项目做一个带搜索功能的文档首页"

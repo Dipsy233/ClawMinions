@@ -18,6 +18,7 @@ import type {
   Usage,
 } from '../types/index.js';
 import type { Actor } from './actor.js';
+import type { RuntimeCatalog } from './catalog.js';
 import type { GrantedSpec } from './spec.js';
 
 export type RuntimePhase = 'running' | 'waiting' | 'completed' | 'stopped';
@@ -39,10 +40,7 @@ export interface RuntimeContext {
   readonly interrupted: Set<string>;
   readonly gatesByOwner: Map<string, AcceptanceGate>;
   readonly askingActors: string[];
-  validModels?: Set<string>;
-  defaultModel?: string;
-  modelHints?: Record<string, string>;
-  availableSkills?: Array<{ name: string; description: string }>;
+  readonly catalog: Pick<RuntimeCatalog, 'availableModels' | 'modelHints' | 'availableSkills' | 'restoreModel'>;
   readonly concurrencyScope: 'request' | 'wake';
   askingActor?: string;
   turns: number;

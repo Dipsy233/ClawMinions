@@ -20,4 +20,5 @@
 | 插件、MCP 与 Skill 扩展 | [reference/PLUGINS_EXTENSIONS.md](reference/PLUGINS_EXTENSIONS.md) | `ClawPluginAPI`、MCP 桥接、`SKILL.md` |
 | 测试归属与验证命令 | [reference/TESTING.md](reference/TESTING.md) | 按职责定位测试、Node 与浏览器入口、执行汇总与证据边界 |
 | 桌面端使用与打包 | [../desktop/README.md](../desktop/README.md) | React 19 前端、NDJSON 桥接与打包命令 |
+| 桌面与移动端 LAN 通信 | [LAN 传输契约](../desktop/bridge/lan/README.md) | 设备配对与撤销、HTTP RPC、会话路由与 SSE 回放 |
 | 移动端结构与构建 | [../mobile/README.md](../mobile/README.md) | Capacitor 7 + React 19 局域网移动端与 Android 构建 |

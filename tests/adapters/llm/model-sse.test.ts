@@ -17,6 +17,14 @@ for (const [protocol, text] of [
   ['openai-responses', responsesDelta],
   ['google-gemini', geminiDelta],
 ] as const) {
+  test(`${protocol}: stream observer reports the first token once, before nonempty deltas`, async () => {
+    const events: string[] = [];
+    const wire = 'data:   \n\n' + text.replace('partial', '') + text + text;
+    await assert.rejects(readSseResponse(streamResponse(wire), protocol, undefined, undefined,
+      () => events.push('first'), delta => events.push(`${delta.kind}:${delta.text}`)), /ended before/);
+    assert.deepEqual(events, ['first', 'text:partial', 'text:partial']);
+  });
+
   test(`${protocol}: EOF after a delta is a retryable connection failure`, async () => {
     await assert.rejects(readSseResponse(streamResponse(text), protocol), (error: any) => {
       assert.equal(error.retryable, true);
@@ -26,6 +34,21 @@ for (const [protocol, text] of [
     assert.throws(() => assembleSseText(text, protocol), /ended before/);
   });
 }
+
+test('SSE rejects malformed JSON and non-object data before processing deltas', async () => {
+  for (const [wire, error] of [['data: {\n\n', /invalid JSON/], [frame([]), /chunk must be an object/]] as const) {
+    assert.throws(() => assembleSseText(wire, 'openai-chat'), error);
+    await assert.rejects(readSseResponse(streamResponse(wire), 'openai-chat'), error);
+  }
+});
+
+test('Chat tool-call IDs mark TTFT without leaking into the tool preview', async () => {
+  const wire = frame({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1' }] } }] });
+  const events: string[] = [];
+  await assert.rejects(readSseResponse(streamResponse(wire), 'openai-chat', undefined, undefined,
+    () => events.push('first'), delta => events.push(delta.text)), /ended before/);
+  assert.deepEqual(events, ['first']);
+});
 
 test('partial tool arguments cannot be returned as a successful completion', async () => {
   const text = frame({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'write', arguments: '{"path":"a' } }] } }] });

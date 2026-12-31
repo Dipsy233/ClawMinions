@@ -1,12 +1,12 @@
 import type {
-  ChatContentPart, ChatMessage, JsonObject, ModelConfig, ModelRequest, ModelResponse, ModelStreamDelta,
+  ChatMessage, JsonObject, ModelConfig, ModelRequest, ModelResponse, ModelStreamDelta,
 } from '../../../core/types/index.js';
-import type { ProtocolSseAccumulator } from './shared.js';
+import type { ProtocolSseAccumulator } from './sse.js';
+export type { ProtocolSseAccumulator };
 import type { ModelProtocol } from '../../../shared/model-protocol.js';
 export {
   ModelRequestError, NON_RETRYABLE_BODY, applyProtocolHeaders, assertNoProviderError, buildWireMaps,
   classifyHttpErrorKind, emptyResponseError, isObject, redactSecrets, resolveProtocolEndpoint, retryableStatus,
-  type ProtocolSseAccumulator,
 } from './shared.js';
 import { buildOpenAIResponsesBody, createResponsesSseAccumulator, parseOpenAIResponsesPayload } from './responses.js';
 import { anthropicOutputLimit, ANTHROPIC_MAX_BASE64_BYTES, buildAnthropicMessagesBody, createAnthropicSseAccumulator, parseAnthropicPayload } from './anthropic.js';

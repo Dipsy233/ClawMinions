@@ -10,8 +10,24 @@ import {
   normalizeAddress,
   openRunStream,
   pairDevice,
+  parsePairingQueryParams,
   saveCredentials,
 } from './transport';
+
+test('parsePairingQueryParams auto-populates origin and 4-digit pairing code from QR scan URL', () => {
+  assert.deepEqual(
+    parsePairingQueryParams('?pair=8421', 'http://192.168.1.55:4318', ''),
+    { address: '192.168.1.55:4318', code: '8421', fromQr: true },
+  );
+  assert.deepEqual(
+    parsePairingQueryParams('?pair=9012&host=http://10.0.0.8:4318/', 'https://app.local', '127.0.0.1:4318'),
+    { address: '10.0.0.8:4318', code: '9012', fromQr: true },
+  );
+  assert.deepEqual(
+    parsePairingQueryParams('', 'http://192.168.1.55:4318', 'http://192.168.1.20:4318'),
+    { address: '192.168.1.20:4318', code: '', fromQr: false },
+  );
+});
 
 async function fixture(handler: RequestListener) {
   const server = createServer(handler);

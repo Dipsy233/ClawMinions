@@ -1,6 +1,6 @@
 # 终端界面与 CLI 交互前端参考
 
-零运行时依赖终端前端（[`src/tui/`](../../src/tui/index.ts)，29 个文件），通过 [`CliRuntimeBridge`](../../src/backend/contracts.ts) 与 `CliTuiHost` 接入。**所有文案、主题、头像与布局均只用于前端展示，绝不进入模型上下文或 `.clawminions` 账本。**
+零运行时依赖终端前端（[`src/tui/`](../../src/tui/index.ts)），通过 [`CliRuntimeBridge`](../../src/backend/contracts.ts) 与 `CliTuiHost` 接入。**所有文案、主题、头像与布局均只用于前端展示，绝不进入模型上下文或 `.clawminions` 账本。**
 
 > 运行状态数据层（`RunView`、`reduce`、`Store`、`state.json` 水合）已移至前端无关的 [`src/presentation/view/`](../../src/presentation/view/index.ts)，由终端与桌面端共用。详见 [PRESENTATION.md](PRESENTATION.md)。
 
@@ -15,15 +15,16 @@
 
 ---
 
-## 2. 模块分层（`src/tui/` 共 29 个文件）
+## 2. 模块分层（`src/tui/`）
 
 | 分层 | 文件 | 职责 |
 | :--- | :--- | :--- |
 | 入口 | [`index.ts`](../../src/tui/index.ts) | 公共导出、`launchCliTui`、`watchRunTui` 与 `--dump` |
-| 终端底座 | [`term/ansi.ts`](../../src/tui/term/ansi.ts), [`term/width.ts`](../../src/tui/term/width.ts), [`term/keys.ts`](../../src/tui/term/keys.ts), [`term/inline-screen.ts`](../../src/tui/term/inline-screen.ts), [`term/screen.ts`](../../src/tui/term/screen.ts) | 色深检测、CJK/Emoji 精确列宽、字素级 `LineEditor`（粘贴折叠/历史/`@文件`）、`inline` 滚动区驱屏与 `dashboard` 差分全屏（CSI 2026 + OSC 7501） |
-| 皮肤文案 | [`skin/types.ts`](../../src/tui/skin/types.ts), [`skin/presets.ts`](../../src/tui/skin/presets.ts), [`skin/loader.ts`](../../src/tui/skin/loader.ts), [`copy/words.ts`](../../src/presentation/copy/words.ts) | 4 套主题（`yellow` 默认 / `orange` / `pink` / `green`）、2 种头像（`kaomoji` 默认 / `none`）、`zh`/`en` 中性文案包与语言无关 `Phrase`；支持自定义 `AvatarProvider`，不识别的旧头像配置回退 `kaomoji`，其余偏好保持不变。**桌面端共用 `presentation/copy` 文案，`skin/presets` 属于终端展示层** |
+| 终端底座 | [`term/ansi.ts`](../../src/tui/term/ansi.ts), [`term/width.ts`](../../src/tui/term/width.ts), [`term/keys.ts`](../../src/tui/term/keys.ts), [`term/terminal-screen.ts`](../../src/tui/term/terminal-screen.ts), [`term/inline-screen.ts`](../../src/tui/term/inline-screen.ts), [`term/screen.ts`](../../src/tui/term/screen.ts) | 色深检测、CJK/Emoji 精确列宽、字素级 `LineEditor`（粘贴折叠/历史/`@文件`）、`inline` 滚动区驱屏与 `dashboard` 差分全屏（CSI 2026）；`TerminalScreen` 统一处理窗口标题与 OSC 7501 状态的编码、去重与退出清理 |
+| 皮肤文案 | [`skin/types.ts`](../../src/tui/skin/types.ts), [`skin/presets.ts`](../../src/tui/skin/presets.ts), [`skin/loader.ts`](../../src/tui/skin/loader.ts), [`i18n/words.ts`](../../src/tui/i18n/words.ts), [`copy/words.ts`](../../src/presentation/copy/words.ts) | 4 套主题（`yellow` 默认 / `orange` / `pink` / `green`）、2 种头像（`kaomoji` 默认 / `none`）、`zh`/`en` 中性文案包与语言无关 `Phrase`；支持自定义 `AvatarProvider`，不识别的旧头像配置回退 `kaomoji`，其余偏好保持不变。**桌面端共用 `presentation/copy` 文案，`skin/presets` 属于终端展示层** |
 | 终端专有模型 | [`model/tree.ts`](../../src/tui/model/tree.ts) | 用 `GlyphSet` 展平成员树，处理终端筛选与折叠；成员森林构建、子树统计和等待链检测重导出自 [`presentation/view`](../../src/presentation/view/index.ts) |
 | 数据源 | [`source/types.ts`](../../src/tui/source/types.ts), [`source/bridge-source.ts`](../../src/tui/source/bridge-source.ts), [`source/telemetry-source.ts`](../../src/tui/source/telemetry-source.ts) | `RunSource` 统一接口（含 `stageAttachment` 与各发送入口 `attachments` 透传）、同进程桥接、200ms 只读轮询 |
+| 状态提示 | [`ui/terminal-signals.ts`](../../src/tui/ui/terminal-signals.ts) | 两种布局共用 `RunView` 到窗口标题、OSC 状态和提问响铃的映射；仅进入等待状态时按配置响铃 |
 | 视图控制 | [`ui/inline.ts`](../../src/tui/ui/inline.ts), [`ui/inline-render.ts`](../../src/tui/ui/inline-render.ts), [`ui/inline-suggestions.ts`](../../src/tui/ui/inline-suggestions.ts), [`ui/inline-commands.ts`](../../src/tui/ui/inline-commands.ts), [`ui/prompt-draft.ts`](../../src/tui/ui/prompt-draft.ts), [`ui/attachments.ts`](../../src/tui/ui/attachments.ts), [`ui/markdown.ts`](../../src/tui/ui/markdown.ts), [`ui/controller.ts`](../../src/tui/ui/controller.ts), [`ui/top-bar.ts`](../../src/tui/ui/top-bar.ts), [`ui/format.ts`](../../src/tui/ui/format.ts), [`ui/chat-panel.ts`](../../src/tui/ui/chat-panel.ts), [`ui/tree-panel.ts`](../../src/tui/ui/tree-panel.ts), [`ui/stats-panel.ts`](../../src/tui/ui/stats-panel.ts), [`ui/diff-panel.ts`](../../src/tui/ui/diff-panel.ts), [`ui/receipt.ts`](../../src/tui/ui/receipt.ts) | `inline` 对话流 + `/` 命令 + 脉搏条、零依赖系统剪贴板读图/拖入图片路径识别与附件标签芯片渲染、Markdown 排版、四面板 `dashboard`（`Tab`/`Shift+Tab` 切换）、`git diff`/前 120 行预览与退出回执 |
 
 ---

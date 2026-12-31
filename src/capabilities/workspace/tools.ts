@@ -5,13 +5,13 @@ import type { AttachmentResolver, Capability, CapabilityContext, JsonObject } fr
 import { compilePathPattern } from './path-scope.js';
 import { WorkspaceTracker, computeFileDigest, digestAfterWrite, fingerprint, type WorkspaceTrackerPort } from './tracker.js';
 import { BoundedText, IGNORED_TREE_DIRS, MAX_SEARCH_CONCURRENCY, MAX_SEARCH_FILE_BYTES, RESERVED_DIRS, checkAbort, countLines, integer, isTempArtifact, notFound, textArg } from './text.js';
-import { atomicWriteUtf8, localPath, resolveLocalPath, resolveShell, withFileMutationQueue } from './fs.js';
+import { atomicWriteUtf8, localPath, resolveLocalPath, withFileMutationQueue } from './fs.js';
 import { attributeShellChanges, snapshotShellFiles } from './snapshot.js';
 import { createAttachmentStore } from '../../adapters/attachments/index.js';
 import { formatImageReadResult, isAttachmentUri } from './image.js';
 import { writableFile, prepareResolvedRead, renderSlice } from './read.js';
 import { applyTextEdit } from './edit.js';
-import { runShell } from './shell.js';
+import { runShell, shellEnvironmentSummary } from './shell.js';
 
 export function createWorkspaceCapabilities(options: {
   maxOutputChars?: number;
@@ -23,7 +23,7 @@ export function createWorkspaceCapabilities(options: {
   const timeout = integer(options.commandTimeoutMs, 120000, 'commandTimeoutMs');
   const tracker = options.tracker ?? new WorkspaceTracker();
   const attachments = options.attachments;
-  const shellLabel = resolveShell().label;
+  const shellLabel = shellEnvironmentSummary();
   const make = (
     name: string,
     legacySuffix: string,

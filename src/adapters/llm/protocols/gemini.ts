@@ -1,5 +1,5 @@
 import type {
-  CapabilityDefinition, ChatContentPart, ChatMessage, JsonObject, ModelConfig, ModelRequest, ModelResponse, ModelStreamDelta, ToolCall, Usage,
+  ChatContentPart, JsonObject, ModelConfig, ModelRequest, ModelResponse, ModelStreamDelta, ToolCall, Usage,
 } from '../../../core/types/index.js';
 import {
   isObject,
@@ -12,8 +12,9 @@ import {
   splitMediaToolText,
   parseDataUrl,
   safeParseArgsObject,
-  ProtocolSseAccumulator,
 } from './shared.js';
+import { createStreamObserver, decodeSseData, prematureStreamEnd, type ProtocolSseAccumulator } from './sse.js';
+
 // ============================================================================
 // 3. Google Gemini (`generateContent` / `streamGenerateContent?alt=sse`)
 // ============================================================================
@@ -368,8 +369,7 @@ export function createGeminiSseAccumulator(
   onDelta?: (delta: ModelStreamDelta) => void,
 ): ProtocolSseAccumulator {
   let chunks = 0;
-  let sawToken = false;
-  const markToken = (): void => { if (!sawToken) { sawToken = true; onFirstToken?.(); } };
+  const { markToken, emit } = createStreamObserver(onFirstToken, onDelta);
   let finishReason: string | undefined;
   let usageMetadata: unknown;
   let promptFeedback: unknown;
@@ -377,12 +377,9 @@ export function createGeminiSseAccumulator(
 
   return {
     onData(data: string): boolean {
-      const trimmed = data.trim();
-      if (!trimmed) return false;
-      if (trimmed === '[DONE]') return true;
-      let chunk: unknown;
-      try { chunk = JSON.parse(trimmed); } catch { throw new Error('Model stream returned invalid JSON'); }
-      if (!isObject(chunk)) throw new Error('Model stream chunk must be an object');
+      const chunk = decodeSseData(data);
+      if (!chunk) return false;
+      if (chunk === '[DONE]') return true;
       assertNoProviderError(chunk, secret);
       chunks++;
       if (chunk.usageMetadata !== undefined && chunk.usageMetadata !== null) {
@@ -400,9 +397,9 @@ export function createGeminiSseAccumulator(
           for (const part of cand.content.parts) {
             if (isObject(part)) {
               if (typeof part.text === 'string' && part.text) {
-                markToken();
-                onDelta?.({ kind: part.thought === true ? 'thinking' : 'text', text: part.text });
+                emit(part.thought === true ? 'thinking' : 'text', part.text);
               } else if (isObject(part.functionCall)) {
+                // Mark TTFT before encoding; skip argument serialization without a preview listener.
                 markToken();
                 const call = part.functionCall;
                 onDelta?.({ kind: 'tool', text: `${typeof call.name === 'string' ? call.name : ''}${JSON.stringify(call.args ?? {})}` });
@@ -417,7 +414,7 @@ export function createGeminiSseAccumulator(
     finalize(): JsonObject {
       if (chunks === 0) throw emptyResponseError(1);
       if (!finishReason && !(isObject(promptFeedback) && typeof promptFeedback.blockReason === 'string' && promptFeedback.blockReason)) {
-        throw new ModelRequestError('Model stream ended before finishReason', undefined, true, 1, undefined, undefined, undefined, undefined, 'connection');
+        throw prematureStreamEnd('finishReason');
       }
       return {
         candidates: [{

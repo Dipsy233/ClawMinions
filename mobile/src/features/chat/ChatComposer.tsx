@@ -12,7 +12,7 @@ import { IdentityTag } from '@claw-web/components/Mentions';
 import type { MobileDraftAttachment } from '../../types/lan';
 import { Avatar } from '@claw-web/components/Avatar';
 import { Icon } from '@claw-web/components/Icons';
-import type { ChatRoomId } from '../../components/MemberListScreen';
+import type { ChatRoomId } from './chatControls';
 
 type QuestionChoice = ReturnType<typeof extractQuestionChoices>[number];
 

@@ -21,6 +21,7 @@ test('sharing violations retry rename only; expiry and abort preserve the origin
   const { workspace, file, call } = await fixture(t);
   await fs.writeFile(file, 'original');
   const rename = fs.rename;
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
   let attempts = 0;
   let failures = Infinity;
   const abort = new AbortController();
@@ -32,10 +33,11 @@ test('sharing violations retry rename only; expiry and abort preserve the origin
     }
     return rename(from, to);
   });
-  syncBuiltinESMExports();
   try {
+    syncBuiltinESMExports();
+    Object.defineProperty(process, 'platform', { value: 'win32' });
     await assert.rejects(call('write', { content: 'lost' }), /locked/);
-    assert.ok(attempts > 1 && attempts < 10);
+    assert.equal(attempts, 5);
     failures = -1;
     await assert.rejects(call('write', { content: 'cancelled' }, abort.signal), /aborted/i);
     assert.equal(await fs.readFile(file, 'utf8'), 'original');
@@ -46,6 +48,7 @@ test('sharing violations retry rename only; expiry and abort preserve the origin
     assert.equal(attempts, 2);
     assert.equal(await fs.readFile(file, 'utf8'), 'committed');
   } finally {
+    Object.defineProperty(process, 'platform', platform);
     mock.mock.restore();
     syncBuiltinESMExports();
   }

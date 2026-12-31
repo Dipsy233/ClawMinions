@@ -12,7 +12,7 @@ import {
 import { actorLabel, extractQuestionChoices, memberStatusText, uiTerm } from '@claw-web/lib/format';
 import { inferMimeFromFilename, prepareImageForUpload, SUPPORTED_IMAGE_MIMES } from '@claw-web/lib/imageResize';
 import { useChatWindow } from './useChatWindow';
-import { mobileDelivery, submissionKey } from './chatControls';
+import { mobileDelivery, submissionKey, type ChatRoomId } from './chatControls';
 import {
   MAX_DRAFT_ATTACHMENTS, answerDraftKey, beginMobileDraftSend, buildMobileDraftKey, collectMobileAttachments,
   forwardMobileAttachments, releaseMobileAttachment, updateMobileDraft, useMobileDrafts,
@@ -20,7 +20,6 @@ import {
 import type { AttachmentLoader } from '../../lib/attachments';
 import { useMobileSettings } from '../settings/preferences';
 import type { AttachmentRef, ConnectionStatus, MobileDraftAttachment } from '../../types/lan';
-import type { ChatRoomId } from '../../components/MemberListScreen';
 import { ChatComposer } from './ChatComposer';
 import { ChatFeed } from './ChatFeed';
 import { ChatHeader } from './ChatHeader';

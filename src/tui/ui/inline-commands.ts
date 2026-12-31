@@ -5,14 +5,13 @@ import type {
 import type { Store } from '../../presentation/view/index.js';
 import type { RunSource } from '../source/types.js';
 import type { UiSkin } from '../skin/types.js';
-import { listThemeNames, lookupTheme } from '../skin/presets.js';
+import { listThemeNames, lookupTheme, nextThemeName } from '../skin/presets.js';
 import { withWords, type saveUserPreference } from '../skin/loader.js';
 import type { Styler } from '../term/ansi.js';
 import type { WordKey } from '../i18n/words.js';
 import { parseLanguage } from '../i18n/words.js';
 import { t } from './format.js';
 import type { PanelId } from './top-bar.js';
-import { nextThemeName } from './controller.js';
 import { renderHelp } from './inline-render.js';
 import { findCommand } from './inline-suggestions.js';
 import { formatAttachmentChip, normalizeDroppedImagePath, stageClipboardAttachment } from './attachments.js';

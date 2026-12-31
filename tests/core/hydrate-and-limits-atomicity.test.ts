@@ -59,29 +59,52 @@ test('updateConfig rejects an invalid limit without publishing model changes and
   assert.deepEqual(snapshots.at(-1)?.limits, { ...before, maxConcurrent: 2, maxTokens: 200, warnTokens: 160 });
 });
 
-test('Runner gets independent model hints and skill entries on every live config read', async () => {
+test('live updates and hydration prefer exact model aliases, then the first case-insensitive match', () => {
+  const rootId = 'minion-0';
+  const minions = ['fast', 'FaSt', 'removed', 'legacy'].map((model, i) => ({
+    ...spec(`member${i}`), id: `minion-${i}`, model, parentId: i ? rootId : undefined,
+    status: i === 3 ? 'retired' : 'idle', history: [],
+  }));
+  const snapshot = { rootId, minions, status: 'stopped' };
+  const profile = { validModels: ['FAST', 'fast', 'new'], defaultModel: 'new' };
+  const models = (rt: Runtime) => rt.list().map(m => m.model);
+  const rt = Runtime.hydrate(snapshot, options);
+  rt.updateConfig(profile);
+  assert.deepEqual(models(rt), ['fast', 'FAST', 'new', 'legacy']);
+  assert.deepEqual(models(Runtime.hydrate(snapshot, { ...options, ...profile })), models(rt));
+  const missingDefault = Runtime.hydrate(snapshot, { ...options, ...profile, defaultModel: 'unknown' });
+  assert.equal(missingDefault.get('member2').model, 'removed');
+
+  rt.updateConfig({ validModels: [], defaultModel: 'root-only' });
+  assert.deepEqual(models(rt), ['root-only', 'FAST', 'new', 'legacy']);
+  rt.updateConfig({ defaultModel: 'all', syncAllModels: true });
+  assert.deepEqual(models(rt), ['all', 'all', 'all', 'legacy']);
+});
+
+test('Runner gets independent model aliases, hints and skill entries on every live config read', async () => {
   const catalog = (label: string) => ({
-    modelHints: { old: label }, availableSkills: [{ name: 'skill', description: label }],
+    validModels: ['old', label], modelHints: { old: label }, availableSkills: [{ name: 'skill', description: label }],
   });
   const observed: unknown[] = [];
   const rt = new Runtime({ ...options, ...catalog('initial'), runner: { async run(ctx) {
     for (const label of ['initial', 'updated']) {
       if (label === 'updated') rt.updateConfig(catalog(label));
+      ctx.availableModels!.pop();
       const hints = ctx.modelHints!;
       const skills = ctx.availableSkills!;
       hints.old = 'changed';
       skills[0]!.description = 'changed';
       skills.pop();
-      observed.push({ modelHints: ctx.modelHints, availableSkills: ctx.availableSkills });
+      observed.push({ validModels: ctx.availableModels, modelHints: ctx.modelHints, availableSkills: ctx.availableSkills });
     }
-    rt.updateConfig({ modelHints: {}, availableSkills: [] });
-    observed.push(ctx.modelHints, ctx.availableSkills);
+    rt.updateConfig({ validModels: [], modelHints: {}, availableSkills: [] });
+    observed.push(ctx.availableModels, ctx.modelHints, ctx.availableSkills);
     await ctx.invoke('sleep', {});
     return {};
   } } });
   await rt.start(spec('root'));
   assert.equal((await rt.run()).status, 'completed');
-  assert.deepEqual(observed, [catalog('initial'), catalog('updated'), undefined, undefined]);
+  assert.deepEqual(observed, [catalog('initial'), catalog('updated'), undefined, undefined, undefined]);
 });
 
 test('raising maxConcurrent starts queued work without another message or a wake finishing', async () => {

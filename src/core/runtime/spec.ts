@@ -27,7 +27,7 @@ export function findManagerCycle(
 /** Validate a minion spec before it mutates runtime state. */
 export function validateMinionSpec(
   spec: GrantedSpec,
-  options: { registry: CapabilityRegistry; validModels?: Set<string> },
+  options: { registry: CapabilityRegistry; validModels?: ReadonlySet<string> },
 ): void {
   const { registry, validModels } = options;
   if (!spec.name?.trim() || !spec.model?.trim() || typeof spec.instructions !== 'string') {

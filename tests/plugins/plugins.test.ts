@@ -114,6 +114,44 @@ test('loadPluginModule & PluginRegistry support all export shapes, directory man
   assert.equal(registry.capabilities.length, 0);
 });
 
+test('failed UI registration restores overridden slots and reset clears the surviving owner', async () => {
+  const registry = new PluginRegistry();
+  const host = async () => {};
+  const { commands, eventListeners } = registry;
+  await registry.apply(api => {
+    api.setTuiHost(host);
+    api.addCommand({ name: 'status', description: 'Original', execute: () => {} });
+    api.onEvent(() => {});
+    api.addUiTheme({ id: 'accent', label: 'First', accent: '#abc' });
+    api.contributeUi({ kind: 'theme', id: ' accent ', label: ' Updated ', accent: '#abcd' });
+  }, baseConfig, process.cwd(), { id: 'base' });
+
+  await assert.rejects(registry.apply(api => {
+    api.setTuiHost(async () => {});
+    api.addCommand({ name: '/STATUS', description: 'Override', execute: () => {} });
+    api.onEvent(() => {});
+    api.onConfigChange(() => {});
+    api.setRunner(runner => runner);
+    api.setModelFetch(fetch => fetch);
+    api.contributeUi({ kind: 'theme', id: 'accent', label: 'Other', accent: '#12345678' });
+    api.contributeUi({ kind: 'theme', id: 'invalid', label: 'Invalid', accent: 'red' });
+  }, baseConfig, process.cwd(), { id: 'override' }), /valid hex color/);
+
+  assert.equal(registry.tuiHost, host);
+  assert.equal(commands[0]?.pluginId, 'base');
+  assert.equal(eventListeners.size, 1);
+  assert.deepEqual(registry.getDescriptor('override')?.hooks, []);
+  assert.deepEqual(registry.listUiContributions(), [
+    { pluginId: 'base', kind: 'theme', id: 'accent', label: 'Updated', accent: '#abcd' },
+  ]);
+
+  await registry.reset();
+  assert.equal(registry.tuiHost, undefined);
+  assert.equal(commands.length, 0);
+  assert.equal(eventListeners.size, 0);
+  assert.deepEqual(registry.listUiContributions(), []);
+});
+
 test('same-ID replacement awaits cleanup exactly once, even when the next setup fails', async () => {
   const registry = new PluginRegistry();
   const order: string[] = [];

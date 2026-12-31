@@ -2,6 +2,8 @@ import { rootId, type RunView } from '@claw-view';
 import { questionKey, resolveDefaultDmTarget, resolveRoomMemberId } from '@claw-web/lib/chatModel';
 import { actorLabel, uiTerm } from '@claw-web/lib/format';
 
+export type ChatRoomId = 'dm' | 'team' | 'root' | `member:${string}`;
+
 /** Keep the visible destination and the actual single-recipient RPC in lockstep. */
 export function mobileDelivery(view: RunView, room: string, directed: string, follow: boolean, recipientAtStart?: string) {
   const root = rootId(view) ?? '';

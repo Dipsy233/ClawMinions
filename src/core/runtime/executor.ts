@@ -166,15 +166,9 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
         maxTokens: rt.limits.maxTokens,
         stepEst: Math.max(actorStepTokens, rt.lastRequestTokens, 1),
       }),
-      get availableModels() {
-        return rt.validModels ? [...rt.validModels] : undefined;
-      },
-      get modelHints() {
-        return rt.modelHints ? { ...rt.modelHints } : undefined;
-      },
-      get availableSkills() {
-        return rt.availableSkills?.map(skill => ({ ...skill }));
-      },
+      get availableModels() { return rt.catalog.availableModels; },
+      get modelHints() { return rt.catalog.modelHints; },
+      get availableSkills() { return rt.catalog.availableSkills; },
       get deferredBundles() {
         const bundles = rt.registry.deferredBundles(actor.minion.capabilities);
         return bundles.length ? bundles : undefined;

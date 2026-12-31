@@ -10,13 +10,18 @@ const roots = ['src', 'desktop/src', 'desktop/bridge', 'mobile/src'];
 type Dependency = { specifier: string; line: number; typeOnly: boolean };
 type ModuleEdge = { from: string; to: string };
 
+const isTestFile = (file: string) => /\.(?:test|spec)\./.test(file);
+
 async function collectSources(dir: string): Promise<string[]> {
   const out: string[] = [];
   const entries = await readdir(new URL(dir, repo), { withFileTypes: true });
   for (const entry of entries) {
     const file = `${dir}/${entry.name}`;
     if (entry.isDirectory()) out.push(...await collectSources(file));
-    else if (entry.isFile() && /\.(?:tsx?|mjs)$/.test(file) && !/\.(?:test|spec)\./.test(file)) out.push(file);
+    else if (entry.isFile() && /\.(?:tsx?|mjs)$/.test(file)) {
+      // Client tsconfigs include colocated tests, so their imports also affect frontend builds.
+      if (!isTestFile(file) || /^(desktop|mobile)\/src\//.test(file)) out.push(file);
+    }
   }
   return out;
 }
@@ -106,7 +111,7 @@ function violation(file: string, specifier: string, typeOnly = false): string | 
   if (from === 'debug' && /^(node:)?child_process$/.test(specifier)) return 'Debug must run in process';
   const webClient = from === 'desktop/src' || from === 'mobile/src';
   const browser = webClient || from.startsWith('presentation/');
-  if (browser && isBuiltin(specifier)) return 'Presentation code cannot depend on Node builtins';
+  if (browser && isBuiltin(specifier) && !isTestFile(file)) return 'Presentation code cannot depend on Node builtins';
   if (from === 'presentation/web' && /^@(?:tauri-apps|capacitor)\//.test(specifier)) {
     return 'Shared web primitives must not depend on client platform APIs';
   }
@@ -179,7 +184,7 @@ test('architecture guardrails: dependency direction, public entries and no runti
         const error = violation(file, specifier, typeOnly);
         if (error) violations.push(`${file}:${line} ${specifier}: ${error}`);
         const target = localTarget(file, specifier);
-        if (target && !typeOnly) runtimeEdges.push({ from: moduleUnit(file), to: moduleUnit(target) });
+        if (target && !typeOnly && !isTestFile(file)) runtimeEdges.push({ from: moduleUnit(file), to: moduleUnit(target) });
       }
     }
   }
@@ -231,6 +236,11 @@ test('boundary checks distinguish dependencies from quoted imports and reject SD
   assert.ok(violation('src/shared/model-protocol.ts', './guards.js'));
   assert.ok(violation(file, '@claw-view/reduce'));
   assert.ok(violation('mobile/src/app.tsx', '../../desktop/src/lib/format'));
+  const clientTest = 'mobile/src/integration/feature.test.ts';
+  assert.equal(violation(clientTest, 'node:test'), undefined);
+  assert.equal(violation(clientTest, '@claw-view'), undefined);
+  assert.ok(violation(clientTest, '../../../src/tui/index'));
+  assert.ok(violation(clientTest, '../../../src/backend/contracts.js', true));
   assert.ok(violation('desktop/src/app.tsx', '../../src/presentation/view/reduce'));
   assert.ok(violation('desktop/src/app.tsx', '../../src/presentation/web/lib/format'));
   assert.equal(violation('desktop/src/app.tsx', '../../src/shared/model-protocol.js'), undefined);

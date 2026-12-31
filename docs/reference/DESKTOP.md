@@ -29,12 +29,12 @@ Node 长期 Host (desktop/bridge/server.mjs + workspaces/workspace-host.mjs)
 
 ### 桥接服务归属
 
-`desktop/bridge/server.mjs` 负责长期 Host 装配、stdio 帧投影、订阅过滤和持久服务生命周期；实现按职责聚合：
+`desktop/bridge/server.mjs` 负责长期 Host 装配、stdio 帧投影、订阅过滤和持久服务生命周期。Host 与 Worker 共用 [`bootstrap.mjs`](../../desktop/bridge/bootstrap.mjs) 解析 `--workspace` / `--cli-entry`、定位 SDK 并检查 `openBackend` 导出；只有 Worker 打开后端。
 
 | 目录 | 主要入口 | 职责 |
 | :--- | :--- | :--- |
 | `workspaces/` | [`workspace-host.mjs`](../../desktop/bridge/workspaces/workspace-host.mjs)、[`workspace-worker.mjs`](../../desktop/bridge/workspaces/workspace-worker.mjs) | 注册表、不透明身份、懒加载子进程池；单工作区 Worker 直接打开共享后端 |
-| `rpc/` | [`rpc-handlers.mjs`](../../desktop/bridge/rpc/rpc-handlers.mjs) | 桌面全量 RPC 路由、共享答题占用；`remote-models.mjs` 拉取远端模型，模型配置 CRUD 复用 `src/config/profiles.ts` |
+| `rpc/` | [`rpc-handlers.mjs`](../../desktop/bridge/rpc/rpc-handlers.mjs)、[`model-profiles.mjs`](../../desktop/bridge/rpc/model-profiles.mjs) | 路由、答题占用与更新通知；模型配置文件按作用域查找，读写优先调用 SDK，缺少相应接口时走本地兼容逻辑；`remote-models.mjs` 拉取远端模型 |
 | `lan/` | [`index.mjs`](../../desktop/bridge/lan/index.mjs)、[`lan-rpc.mjs`](../../desktop/bridge/lan/lan-rpc.mjs)、[`lan-projector.mjs`](../../desktop/bridge/lan/lan-projector.mjs) | 持久 HTTP/SSE 网关、受限 RPC 与脱敏投影；`ArtifactRegistry` 按 `sessionKey` 隔离产物 |
 | `media/` | [`attachments.mjs`](../../desktop/bridge/media/attachments.mjs)、[`desktop-media.mjs`](../../desktop/bridge/media/desktop-media.mjs) | 图片魔数/尺寸解析、内容寻址暂存、图片和 UTF-8 文本快照的校验与本机媒体传输 |
 | `files/` | [`workspace-files.mjs`](../../desktop/bridge/files/workspace-files.mjs) | 工作区安全路径、文件/Git 操作；`event-reader.mjs` 读取事件，`member-profile.mjs` 读取成员资料 |

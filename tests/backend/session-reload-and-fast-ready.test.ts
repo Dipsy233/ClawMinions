@@ -286,6 +286,58 @@ test('--max-tokens survives reload and unrelated settings writes without leaking
   }
 });
 
+test('explicit MCP status respects disabled servers', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'claw-mcp-disabled-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const configPath = join(workspace, 'config.json');
+  await writeFile(configPath, JSON.stringify({
+    defaultModel: 'local', models: { local: { model: 'mock' } },
+    mcpServers: { off: { command: 'unused', enabled: false } },
+  }));
+  const backend = await openBackend({ workspace, configPath, deferPreflight: true });
+  try {
+    assert.deepEqual(backend.bridge.getResourceStatus!().mcp, [{
+      name: 'off', source: 'config', enabled: false, connected: false, toolCount: 0, bundle: 'off',
+    }]);
+  } finally {
+    await backend.close();
+  }
+});
+
+test('a reload superseding deferred MCP startup publishes only the replacement status', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'claw-mcp-replace-'));
+  const workspace = join(root, 'ws');
+  const home = join(root, 'home');
+  const previous = process.env.CLAWMINIONS_DIR;
+  process.env.CLAWMINIONS_DIR = home;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.CLAWMINIONS_DIR;
+    else process.env.CLAWMINIONS_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  await mkdir(workspace);
+  await mkdir(home);
+  const file = join(home, 'mcp.json');
+  await writeFile(file, JSON.stringify({ url: 'http://localhost/mcp' }));
+  const started = Promise.withResolvers<void>();
+  t.mock.method(globalThis, 'fetch', (_url: string, { signal }: RequestInit) => new Promise<Response>((_, reject) => {
+    signal!.addEventListener('abort', () => reject(signal!.reason), { once: true });
+    started.resolve();
+  }));
+  const backend = await openBackend({ workspace, deferPreflight: true, deferMcp: true });
+  const updates: ResourceStatusSummary['mcp'][] = [];
+  try {
+    await started.promise;
+    backend.bridge.onResourcesChange!(resources => updates.push(resources.mcp));
+    await rm(file);
+    await backend.bridge.reloadResources!();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(updates, [[]]);
+  } finally {
+    await backend.close();
+  }
+});
+
 test('deferMcp: true emits TUI ready immediately and fires onResourcesChange when MCP connects in background', { timeout: 15000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'claw-wave1-defer-mcp-'));
   t.after(() => rm(root, { recursive: true, force: true }));

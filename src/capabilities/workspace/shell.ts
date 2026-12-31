@@ -1,8 +1,66 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { accessSync, constants } from 'node:fs';
+import path from 'node:path';
 import { killProcessTree } from '../../platform/index.js';
 import type { CapabilityContext } from '../../core/types/index.js';
 import { CleanShellBuffer, checkAbort } from './text.js';
-import { resolveShell } from './fs.js';
+
+interface ResolvedShell {
+  label: string;
+  executable: string;
+  args: string[];
+  kind: 'bash' | 'powershell' | 'default';
+}
+let cachedShell: ResolvedShell | undefined;
+
+function pathExists(filePath: string): boolean {
+  try { accessSync(filePath, constants.F_OK); return true; } catch { return false; }
+}
+
+function resolveShell(): ResolvedShell {
+  if (cachedShell) return cachedShell;
+  if (process.platform !== 'win32') {
+    cachedShell = { label: `${process.platform} / sh (POSIX)`, executable: '', args: [], kind: 'default' };
+    return cachedShell;
+  }
+  // Prefer Git Bash on Windows: UTF-8 output, POSIX syntax (ls, ;, &&, multiline quotes) LLMs write naturally.
+  const candidates = [
+    process.env.ProgramFiles ? path.win32.join(process.env.ProgramFiles, 'Git', 'bin', 'bash.exe') : '',
+    process.env['ProgramFiles(x86)'] ? path.win32.join(process.env['ProgramFiles(x86)'], 'Git', 'bin', 'bash.exe') : '',
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (pathExists(candidate)) {
+      cachedShell = { label: 'win32 / Git Bash (POSIX)', executable: candidate, args: ['-c'], kind: 'bash' };
+      return cachedShell;
+    }
+  }
+  try {
+    const gitShell = path.win32.normalize(execFileSync('git', ['var', 'GIT_SHELL_PATH'], { encoding: 'utf8', timeout: 3000, windowsHide: true }).trim());
+    const suffix = path.win32.join('usr', 'bin', 'sh.exe');
+    if (gitShell.toLowerCase().endsWith(`\\${suffix}`)) {
+      const bash = path.win32.join(gitShell.slice(0, -suffix.length), 'bin', 'bash.exe');
+      if (pathExists(bash)) {
+        cachedShell = { label: 'win32 / Git Bash (POSIX)', executable: bash, args: ['-c'], kind: 'bash' };
+        return cachedShell;
+      }
+    }
+  } catch { /* git not available or older */ }
+  for (const ps of ['pwsh.exe', 'powershell.exe']) {
+    try {
+      const found = execFileSync('where', [ps], { encoding: 'utf8', timeout: 3000, windowsHide: true }).trim().split(/\r?\n/)[0];
+      if (found && pathExists(found)) {
+        cachedShell = { label: `win32 / ${ps === 'pwsh.exe' ? 'PowerShell 7 (pwsh)' : 'Windows PowerShell'}`, executable: found, args: ['-NoProfile', '-NonInteractive', '-Command'], kind: 'powershell' };
+        return cachedShell;
+      }
+    } catch { /* try next */ }
+  }
+  cachedShell = { label: 'win32 / cmd.exe', executable: '', args: [], kind: 'default' };
+  return cachedShell;
+}
+
+export function shellEnvironmentSummary(): string {
+  return resolveShell().label;
+}
 
 export interface ShellRunResult {
   exitCode: number | null;

@@ -23,9 +23,9 @@
 ## 2. 插件加载、清单元数据与生命周期
 
 - **加载顺序**：双层目录扫描 `~/.clawminions/plugins/` 与 `<workspace>/.clawminions/plugins/`（工作区已显式授权时，同 `id` 项目覆盖全局；忽略 `*.d.ts` 与 `*.test.*`）→ `--config` 的 `plugins` 数组 → `--plugin <path>` → `mainOptions.plugins`。未授权项目插件保留发现记录但不导入，不遮蔽同名全局插件。
-- **目录插件入口与清单元数据**：入口按 `package.json` 的 `clawminions.plugin` → `package.json` 的 `main` → `index.{mjs,js,cjs,ts}` → `plugin.{mjs,js,cjs,ts}` 查找；同时从 `package.json`（优先 `clawminions` 块）或插件导出对象解析 `id`、`name`、`version`、`description`、`author`、`homepage`、`tags` 与声明式 `configSchema`。
+- **目录插件入口与清单元数据**：入口按 `package.json` 的 `clawminions.plugin` → `package.json` 的 `main` → `index.{mjs,js,cjs,ts}` → `plugin.{mjs,js,cjs,ts}` 查找；从 `package.json`（优先 `clawminions` 块）或插件导出对象解析 `name`、`version`、`description`、`author`、`homepage`、`tags` 与声明式 `configSchema`。自动发现的插件以目录名或去掉扩展名的文件名为 `id`，不受导出对象的 `id` 影响；显式指定的插件优先使用导出对象的 `id`，其次是解析后的 `name`，再回退到指定路径或内联编号。
 - **导出形式（向后兼容）**：`export default setup`、`export default { name, setup, ...manifest }` 或命名导出 `plugin` / `setup`。同名能力与命令后加载覆盖先加载。
-- **归属追踪与事务回滚**：`PluginRegistry` 为每项能力、命令、快照模式、钩子与 UI 贡献记录 `pluginId` 归属并输出 `PluginDescriptor`（含 `status`/`loadTimeMs`/`diagnostics`）。`setup()` 执行失败时自动**事务回滚**该插件已注册的所有槽位并记录结构化诊断，绝不污染其他插件。
+- **归属追踪与事务回滚**：`PluginRegistry` 为每项能力、命令、快照模式、钩子与 UI 贡献记录 `pluginId` 归属并输出 `PluginDescriptor`（含 `status`/`loadTimeMs`/`diagnostics`）。`setup()` 执行失败时自动**事务回滚**该插件已注册的所有槽位并记录结构化诊断；如覆盖了其他插件的同名能力或命令，回滚后恢复原有注册。
 - **同 ID 替换**：同一注册表再次 `apply` 同一 `pluginId` 时，先等待旧实例的清理函数执行一次，再清除旧槽位并运行新 `setup`。清理异常记入 `dispose` 诊断，不阻断替换；新 `setup` 失败不恢复旧实例。
 - **快照模式**：启动时只校验模式；每次创建会话时按该会话持有的注册表解析并初始化快照适配器。重载后若指定的自定义模式已不再注册，新会话报错，不会改用 `git-shadow`。
 - **热重载与双层开关**：`/reload` 或 `/plugins <id>` 重载后的插件与 MCP 工具供新会话使用；已有会话的 `onEvent`、`onState` 和插件工具继续使用创建时的同一份注册表。最后一个引用旧实例的会话被移除或进程退出时，宿主才关闭旧 MCP 连接、调用旧插件注册表的 `dispose()`（按注册逆序执行清理函数）。启用插件时同步清理 global 与 project `settings.json` 的禁用项。会话回收规则见 [CLI_CONFIG.md](CLI_CONFIG.md)。
@@ -47,7 +47,8 @@
 - **配置 Schema 与热更新**：支持 `string`、`number`（`min`/`max`/`step`）、`boolean`、`select`、`multiselect`、`string[]`、`json` 7 种字段及 `group`/`required`/`secret`/`placeholder`/`options` 属性。保存配置经 `validatePluginConfigValues` 校验并原子落盘；若插件注册了 `api.onConfigChange` 则原地热通知并刷新 `PluginDescriptor`，否则自动触发重载。诊断与展示路径经 `redactPluginConfigSecrets` 掩码 `secret` 字段。
 - **声明式 UI 槽位（仅前端消费）**：
   - `addUiCard` / `addUiAction`：投放到 `plugin-detail`（插件详情页）、`extensions-header`（扩展中心顶栏）或 `workbench-badge`（桌面端底栏徽章/快捷操作）。
-  - `addUiTheme`：校验 `#RGB/#RRGGBB` 强调色并向桌面端主题预设注册。
+  - `addUiTheme`：注册表接受 `#RGB`、`#RGBA`、`#RRGGBB`、`#RRGGBBAA` 格式的强调色。
+  - `contributeUi` 按 `kind` 使用与上述三个方法相同的[归一化规则](../../src/plugins/ui-contributions.ts)。同一插件重复提交相同 `kind` 与 `id` 的贡献时原位替换。
   - 所有 UI 贡献均留在宿主与前端层，**严禁**写入模型系统提示词或运行账本。
 - **插件脚手架与 TUI 命令**：`createPluginScaffold`（以及 TUI `/plugins new <id> [tool-command|personalize|model-hook|minimal] [global|project]`）在目标目录的 `plugins/<id>/` 生成带 `package.json`（含 `clawminions.configSchema`）与 `index.mjs` 的可运行模板。插件目录独占创建，同名并发请求仅一个成功；文件写入失败时回滚本次创建的目录，不覆盖已有插件。TUI 同时支持 `/plugins`（列表与贡献计数）、`/plugins <id>`（切换开关）、`/plugins info <id>`（查看元数据、能力、命令、脱敏配置与诊断）。
 
@@ -109,7 +110,7 @@ export default {
 ## 6. MCP 与 `SKILL.md` 发现规则
 
 - **MCP**：扫描 `<dir>/mcp.json` 与 `<dir>/mcp/*.json(c)`（支持 `{ mcpServers }` 或单服务对象，支持 `${ENV}` 插值；`tolerant` 模式汇总离线错误不阻断启动）。项目服务须先获得上述工作区授权，未授权同名项目服务不遮蔽全局服务；获准后同名项目服务覆盖全局。默认按服务名归入 `bundle` 且 `deferred: true`。
-- **MCP 工具名冲突**：`mcp__<服务名>__<工具名>` 中，工具名除 ASCII 字母、数字、`_` 和 `-` 外的字符均替换为 `_`。同一服务所有分页统一查重（如 `a.b` 与 `a_b`）；不同服务因 `__` 分隔歧义重名时，按配置顺序保留先注册的服务。`tolerant` 模式关闭冲突服务并报告错误，不发布其任何工具；严格模式关闭全部连接并抛错。
+- **MCP 工具名冲突**：`mcp__<服务名>__<工具名>` 中，工具名除 ASCII 字母、数字、`_` 和 `-` 外的字符均替换为 `_`。每个服务的 `tools/list` 最多读取 20 页，已读取的工具跨页统一查重（如 `a.b` 与 `a_b`）；不同服务因 `__` 分隔歧义重名时，按配置顺序保留先注册的服务。`tolerant` 模式关闭冲突服务并报告错误，不发布其任何工具；严格模式关闭全部连接并抛错。
 - **MCP 传输**：stdio 接收 NDJSON 或 `Content-Length` 字节分帧，关闭时回收进程树。Streamable HTTP 支持 JSON 及多行 SSE 事件；匹配请求 ID 的响应一到即停止读流，不等待连接断开。stdio 单帧、HTTP JSON 响应与 SSE 单事件数据上限均为 16 MiB。初始化、通知与工具发现可随建连取消。
 - **HTTP MCP 会话释放**：关闭时中止未完成的 HTTP 请求。仅当服务端返回过 `Mcp-Session-Id` 时，关闭连接才向原端点发送一次携带会话 ID 和配置请求头的 `DELETE`。超时取 `timeoutMs` 与 1 秒的较小值；服务端不支持（405）、超时或网络错误均不阻断清理。
 - **Skills**：扫描 `<dir>/skills/<name>/SKILL.md` 或 `<dir>/skills/<name>.md`（跳过根目录 `README.md`），读取 frontmatter 的 `name`（默认文件或目录名）、`description`（必填，最多保留 1024 个字符）与 `disable-model-invocation`。启用且未标为 `disable-model-invocation: true` 的技能才进入模型索引、工具查询与候选提示；新会话存在此类技能时注册只读工具 `skill`（兼容 `skill.load` / `skill__load`），仅持有该工具的成员可见索引。用户仍可通过 `/skill:<name> <task>` 显式使用所有启用技能，包括仅限手动调用的技能。

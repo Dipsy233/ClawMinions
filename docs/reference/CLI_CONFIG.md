@@ -56,7 +56,7 @@ CLI 编译缓存会检查 `dist/` 内容，发行包缓存只检查暂存入口�
 
 ## 3. 配置体系与默认值
 
-所有 JSON 配置均支持 **JSONC**（注释与尾逗号），并拒绝未知配置键（`loadConfig`、`parseLimitsConfig`、`parseCompactConfig`、`parseModelProfileObject`）。
+单文件配置、模型组、预算、压缩和 `settings.json` 均支持 **JSONC**（注释与尾逗号）。`loadConfig`、`parseLimitsConfig`、`parseCompactConfig`、`parseModelProfileObject` 拒绝未知顶层键；`settings.json` 只读取已知字段，保存补丁时保留其他字段。
 
 配置与运行索引经 `writeFileAtomic` 保存时，先写同目录独占临时文件，再重命名替换目标。Windows 上遇到 `EPERM`、`EACCES` 或 `EBUSY` 最多重试 4 次；替换仍失败则保留原文件并向调用方报错，不退回原位覆写。
 
@@ -86,7 +86,14 @@ CLI 编译缓存会检查 `dist/` 内容，发行包缓存只检查暂存入口�
 | `runsMaxCount` | `0`（不限） | `.clawminions/runs` 最多保留运行目录数（`0` 关闭自动淘汰；当前/受保护运行永不删除） |
 | `promptFile` | 内置 `DEFAULT_PRIME_PROMPT`（`src/backend/orchestrator-instructions.ts`） | `--config` 模式相对进程 cwd 解析；目录模式 `settings.json` 相对对应配置目录解析 |
 
-多模型别名混编、`protocol` 归一化与单价规则见 [MODELS.md](MODELS.md)；`listRecentRuns(workspace, options?)` 通过 `.clawminions/runs-index.json`（缺失/损坏时从 `meta.json` 或旧 `state.json` 自动重建；工作区搬迁后按当前运行目录修正旧路径；同一进程内按工作区串行协调索引修复与更新）按 `updatedAt` 倒序毫秒级返回并支持分页与过滤。`src/backend/resources/coordinator.ts` 负责插件/MCP/技能/配置/适配器链与 limits 热重载协调；同目录的 `plugin-loading.ts` 按自动发现、配置文件、CLI 路径、内联的顺序装配插件。`maxSteps`、`maxStalledSteps` 对已驻留的会话同步生效。会话持有创建时的插件和 MCP 工具实例；重载供新会话使用，旧实例在最后一个引用它的会话移除或进程退出时释放。`src/backend/bridge/controller.ts` 构造共享的 `CliRuntimeBridge`，`src/cli/headless-runner.ts` 承载 `--plain`/`--verbose` 非交互执行，`src/backend/sessions/manager.ts` 管理多会话温缓存 LRU/TTL 回收（受理、执行、手动压缩和等待输入期间不驱逐会话）与工作区共享 `WorkspaceTracker` CAS；模型配置 CRUD 统一收口在 `src/config/profiles.ts`（`saveModelProfileFile` / `deleteModelProfileFile` / `readModelProfileRaw`），运行历史列表与索引收口在 `src/runs/index.ts`，归档导入导出由其中的 `src/runs/archive.ts` 实现，保留策略由 `src/runs/retention.ts` 实现；跨配置与运行产物的路径布局及旧目录迁移归 `src/workspace/index.ts`。`resume`/追问复用原 `runs/<runId>/` 目录并累计账本，不再为每次续跑新建时间戳目录。桥接 `sendFromUser` 要求存在活动会话；待命或仅加载历史快照时明确报错，由调用方通过 `continueRun` 恢复会话后再发送，避免把未投递输入确认成成功。
+多模型别名混编、`protocol` 归一化与单价规则见 [MODELS.md](MODELS.md)；`listRecentRuns(workspace, options?)` 通过 `.clawminions/runs-index.json`（缺失/损坏时从 `meta.json` 或旧 `state.json` 自动重建；工作区搬迁后按当前运行目录修正旧路径；同一进程内按工作区串行协调索引修复与更新）按 `updatedAt` 倒序毫秒级返回并支持分页与过滤。
+
+[`coordinator.ts`](../../src/backend/resources/coordinator.ts) 协调后端资源热重载。`maxSteps`、`maxStalledSteps` 对已驻留的会话同步生效；插件和 MCP 工具则由会话持有创建时的实例，新实例供新会话使用，旧实例在最后一个引用它的会话移除或后端关闭时释放。
+
+- [`plugin-loading.ts`](../../src/backend/resources/plugin-loading.ts) 按自动发现、配置文件、CLI 路径、内联的顺序装配插件。
+- [`mcp-loading.ts`](../../src/backend/resources/mcp-loading.ts) 按来源检查信任、连接服务器并生成状态。单文件配置中的 `enabled: false` 表示禁用且不连接。目录模式支持后台连接；若被重载或关闭取消，旧连接结果不再发布。
+
+`src/backend/bridge/controller.ts` 构造共享的 `CliRuntimeBridge`，`src/cli/headless-runner.ts` 承载 `--plain`/`--verbose` 非交互执行，`src/backend/sessions/manager.ts` 管理多会话温缓存 LRU/TTL 回收（受理、执行、手动压缩和等待输入期间不驱逐会话）与工作区共享 `WorkspaceTracker` CAS；模型配置 CRUD 统一收口在 `src/config/profiles.ts`（`saveModelProfileFile` / `deleteModelProfileFile` / `readModelProfileRaw`），运行历史列表与索引收口在 `src/runs/index.ts`，归档导入导出由其中的 `src/runs/archive.ts` 实现，保留策略由 `src/runs/retention.ts` 实现；跨配置与运行产物的路径布局及旧目录迁移归 `src/workspace/index.ts`。`resume`/追问复用原 `runs/<runId>/` 目录并累计账本，不再为每次续跑新建时间戳目录。桥接 `sendFromUser` 要求存在活动会话；待命或仅加载历史快照时明确报错，由调用方通过 `continueRun` 恢复会话后再发送，避免把未投递输入确认成成功。
 
 同一桥接实例并发冷恢复同一 `runId` 时共享 Runtime。活跃 turn 的定向消息用 `sendFromUser`，不接受 `targetId` / `targetIds` 追问。`submitContinuation`（含启动）、`submitAnswer` 和 `retryMinion` 受理后才 ACK，预检失败直接拒绝；提交成功不代表完成。前两者是可选接口，返回的 `completion` 才是结算结果；`continueRun` 和 `replyQuestion` 仍等待整个 turn。运行列表在账本结算后才通知空闲。`compact` 的 `resumed` 由 Runtime 判断。
 

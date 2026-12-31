@@ -28,13 +28,19 @@ import {
   wrapAnsi,
   WORD_PACKS,
   renderInlineItem,
+  buildForest,
+  flattenForest,
+  traceWaitChain,
   type AvatarProvider,
 } from '../../src/tui/index.js';
+import { InlineScreen } from '../../src/tui/term/inline-screen.js';
+import { DifferentialScreen } from '../../src/tui/term/screen.js';
+import { syncTerminalSignals } from '../../src/tui/ui/terminal-signals.js';
 import { KeyParser, LineEditor, type KeyEvent } from '../../src/tui/term/keys.js';
 import { renderInlineTranscript, runInlineApp } from '../../src/tui/ui/inline.js';
 import { TelemetrySource } from '../../src/tui/source/telemetry-source.js';
 import { BridgeSource } from '../../src/tui/source/bridge-source.js';
-import { buildForest, flattenForest, traceWaitChain } from '../../src/tui/model/tree.js';
+import { traceWaitChain as sharedTraceWaitChain } from '../../src/presentation/view/index.js';
 import { brandGlyph, renderTopBar } from '../../src/tui/ui/top-bar.js';
 import { renderSquadStrip } from '../../src/tui/ui/format.js';
 import { filterConvItems, renderChatPanel } from '../../src/tui/ui/chat-panel.js';
@@ -57,6 +63,23 @@ test('bridge submit methods acknowledge a draft without waiting for a whole turn
   await source.followUp('continue', attachments);
   await source.reply('yes', attachments);
   assert.deepEqual(submissions, [['continue', { attachments }], ['yes', undefined, attachments]]);
+});
+
+test('TUI reuses the shared wait-chain projection for convergent DAGs and closed cycles', () => {
+  assert.equal(traceWaitChain, sharedTraceWaitChain);
+  const store = new Store({}, 0);
+  const wait = (minionId: string, pending: string[]) => {
+    store.apply({ type: 'minion.wait', minionId, data: { mode: 'all', pending } });
+    store.flush();
+  };
+  wait('A', ['B', 'C']);
+  wait('B', ['D']);
+  wait('C', ['D']);
+  assert.deepEqual(traceWaitChain(store.getSnapshot().view, 'A'), { chain: ['B', 'D', 'C'], hasCycle: false });
+  wait('D', ['A']);
+  assert.equal(traceWaitChain(store.getSnapshot().view, 'A').hasCycle, true);
+  wait('D', ['D']);
+  assert.equal(traceWaitChain(store.getSnapshot().view, 'D').hasCycle, true);
 });
 
 test('TUI distinguishes a productive any-wait, a closed cycle and a normal idle root with children', () => {
@@ -249,20 +272,6 @@ test('recent-run refresh deduplicates pending requests and resume input explicit
   assert.match(source, /if \(!source\.listRecentRuns \|\| recentRunsPending \|\| \(recentRunsFetched && !force\)\) return/);
   assert.match(source, /if \(value\.startsWith\('\/resume'\)\) refreshRecentRuns\(true\)/);
   assert.match(source, /if \(v\.status === 'completed' \|\| v\.status === 'stopped'\) refreshRecentRuns\(\)/);
-});
-
-test('WorkDrawer invalidates mutable-view projections on each event revision', async () => {
-  const app = await readFile('desktop/src/App.tsx', 'utf8');
-  const drawer = await readFile('desktop/src/features/artifacts/WorkDrawer.tsx', 'utf8');
-  assert.match(app, /view=\{view\}\s+revision=\{viewTick\}/);
-  assert.match(drawer, /\}, \[view, revision\]\)/);
-  assert.match(drawer, /\}, \[view, revision, collapsedNodes\]\)/);
-});
-
-test('elapsed-time clock ticks while visible independent of reduced-motion preference', async () => {
-  const clock = await readFile('desktop/src/ui/useClock.ts', 'utf8');
-  assert.match(clock, /if \(!document\.hidden\)\s*\{[\s\S]*?timer = window\.setInterval\(tick, 1000\)/);
-  assert.doesNotMatch(clock, /if \(!reducedMotion\.matches\)/);
 });
 
 test('KeyParser keeps split CSI and bracketed paste sequences lossless across chunks', () => {
@@ -980,4 +989,39 @@ test('live thinking stream, in-place tool updates, and ephemeral FileTelemetry e
   assert.equal(acts[0]!.toolResult, '12 passed');
   assert.equal(acts[0]!.exitCode, 0);
   assert.equal(acts[0]!.durationMs, 1200);
+});
+
+test('both TUI layouts emit one question bell, deduplicate OSC signals and leave overlay cleanup to the host', () => {
+  const skin = resolveSkin({ language: 'en', behavior: { bellOnQuestion: true, osc7501Status: true, windowTitle: true } });
+  const view = new Store({}, 0).getSnapshot().view;
+  view.status = 'waiting';
+  view.goal = 'one\ntwo';
+  view.question = { text: 'ok?', at: 0, interrupted: [] };
+  for (const layout of ['inline', 'dashboard', 'overlay']) {
+    const input = new PassThrough() as unknown as NodeJS.ReadStream;
+    const output = new PassThrough();
+    const out = output as unknown as NodeJS.WriteStream;
+    const screen = layout === 'inline' ? new InlineScreen(out, input) : new DifferentialScreen(out, input);
+    const noop = () => {};
+    // After a full exit the same screen must publish the title and status again.
+    for (let i = 0; i < (layout === 'overlay' ? 1 : 2); i++) {
+      let stop: () => void;
+      if (screen instanceof InlineScreen) {
+        screen.start(noop, noop);
+        stop = () => screen.stop();
+      } else {
+        stop = screen.enter(noop, noop, { keepInput: layout === 'overlay' });
+      }
+      output.read();
+      syncTerminalSignals(screen, view, skin, 'running');
+      syncTerminalSignals(screen, view, skin, 'waiting');
+      assert.equal(output.read().toString(),
+        '\x07\x1b]7501;state=blocked:app=clawminions:kind=question:msg=b2s/\x1b\\' +
+        '\x1b]0;[? Needs reply] ClawMinions · one two\x07');
+      stop();
+      const exit = output.read().toString();
+      assert.equal(exit.includes('state=clear'), layout !== 'overlay');
+      assert.equal(exit.includes('\x1b]0;\x07'), layout !== 'overlay');
+    }
+  }
 });

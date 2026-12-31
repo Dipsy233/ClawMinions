@@ -7,7 +7,7 @@ import { ConnectionNotice } from '../connection/ConnectionNotice';
 import { Avatar } from '@claw-web/components/Avatar';
 import { Icon } from '@claw-web/components/Icons';
 import { SessionTelemetryBar } from '../../components/SessionTelemetryBar';
-import type { ChatRoomId } from '../../components/MemberListScreen';
+import type { ChatRoomId } from './chatControls';
 import type { ConnectionStatus } from '../../types/lan';
 
 export interface ChatHeaderProps {

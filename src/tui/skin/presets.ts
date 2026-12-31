@@ -224,6 +224,11 @@ export function listThemeNames(): string[] {
   return [...Object.keys(BUILTIN_THEMES), ...CUSTOM_THEMES.keys()];
 }
 
+export function nextThemeName(current: string): string {
+  const names = listThemeNames();
+  return names[(names.indexOf(current) + 1) % names.length]!;
+}
+
 const THEME_ALIASES: Record<string, BuiltinThemeName> = {
   orange: 'orange',
   pink: 'pink',

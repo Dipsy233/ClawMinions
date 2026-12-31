@@ -14,6 +14,8 @@ import {
   uiTerm,
   type SemanticMemberTone,
 } from '@claw-web/lib/format';
+import type { ConnectionStatus } from '../types/lan';
+import type { ChatRoomId } from '../features/chat/chatControls';
 import { buildMobileDraftKey, useMobileDrafts } from '../features/chat/mobileDrafts';
 import { useMobileSettings } from '../features/settings/preferences';
 import { Avatar, type AvatarProps } from '@claw-web/components/Avatar';
@@ -21,12 +23,12 @@ import { ConnectionNotice } from '../features/connection/ConnectionNotice';
 import { Icon } from '@claw-web/components/Icons';
 import { SessionTelemetryBar } from './SessionTelemetryBar';
 
-export type ChatRoomId = 'dm' | 'team' | 'root' | `member:${string}`;
+export type { ChatRoomId };
 
 export interface MemberListScreenProps {
   view: RunView;
   draftScope: string;
-  connectionStatus?: 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'unauthorized';
+  connectionStatus?: ConnectionStatus;
   seenSeqByRoom: Record<string, number>;
   replayFloorSeq: number;
   canControl: boolean;

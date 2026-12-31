@@ -1,5 +1,5 @@
 import type {
-  CapabilityDefinition, ChatContentPart, ChatMessage, JsonObject, ModelConfig, ModelRequest, ModelResponse, ModelStreamDelta, ToolCall, Usage,
+  CapabilityDefinition, ChatContentPart, JsonObject, ModelConfig, ModelRequest, ModelResponse, ModelStreamDelta, ToolCall, Usage,
 } from '../../../core/types/index.js';
 import {
   isObject,
@@ -9,8 +9,9 @@ import {
   emptyResponseError,
   assertNoProviderError,
   parseOpenAIResponsesUsage,
-  ProtocolSseAccumulator,
 } from './shared.js';
+import { createStreamObserver, decodeSseData, prematureStreamEnd, type ProtocolSseAccumulator } from './sse.js';
+
 // ============================================================================
 // 1. OpenAI Responses (`/responses`)
 // ============================================================================
@@ -271,8 +272,7 @@ export function createResponsesSseAccumulator(
   onFirstToken?: () => void,
   onDelta?: (delta: ModelStreamDelta) => void,
 ): ProtocolSseAccumulator {
-  let sawToken = false;
-  const markToken = (): void => { if (!sawToken) { sawToken = true; onFirstToken?.(); } };
+  const { emit } = createStreamObserver(onFirstToken, onDelta);
   const state: ResponsesSseState = {
     chunks: 0,
     text: '',
@@ -296,12 +296,9 @@ export function createResponsesSseAccumulator(
 
   return {
     onData(data: string, eventName?: string): boolean {
-      const trimmed = data.trim();
-      if (!trimmed) return false;
-      if (trimmed === '[DONE]') return true;
-      let chunk: unknown;
-      try { chunk = JSON.parse(trimmed); } catch { throw new Error('Model stream returned invalid JSON'); }
-      if (!isObject(chunk)) throw new Error('Model stream chunk must be an object');
+      const chunk = decodeSseData(data);
+      if (!chunk) return false;
+      if (chunk === '[DONE]') return true;
       const type = typeof chunk.type === 'string' ? chunk.type : (eventName ?? '');
       // Native Responses errors carry code/message directly; gateways may nest them under error.
       const errorFrame = type === 'error' || eventName === 'error';
@@ -320,8 +317,8 @@ export function createResponsesSseAccumulator(
         const item = chunk.item;
         if (typeof item.id === 'string' && item.id) state.indexByItemId.set(item.id, idx);
         if (item.type === 'function_call') {
-          if (typeof item.name === 'string' && item.name) { markToken(); onDelta?.({ kind: 'tool', text: item.name }); }
-          if (typeof item.arguments === 'string' && item.arguments) { markToken(); onDelta?.({ kind: 'tool', text: item.arguments }); }
+          if (typeof item.name === 'string') emit('tool', item.name);
+          if (typeof item.arguments === 'string') emit('tool', item.arguments);
           state.calls.set(idx, {
             callId: typeof item.call_id === 'string' && item.call_id ? item.call_id : (typeof item.id === 'string' ? item.id : ''),
             itemId: typeof item.id === 'string' ? item.id : '',
@@ -332,14 +329,14 @@ export function createResponsesSseAccumulator(
           state.reasoningItems.set(idx, item);
         }
       } else if (type === 'response.output_text.delta' && typeof chunk.delta === 'string') {
-        if (chunk.delta) { markToken(); onDelta?.({ kind: 'text', text: chunk.delta }); }
+        emit('text', chunk.delta);
         state.text += chunk.delta;
         state.hasText = true;
       } else if ((type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') && typeof chunk.delta === 'string') {
-        if (chunk.delta) { markToken(); onDelta?.({ kind: 'thinking', text: chunk.delta }); }
+        emit('thinking', chunk.delta);
         state.reasoning += chunk.delta;
       } else if (type === 'response.function_call_arguments.delta' && typeof chunk.delta === 'string') {
-        if (chunk.delta) { markToken(); onDelta?.({ kind: 'tool', text: chunk.delta }); }
+        emit('tool', chunk.delta);
         const idx = resolveIndex(chunk);
         const slot = state.calls.get(idx) ?? { callId: '', itemId: '', name: '', arguments: '' };
         slot.arguments += chunk.delta;
@@ -382,7 +379,7 @@ export function createResponsesSseAccumulator(
     },
     finalize(): JsonObject {
       if (state.chunks === 0) throw emptyResponseError(1);
-      if (!state.completedResponse) throw new ModelRequestError('Model stream ended before response completion', undefined, true, 1, undefined, undefined, undefined, undefined, 'connection');
+      if (!state.completedResponse) throw prematureStreamEnd('response completion');
       // Let response-level incomplete_details (especially max_output_tokens) take precedence.
       if (state.completedResponse.status !== undefined && state.completedResponse.status !== 'completed') {
         return { ...state.completedResponse, usage: state.usage };

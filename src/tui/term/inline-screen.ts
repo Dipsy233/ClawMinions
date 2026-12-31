@@ -1,30 +1,18 @@
-import { encodeOsc7501, type OscProgramState } from './screen.js';
+import { TerminalScreen } from './terminal-screen.js';
 import { truncateAnsi, visWidth } from './width.js';
 
 /**
  * Inline renderer: finished lines go into the terminal's normal scrollback (native scroll, copy and
  * they survive exit); only a small live region at the bottom (input + status) is redrawn in place.
  */
-export class InlineScreen {
-  private active = false;
+export class InlineScreen extends TerminalScreen {
   /** Rows the live region occupied at the last draw (re-measured on resize). */
   private liveWidths: number[] = [];
   /** Row inside the live region where the hardware cursor was parked (the input line). */
   private cursorRow = 0;
   private lastCols = 0;
-  private lastOscKey = '';
-  private lastTitle = '';
   private dataHandler?: (chunk: string | Buffer) => void;
   private resizeHandler?: () => void;
-
-  constructor(
-    private readonly out: NodeJS.WriteStream = process.stdout,
-    private readonly inp: NodeJS.ReadStream = process.stdin,
-  ) {}
-
-  get columns(): number {
-    return Math.max(40, this.out.columns ?? 100);
-  }
 
   start(onKeyChunk: (chunk: string) => void, onResize: () => void): void {
     if (this.active) return;
@@ -87,24 +75,6 @@ export class InlineScreen {
     this.cursorRow = 0;
   }
 
-  setWindowTitle(title: string): void {
-    if (!this.active || title === this.lastTitle) return;
-    this.lastTitle = title;
-    this.out.write(`\x1b]0;${title.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 120)}\x07`);
-  }
-
-  setProgramStatus(state: OscProgramState, message?: string): void {
-    if (!this.active) return;
-    const key = `${state}|${message ?? ''}`;
-    if (key === this.lastOscKey) return;
-    this.lastOscKey = key;
-    this.out.write(encodeOsc7501(state, message));
-  }
-
-  bell(): void {
-    if (this.active) this.out.write('\x07');
-  }
-
   stop(): void {
     if (!this.active) return;
     this.clearLive();
@@ -115,8 +85,6 @@ export class InlineScreen {
       try { this.inp.setRawMode(false); } catch { /* stdin already closed */ }
     }
     this.inp.pause();
-    const clearOsc = this.lastOscKey ? encodeOsc7501('clear') : '';
-    const resetTitle = this.lastTitle ? '\x1b]0;\x07' : '';
-    this.out.write(`${clearOsc}${resetTitle}\x1b[?2004l\x1b[?25h`);
+    this.out.write(`${this.resetSignals()}\x1b[?2004l\x1b[?25h`);
   }
 }

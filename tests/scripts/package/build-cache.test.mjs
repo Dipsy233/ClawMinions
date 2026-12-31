@@ -75,7 +75,9 @@ test('frontend stamps track shared inputs, app-specific inputs and each app’s 
     ['desktop/vite.config.ts', false, true],
     ['mobile/src/App.tsx', true, false],
     ['mobile/capacitor.config.ts', true, false],
-    ['src/tui/index.ts', true, false],
+    ['src/tui/index.ts', true, true],
+    ['src/backend/index.ts', true, true],
+    ['src/shared/guards.ts', true, true],
   ]) {
     write(file, 'changed');
     assert.deepEqual(hits(), [desktop, mobile], file);

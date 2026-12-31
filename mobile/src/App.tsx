@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { attachmentScope, createAttachmentLoader } from './lib/attachments';
 import { questionKey } from '@claw-web/lib/chatModel';
-import { submissionKey } from './features/chat/chatControls';
+import { submissionKey, type ChatRoomId } from './features/chat/chatControls';
 import { useLanConnection } from './features/connection/useLanConnection';
 import { triggerHaptic, useMobileSettings } from './features/settings/preferences';
 import { ConnectScreen } from './features/connection/ConnectScreen';
 import { HistoryScreen } from './components/HistoryScreen';
-import { MemberListScreen, type ChatRoomId } from './components/MemberListScreen';
+import { MemberListScreen } from './components/MemberListScreen';
 import { ChatScreen } from './features/chat/ChatScreen';
 import { ArtifactsPanel } from './components/ArtifactsPanel';
 import { ConnectionScreen } from './features/connection/ConnectionScreen';

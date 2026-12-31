@@ -17,9 +17,11 @@
 | `summary.json` | `finish()` 写入当前运行累计 `LedgerSummary`，含 `eventCount` 持久事件检查点；冷恢复先与完整事件流对账，再以 `seedSummary` 合并后续计数（独立统计 `peakActiveMinions` 与 `peakInflightRequests` 并保留 `maxConcurrent` 兼容） |
 | `.clawminions/runs-index.json` | 工作区轻量会话索引（按 `updatedAt` 倒序，原子写入，支持分页与关键词过滤；缺失/损坏时从 `meta.json` 或旧 `state.json` 自动重建；重建和补齐目录分批读取，`meta.json` 的 `updatedAt` 缺失或无效时才读取其修改时间） |
 | `.clawminions/latest.json` | `{ runId, directory }`，原子写入，指向最近一次 CLI 运行（含续跑聚焦的运行） |
-| `*.clawrun.json`（可选导入导出） | 由 `src/runs/archive.ts`（`exportRunArchive` / `importRunArchive`，schema `clawminions.run-archive` v1，上限 50 MiB）打包 `meta`/`state`/`summary?`/`events` 用于跨机迁徙与备份。归档保留附件引用，但不打包附件原文件；目标工作区缺少相应快照时不能预览或重读。已读文本仍可能出现在工具历史和日志中。导入校验安全 `runId` 防路径穿越，独占创建 `.clawminions/runs/<runId>/`（同名冲突自动改用 `-import-<随机后缀>`，不会覆盖已有运行）并刷新 `runs-index.json` |
+| `*.clawrun.json`（可选导入导出） | 由 `src/runs/archive.ts`（`exportRunArchive` / `importRunArchive`，schema `clawminions.run-archive` v1，导入默认上限 50 MiB，可用 `maxBytes` 调整）打包 `meta`/`state`/`summary?`/`events` 用于跨机迁徙与备份。归档保留附件引用，但不打包附件原文件；目标工作区缺少相应快照时不能预览或重读。已读文本仍可能出现在工具历史和日志中。导入校验安全 `runId` 防路径穿越，独占创建 `.clawminions/runs/<runId>/`（同名冲突自动改用 `-import-<随机后缀>`，不会覆盖已有运行）并刷新 `runs-index.json` |
 
-恢复会话时只读扫描有效持久事件，以完整序列确定游标，仅在内存中保留末尾 4000 条。首次追加前若旧文件末尾缺少换行符，只检查最后一个 LF 后的字节：完整 JSON 补 LF，残缺 JSON 仅截去该尾段。不改动已换行的历史记录；较早的坏行恢复时跳过，`trace` 仍会报错。
+会话恢复、账本恢复和归档导出共用 [`scanPersistedEvents(directory, visit)`](../../src/adapters/telemetry/event-log.ts)，只读逐行扫描 `events.jsonl`。文件不存在视为空，其他读取错误上报；跳过空行、坏 JSON（含残缺尾段）、无字符串 `type` 的记录和 `ephemeral: true` 的事件。会话恢复以完整序列确定游标，活动会话缓冲只保留末尾 4000 条；`getRunSnapshot` 从磁盘加载非活动会话时返回全部有效事件。导出也保留全部有效事件，但不补序号。`trace` 单独严格解析，坏 JSON 仍报文件名与行号。
+
+首次追加前若旧文件末尾缺少换行符，只检查最后一个 LF 后的字节：完整 JSON 补 LF，残缺 JSON 仅截去该尾段。不改动已换行的历史记录。
 
 `state.json`、`meta.json`、`summary.json` 分别通过同目录唯一临时文件写入并原子替换。Windows 短暂占用时有限重试替换；失败则保留该文件旧版本并尝试清理临时文件，不降级为原位覆盖。三者不构成跨文件事务。
 

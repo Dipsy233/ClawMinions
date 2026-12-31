@@ -7,6 +7,46 @@ import { join, resolve } from 'node:path';
 import { createWorkspaceHost } from '../../bridge/workspaces/workspace-host.mjs';
 import { createBridgeRpcHandler } from '../../bridge/rpc/rpc-handlers.mjs';
 
+test('profile RPC without SDK file helpers copies layers and publishes the reloaded selection before replying', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'claw-profile-copy-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const globalDir = join(workspace, 'global');
+  const source = join(globalDir, 'models', 'source.jsonc');
+  const target = join(workspace, '.clawminions', 'models', 'copy.json');
+  await mkdir(join(globalDir, 'models'), { recursive: true });
+  await writeFile(source, JSON.stringify({ apiKey: 'fixture', models: { main: { apiKey: 'alias' } } }));
+  const events = [];
+  const profiles = [];
+  const handle = createBridgeRpcHandler({
+    bridge: {
+      workspace,
+      listModelProfiles: () => profiles,
+      reloadResources: () => events.push('reload'),
+      switchModelProfile(id, { scope }) {
+        events.push('switch');
+        profiles.push({ id, source: scope, active: true });
+      },
+    },
+    claw: { getGlobalClawDir: () => globalDir },
+    getLan: () => null,
+    emitFrame: frame => events.push(frame),
+    isWorker: true,
+  });
+  const profile = { models: { main: { model: 'demo' }, other: { model: 'demo' } } };
+  await handle({ id: 1, method: 'saveModelProfile', params: {
+    scope: 'project', id: 'copy', previousScope: 'global', previousId: 'source',
+    profile, keepExistingApiKey: true, activate: true,
+  } });
+  assert.deepEqual(events.map(item => item.type ?? item), ['reload', 'switch', 'models_updated', 'response']);
+  assert.deepEqual(events[2].profiles, [{ id: 'copy', source: 'project', active: true }]);
+  assert.deepEqual(events[3].result, { id: 'copy', filePath: target, profiles: events[2].profiles });
+  assert.ok(existsSync(source));
+  assert.deepEqual(JSON.parse(await readFile(target, 'utf8')), {
+    apiKey: 'fixture', models: { main: { model: 'demo', apiKey: 'alias' }, other: { model: 'demo' } },
+  });
+  assert.equal(profile.models.main.apiKey, undefined);
+});
+
 test('settings RPCs across warm workspaces isolate layers, reveal shadowed profiles and inherit subsequent global changes', { timeout: 30000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'claw-settings-'));
   const globalDir = join(root, 'global');

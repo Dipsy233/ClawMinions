@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
-import type { LedgerSummary, RunMetaFile } from '../adapters/telemetry/index.js';
+import { scanPersistedEvents, type LedgerSummary, type RunMetaFile } from '../adapters/telemetry/index.js';
 import type { JsonObject, RuntimeEvent } from '../core/types/index.js';
 import { APP_VERSION } from '../updates/index.js';
 import { writeFileAtomic } from '../platform/index.js';
@@ -116,25 +116,6 @@ async function resolveExportDirectory(options: ExportRunArchiveOptions): Promise
   throw new Error(`Run "${runId}" not found in workspace "${options.workspace}"`);
 }
 
-async function readEventsJsonl(filePath: string): Promise<RuntimeEvent[]> {
-  if (!existsSync(filePath)) return [];
-  const raw = await readFile(filePath, 'utf8');
-  const events: RuntimeEvent[] = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (!isRecord(parsed) || typeof parsed.type !== 'string') continue;
-      if (parsed.ephemeral === true) continue;
-      events.push(parsed as unknown as RuntimeEvent);
-    } catch {
-      // Tolerate truncated trailing JSONL line from crashed runs.
-    }
-  }
-  return events;
-}
-
 /**
  * Export a `.clawrun.json` v1 ledger. Attachment references are preserved, not their files.
  * Reads only the run ledger artifacts (`state.json`, `meta.json`, `summary.json`, `events.jsonl`).
@@ -146,12 +127,13 @@ export async function exportRunArchive(options: ExportRunArchiveOptions): Promis
     throw new Error(`Run "${runId}" is missing state.json`);
   }
 
-  const [stateRaw, stateStat, metaRaw, summaryRaw, events] = await Promise.all([
+  const events: RuntimeEvent[] = [];
+  const [stateRaw, stateStat, metaRaw, summaryRaw] = await Promise.all([
     readFile(statePath, 'utf8'),
     stat(statePath),
     readFile(join(dir, 'meta.json'), 'utf8').catch(() => undefined),
     readFile(join(dir, 'summary.json'), 'utf8').catch(() => undefined),
-    readEventsJsonl(join(dir, 'events.jsonl')),
+    scanPersistedEvents(dir, event => events.push(event)),
   ]);
 
   let parsedState: unknown;

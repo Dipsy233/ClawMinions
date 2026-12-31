@@ -1,7 +1,8 @@
-import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { lstat, opendir, readlink } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants, createReadStream } from 'node:fs';
+import { copyFile, lstat, opendir, readlink, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { renameWithRetry } from '../../platform/index.js';
 import type { Entry } from './types.js';
 
 export const DEFAULT_EXCLUDED_DIRS = [
@@ -125,3 +126,15 @@ export async function walk(root: string, isExcluded: (seg: string) => boolean, s
   return entries.sort((a, b) => a.path.localeCompare(b.path));
 }
 
+/** Publish a verified file via a sibling temp for both Git and backup restores. */
+export async function replaceSnapshotFile(source: string, dest: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  const tmp = path.join(path.dirname(dest), `.claw-tmp-${randomUUID()}`);
+  try {
+    await copyFile(source, tmp, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+    await renameWithRetry(tmp, dest, { signal, initialDelayMs: 20 });
+  } catch (error) {
+    await rm(tmp, { force: true });
+    throw error;
+  }
+}

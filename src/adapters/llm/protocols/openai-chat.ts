@@ -1,5 +1,5 @@
 import type {
-  CapabilityDefinition, ChatContentPart, ChatMessage, JsonObject, ModelConfig, ModelRequest, ModelResponse, ModelStreamDelta, ToolCall, Usage,
+  ChatContentPart, ChatMessage, JsonObject, ModelConfig, ModelRequest, ModelResponse, ModelStreamDelta, ToolCall, Usage,
 } from '../../../core/types/index.js';
 import {
   isObject,
@@ -10,10 +10,11 @@ import {
   assertNoProviderError,
   parseOpenAIChatUsage,
   splitMediaToolText,
-  ProtocolSseAccumulator,
 } from './shared.js';
+import { createStreamObserver, decodeSseData, prematureStreamEnd, type ProtocolSseAccumulator } from './sse.js';
+
 // ============================================================================
-// 4. OpenAI Chat Completions (`/chat/completions`) & Unified Dispatch
+// 4. OpenAI Chat Completions (`/chat/completions`)
 // ============================================================================
 
 export function serializeChatContentParts(parts: ChatContentPart[]): JsonObject[] {
@@ -142,17 +143,13 @@ export function createOpenAIChatSseAccumulator(
   const toolCalls = new Map<number, { id: string; type: string; function: { name: string; arguments: string } }>();
   let chunks = 0;
   let ended = false;
-  let sawToken = false;
-  const markToken = (): void => { if (!sawToken) { sawToken = true; onFirstToken?.(); } };
+  const { markToken, emit } = createStreamObserver(onFirstToken, onDelta);
 
   return {
     onData(data: string): boolean {
-      const trimmed = data.trim();
-      if (!trimmed) return false;
-      if (trimmed === '[DONE]') { ended = true; return true; }
-      let chunk: unknown;
-      try { chunk = JSON.parse(trimmed); } catch { throw new Error('Model stream returned invalid JSON'); }
-      if (!isObject(chunk)) throw new Error('Model stream chunk must be an object');
+      const chunk = decodeSseData(data);
+      if (!chunk) return false;
+      if (chunk === '[DONE]') { ended = true; return true; }
       assertNoProviderError(chunk, secret);
       chunks++;
       if (chunk.usage !== undefined && chunk.usage !== null) usage = chunk.usage;
@@ -168,11 +165,13 @@ export function createOpenAIChatSseAccumulator(
       const reasoningDelta = typeof delta.reasoning_content === 'string' && delta.reasoning_content
         ? delta.reasoning_content
         : (typeof delta.reasoning === 'string' && delta.reasoning ? delta.reasoning : '');
-      if (reasoningDelta) { markToken(); onDelta?.({ kind: 'thinking', text: reasoningDelta }); reasoningContent += reasoningDelta; }
-      if (typeof delta.content === 'string' && delta.content) { markToken(); onDelta?.({ kind: 'text', text: delta.content }); content += delta.content; hasContent = true; }
-      else if (Array.isArray(delta.content)) {
-        const piece = extractAssistantText(delta.content);
-        if (piece) { markToken(); onDelta?.({ kind: 'text', text: piece }); content += piece; hasContent = true; }
+      emit('thinking', reasoningDelta);
+      reasoningContent += reasoningDelta;
+      const piece = typeof delta.content === 'string' || Array.isArray(delta.content) ? extractAssistantText(delta.content) : null;
+      if (piece) {
+        emit('text', piece);
+        content += piece;
+        hasContent = true;
       }
       if (Array.isArray(delta.tool_calls)) {
         for (let i = 0; i < delta.tool_calls.length; i++) {
@@ -183,8 +182,14 @@ export function createOpenAIChatSseAccumulator(
           if (typeof tc.id === 'string' && tc.id) { markToken(); slot.id = tc.id; }
           if (typeof tc.type === 'string' && tc.type) slot.type = tc.type;
           if (isObject(tc.function)) {
-            if (typeof tc.function.name === 'string') { if (tc.function.name) { markToken(); onDelta?.({ kind: 'tool', text: tc.function.name }); } slot.function.name += tc.function.name; }
-            if (typeof tc.function.arguments === 'string') { if (tc.function.arguments) { markToken(); onDelta?.({ kind: 'tool', text: tc.function.arguments }); } slot.function.arguments += tc.function.arguments; }
+            if (typeof tc.function.name === 'string') {
+              emit('tool', tc.function.name);
+              slot.function.name += tc.function.name;
+            }
+            if (typeof tc.function.arguments === 'string') {
+              emit('tool', tc.function.arguments);
+              slot.function.arguments += tc.function.arguments;
+            }
           }
           toolCalls.set(idx, slot);
         }
@@ -193,7 +198,7 @@ export function createOpenAIChatSseAccumulator(
     },
     finalize(): JsonObject {
       if (chunks === 0) throw emptyResponseError(1);
-      if (!ended && !finishReason) throw new ModelRequestError('Model stream ended before completion', undefined, true, 1, undefined, undefined, undefined, undefined, 'connection');
+      if (!ended && !finishReason) throw prematureStreamEnd('completion');
       const calls = [...toolCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, tc]) => tc);
       const message: JsonObject = {
         role,

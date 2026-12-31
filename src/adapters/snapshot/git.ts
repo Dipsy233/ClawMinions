@@ -1,10 +1,7 @@
 import { spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { copyFile, open, rename, rm } from 'node:fs/promises';
-import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { open } from 'node:fs/promises';
 import type { Readable } from 'node:stream';
-import { setTimeout as delay } from 'node:timers/promises';
 
 export const oidPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 export const MAX_GIT_STDOUT_CHARS = 16 * 1024 * 1024;
@@ -126,28 +123,4 @@ export async function gitBlobHashes(
     if (bytes.length || !(await chunks.next()).done) throw corrupt();
     return hashes;
   });
-}
-
-/** Publish a verified file via a sibling temp; never truncate a locked or busy destination. */
-export async function replaceSnapshotFile(source: string, dest: string, signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted();
-  const tmp = path.join(path.dirname(dest), `.claw-tmp-${randomUUID()}`);
-  let published = false;
-  try {
-    await copyFile(source, tmp, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
-    for (let attempt = 0; ; attempt++) {
-      signal?.throwIfAborted();
-      try {
-        await rename(tmp, dest);
-        published = true;
-        return;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (process.platform !== 'win32' || attempt >= 4 || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) throw error;
-        await delay(20 * 2 ** attempt, undefined, { signal });
-      }
-    }
-  } finally {
-    if (!published) await rm(tmp, { force: true });
-  }
 }

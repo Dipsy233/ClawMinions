@@ -25,7 +25,8 @@ import {
   projectLanSessionSnapshot,
   slimStateForUi,
 } from '../lan/lan-projector.mjs';
-import { sanitizeProfileId, fetchRemoteModels } from './remote-models.mjs';
+import { fetchRemoteModels } from './remote-models.mjs';
+import { createModelProfileStore } from './model-profiles.mjs';
 import {
   prepareAttachmentRefs,
   resolveWorkspaceAttachmentFileInfo,
@@ -78,8 +79,6 @@ export function createBridgeRpcHandler({
   desktopMedia,
   loadRawRunSnapshot,
   redactLanText,
-  getProfileDirs,
-  readProfileDoc,
   isWorker = false,
 }) {
   const isHostMode = !isWorker && typeof bridge.resolveEntry === 'function';
@@ -97,17 +96,18 @@ export function createBridgeRpcHandler({
     allowUnregisteredPath: !remote,
   });
 
-  const findProfile = async (id, scope) => {
-    const profiles = bridge.listModelProfiles?.() ?? [];
-    const effective = profiles.find(p => p.id === id);
-    if (effective && (!scope || scope === effective.source)) return effective;
-    if (scope === 'global' && claw.discoverModelProfiles) {
-      const { globalDir } = getProfileDirs();
-      const { profiles: global } = await claw.discoverModelProfiles({ globalDir });
-      const hidden = global.find(p => p.id === id);
-      if (hidden) return { ...hidden, active: false };
-    }
-    throw new Error(`未找到配置 "${id}"`);
+  const modelProfiles = createModelProfileStore({ bridge, claw });
+  const emitModelSettings = (update) => {
+    const profiles = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
+    emitFrame({
+      type: 'models_updated',
+      ...(isHostMode ? { workspaceKey: bridge.workspaceKey } : {}),
+      models: bridge.models,
+      profiles,
+      limits: update ? update.limits : bridge.getLimitsConfig?.(),
+      resources: bridge.getResourceStatus?.(),
+    });
+    return profiles;
   };
 
   const emitScopedError = (resolved, err) => {
@@ -873,131 +873,20 @@ export function createBridgeRpcHandler({
         case 'listModelProfiles':
           result = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
           break;
-        case 'getModelProfileRaw': {
-          const id = String(params.id ?? '').trim();
-          const found = await findProfile(id, params.scope);
-          result = {
-            id: found.id,
-            source: found.source,
-            filePath: found.filePath,
-            active: found.active,
-            raw: await readProfileDoc(found.filePath),
-          };
+        case 'getModelProfileRaw':
+          result = await modelProfiles.read(params);
           break;
-        }
         case 'saveModelProfile': {
-          const scope = params.scope === 'project' ? 'project' : 'global';
-          const payload = params.profile;
-          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-            throw new Error('模型配置内容无效');
-          }
-          const { globalDir, projectDir } = getProfileDirs();
-          const previousId = typeof params.previousId === 'string' ? params.previousId.trim() : '';
-          const previousScope = params.previousScope ?? scope;
-          if (previousScope !== 'global' && previousScope !== 'project') throw new Error('Invalid previous scope');
-          const overwrite = params.overwrite === true || (scope === previousScope && (
-            previousId ? previousId === params.id : params.keepExistingApiKey === true
-          ));
-          let savedId;
-          let savedFilePath;
-          if (typeof claw.saveModelProfileFile === 'function') {
-            const saved = await claw.saveModelProfileFile({
-              globalDir,
-              projectDir,
-              scope,
-              id: String(params.id ?? ''),
-              raw: payload,
-              keepExistingApiKey: params.keepExistingApiKey === true,
-              overwrite,
-              previousId,
-              previousScope,
-            });
-            savedId = saved.id;
-            savedFilePath = saved.filePath;
-          } else {
-            savedId = sanitizeProfileId(params.id);
-            const modelsDir = join(scope === 'project' ? projectDir : globalDir, 'models');
-            savedFilePath = join(modelsDir, `${savedId}.json`);
-            const oldJsonc = join(modelsDir, `${savedId}.jsonc`);
-            if (!overwrite && (existsSync(savedFilePath) || existsSync(oldJsonc))) throw new Error(`Model profile "${savedId}" already exists`);
-            const finalPayload = structuredClone(payload);
-            if (params.keepExistingApiKey === true) {
-              const candidates = [];
-              if (previousId) {
-                const prevBase = previousScope === 'project' ? projectDir : globalDir;
-                const prevId = sanitizeProfileId(previousId);
-                candidates.push(join(prevBase, 'models', `${prevId}.json`), join(prevBase, 'models', `${prevId}.jsonc`));
-              }
-              candidates.push(savedFilePath, join(modelsDir, `${savedId}.jsonc`));
-              for (const cand of candidates) {
-                if (!existsSync(cand)) continue;
-                try {
-                  const existingDoc = await readProfileDoc(cand);
-                  if (existingDoc && typeof existingDoc === 'object') {
-                    if (!finalPayload.apiKey && !finalPayload.apiKeyEnv && typeof existingDoc.apiKey === 'string' && existingDoc.apiKey.trim()) {
-                      finalPayload.apiKey = existingDoc.apiKey;
-                    }
-                    if (finalPayload.models && typeof finalPayload.models === 'object' && existingDoc.models && typeof existingDoc.models === 'object') {
-                      for (const [alias, nextEntry] of Object.entries(finalPayload.models)) {
-                        const prevEntry = existingDoc.models[alias];
-                        if (nextEntry && typeof nextEntry === 'object' && !nextEntry.apiKey && !nextEntry.apiKeyEnv && prevEntry && typeof prevEntry.apiKey === 'string' && prevEntry.apiKey.trim()) {
-                          nextEntry.apiKey = prevEntry.apiKey;
-                        }
-                      }
-                    }
-                    break;
-                  }
-                } catch { /* ignore unreadable candidate */ }
-              }
-            }
-            if (typeof claw.parseModelProfileObject === 'function') {
-              claw.parseModelProfileObject(savedId, finalPayload, savedFilePath, scope);
-            }
-            await mkdir(modelsDir, { recursive: true });
-            await writeFile(savedFilePath, `${JSON.stringify(finalPayload, null, 2)}\n`, 'utf8');
-            if (existsSync(oldJsonc) && savedFilePath !== oldJsonc) await unlink(oldJsonc).catch(() => {});
-            if (previousId && previousScope === scope && previousId !== savedId) {
-              for (const ext of ['.json', '.jsonc']) {
-                const prevPath = join(modelsDir, `${sanitizeProfileId(previousId)}${ext}`);
-                if (!sameWorkspace(prevPath, savedFilePath) && existsSync(prevPath)) await unlink(prevPath);
-              }
-            }
-          }
+          const { id, filePath, scope } = await modelProfiles.save(params);
           if (bridge.reloadResources) await bridge.reloadResources({ fromSettings: true });
-          if (params.activate && bridge.switchModelProfile) await bridge.switchModelProfile(savedId, { scope });
-          const nextProfiles = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
-          emitFrame({
-            type: 'models_updated',
-            ...(isHostMode ? { workspaceKey: bridge.workspaceKey } : {}),
-            models: bridge.models,
-            profiles: nextProfiles,
-            limits: bridge.getLimitsConfig ? bridge.getLimitsConfig() : undefined,
-            resources: bridge.getResourceStatus ? bridge.getResourceStatus() : undefined,
-          });
-          result = { id: savedId, filePath: savedFilePath, profiles: nextProfiles };
+          if (params.activate && bridge.switchModelProfile) await bridge.switchModelProfile(id, { scope });
+          result = { id, filePath, profiles: emitModelSettings() };
           break;
         }
         case 'deleteModelProfile': {
-          const id = String(params.id ?? '').trim();
-          const found = await findProfile(id, params.scope);
-          if (found.source === 'config') throw new Error('无法删除通过 --config 指定的单文件配置');
-          if (typeof claw.deleteModelProfileFile === 'function' && (found.source === 'global' || found.source === 'project')) {
-            const { globalDir, projectDir } = getProfileDirs();
-            await claw.deleteModelProfileFile({ globalDir, projectDir, scope: found.source, id: found.id });
-          } else {
-            await unlink(found.filePath);
-          }
+          await modelProfiles.remove(params);
           if (bridge.reloadResources) await bridge.reloadResources({ fromSettings: true });
-          const nextProfiles = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
-          emitFrame({
-            type: 'models_updated',
-            ...(isHostMode ? { workspaceKey: bridge.workspaceKey } : {}),
-            models: bridge.models,
-            profiles: nextProfiles,
-            limits: bridge.getLimitsConfig ? bridge.getLimitsConfig() : undefined,
-            resources: bridge.getResourceStatus ? bridge.getResourceStatus() : undefined,
-          });
-          result = { ok: true, profiles: nextProfiles };
+          result = { ok: true, profiles: emitModelSettings() };
           break;
         }
         case 'fetchRemoteModels':
@@ -1010,14 +899,7 @@ export function createBridgeRpcHandler({
             ...(typeof params.syncAllModels === 'boolean' ? { syncAllModels: params.syncAllModels } : {}),
           };
           const profile = await bridge.switchModelProfile(String(params.profileId ?? ''), switchOptions);
-          emitFrame({
-            type: 'models_updated',
-            ...(isHostMode ? { workspaceKey: bridge.workspaceKey } : {}),
-            models: bridge.models,
-            profiles: bridge.listModelProfiles ? bridge.listModelProfiles() : [],
-            limits: bridge.getLimitsConfig ? bridge.getLimitsConfig() : undefined,
-            resources: bridge.getResourceStatus ? bridge.getResourceStatus() : undefined,
-          });
+          emitModelSettings();
           result = profile;
           break;
         }
@@ -1029,14 +911,7 @@ export function createBridgeRpcHandler({
           const updated = await bridge.updateLimitsConfig(params.patch ?? {}, {
             persist: params.persist === true, scope: params.scope, reset: params.reset === true, unset: params.unset,
           });
-          emitFrame({
-            type: 'models_updated',
-            ...(isHostMode ? { workspaceKey: bridge.workspaceKey } : {}),
-            models: bridge.models,
-            profiles: bridge.listModelProfiles ? bridge.listModelProfiles() : [],
-            limits: updated,
-            resources: bridge.getResourceStatus ? bridge.getResourceStatus() : undefined,
-          });
+          emitModelSettings({ limits: updated });
           result = updated;
           break;
         }

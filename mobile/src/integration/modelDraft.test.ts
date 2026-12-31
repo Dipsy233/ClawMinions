@@ -228,47 +228,27 @@ test('server-side mergeLanSavedProfileWithExisting preserves desktop advanced fi
   assert.equal(mainAlias.outputCostPerMillion, 10.0);
 });
 
-test('ConnectScreen parsePairingQueryParams auto-populates origin and 4-digit pairing code from QR scan URL', async () => {
-  const { parsePairingQueryParams } = await import('../features/connection/transport');
-  assert.deepEqual(
-    parsePairingQueryParams('?pair=8421', 'http://192.168.1.55:4318', ''),
-    { address: '192.168.1.55:4318', code: '8421', fromQr: true },
-  );
-  assert.deepEqual(
-    parsePairingQueryParams('?pair=9012&host=http://10.0.0.8:4318/', 'https://app.local', '127.0.0.1:4318'),
-    { address: '10.0.0.8:4318', code: '9012', fromQr: true },
-  );
-  assert.deepEqual(
-    parsePairingQueryParams('', 'http://192.168.1.55:4318', 'http://192.168.1.20:4318'),
-    { address: '192.168.1.20:4318', code: '', fromQr: false },
-  );
-});
-
-test('StreamFlushScheduler coalesces 80ms model.delta ticks and accelerates when 40ms lifecycle ephemeral arrives', async () => {
-  const { StreamFlushScheduler, isModelDeltaFrame } = await import('../features/connection/stream-consumer');
-  assert.equal(
-    isModelDeltaFrame({
-      type: 'event',
-      event: { seq: 1, type: 'model.delta', data: { delta: 'hi' } },
-    }),
-    true,
-  );
-  assert.equal(
-    isModelDeltaFrame({
-      type: 'event',
-      event: { seq: 2, type: 'tool.start', data: { name: 'read' } },
-    }),
-    false,
-  );
-
-  const scheduler = new StreamFlushScheduler(40);
-  let flushes = 0;
-  scheduler.schedule(true, () => { flushes++; }, 80);
-  await new Promise(r => setTimeout(r, 25));
-  assert.equal(flushes, 0);
-  // Urgent 40ms schedule preempts remaining >40ms wait
-  scheduler.schedule(true, () => { flushes++; }, 15);
-  await new Promise(r => setTimeout(r, 30));
-  assert.equal(flushes, 1);
-  scheduler.clear();
+test('real LAN profile projection round-trips output limits and preserves private advanced fields', async () => {
+  const projectorPath = '../../../desktop/bridge/lan/lan-projector.mjs';
+  const rpcPath = '../../../desktop/bridge/lan/lan-rpc.mjs';
+  const { createLanProjector } = await import(projectorPath);
+  const { mergeLanSavedProfileWithExisting } = await import(rpcPath);
+  const projector = createLanProjector({ bridge: {}, claw: {}, getSessionId: () => '' });
+  const original = {
+    name: 'LAN round-trip', protocol: 'openai-chat', baseUrl: 'https://example.com/v1',
+    apiKey: 'private-test-key', maxTokens: 4096, defaultModel: 'main',
+    models: { main: { model: 'test-model', maxTokens: 8192, contextWindowTokens: 100000,
+      thinkingLevel: 'high', stream: false, headers: { Authorization: 'private-header' },
+      requestOptions: { temperature: 0.2 }, outputCostPerMillion: 5 } },
+  };
+  const projected = projector.projectLanRawProfilePayload({ id: 'roundtrip', source: 'project', raw: original }) as RawModelProfilePayload;
+  assert.doesNotMatch(JSON.stringify(projected), /private-test-key|private-header/);
+  const form = fromRawProfile(projected);
+  assert.equal(form.aliases[0]?.maxTokens, '8192');
+  form.name = 'Changed on mobile';
+  const built = buildProfilePayload(form);
+  assert.equal(built.ok, true);
+  if (!built.ok) return;
+  const merged = mergeLanSavedProfileWithExisting(built.payload, original, { keepExistingApiKey: true });
+  assert.deepEqual(merged, { ...original, name: 'Changed on mobile' });
 });

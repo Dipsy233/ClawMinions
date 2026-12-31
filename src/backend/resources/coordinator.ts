@@ -6,7 +6,6 @@ import { ConcurrencyModelAdapter, normalizeModelProtocol, OpenAIAdapter } from '
 import { createSnapshotAdapter } from '../../adapters/snapshot/index.js';
 import { createDiscoveryCapability, createOrgCapabilities } from '../../capabilities/org/index.js';
 import { createWorkspaceCapabilities, type WorkspaceTrackerPort } from '../../capabilities/workspace/index.js';
-import { connectMcpCapabilities, type McpServerConfig, type McpServerStatus } from '../../capabilities/mcp/index.js';
 import { createSkillCapability, findSkill, formatSkillUserPrompt, isModelSkill, type DiscoveredSkill } from '../../capabilities/skills/index.js';
 import {
   getGlobalClawDir,
@@ -22,7 +21,6 @@ import {
   loadMergedSettings,
   loadTrustedDotEnvFiles,
   readSettingsLayers,
-  readWorkspaceTrust,
   resourceFlags,
   setResourceFlag,
   settingsTargetDir,
@@ -48,11 +46,10 @@ import type { ModelProfileInfo, ResourceStatusSummary } from '../contracts.js';
 import { loadClawEnvironment, selectModelProfile, type DiscoveredEnvironment } from './environment.js';
 import { buildProfileList as buildProfileListView } from './profiles-view.js';
 import { buildModelHints } from './model-hints.js';
+import { loadMcp, pendingMcpStatuses, type McpSession, type McpResources } from './mcp-loading.js';
 import { populatePlugins } from './plugin-loading.js';
-import { buildResourceStatus as buildResourceStatusView, WORKSPACE_TRUST_REQUIRED } from './status.js';
+import { buildResourceStatus as buildResourceStatusView } from './status.js';
 import type { SessionManager } from '../sessions/index.js';
-
-type McpSession = Awaited<ReturnType<typeof connectMcpCapabilities>>;
 
 export interface ResourceCoordinatorOptions {
   workspace: string;
@@ -85,8 +82,7 @@ export class ResourceCoordinator {
   activeLimitsConfig: ClawLimitsConfig;
   modelConfigs: Record<string, ModelConfig>;
   currentSkills: DiscoveredSkill[];
-  mcpSession?: McpSession;
-  mcpStatuses: Array<McpServerStatus & { source: 'global' | 'project' | 'config'; enabled: boolean }> = [];
+  private mcp: McpResources = { statuses: [] };
   private readonly workspace: string;
   private readonly explicitConfigPath?: string;
   private startupBudget?: ClawLimitsConfig;
@@ -292,9 +288,9 @@ export class ResourceCoordinator {
 
   connectMcpAtStartup = this.serialize(async (deferMcp: boolean): Promise<void> => {
     if (deferMcp && !this.explicitConfigPath) {
-      this.seedPendingMcpStatuses();
+      this.mcp = { statuses: pendingMcpStatuses(this.discoveredEnv?.mcpServers ?? []) };
       this.mcpConnectPromise = this.connectActiveMcp()
-        .then(() => { if (!this.shutdownPromise) this.notifyResourcesChange(); })
+        .then(applied => { if (applied && !this.shutdownPromise) this.notifyResourcesChange(); })
         .catch(() => {});
     } else {
       await this.connectActiveMcp();
@@ -331,67 +327,22 @@ export class ResourceCoordinator {
     this.resolveSnapshotFactory(this.pluginRegistry);
   }
 
-  private seedPendingMcpStatuses(): void {
-    if (!this.discoveredEnv) return;
-    this.mcpStatuses = this.discoveredEnv.mcpServers.map(entry => ({
-      name: entry.name,
-      connected: false,
-      toolCount: 0,
-      bundle: entry.config.bundle?.trim() || entry.name,
-      ...(entry.config.description ? { description: entry.config.description } : {}),
-      source: entry.source,
-      enabled: entry.enabled,
-      ...(entry.requiresWorkspaceTrust ? { error: WORKSPACE_TRUST_REQUIRED } : {}),
-    }));
-  }
-
-  private async connectActiveMcp(): Promise<void> {
-    if (this.shutdownPromise) return;
+  private async connectActiveMcp(): Promise<boolean> {
+    if (this.shutdownPromise) return false;
     this.mcpConnectController?.abort();
     this.mcpConnectController = new AbortController();
     const { signal } = this.mcpConnectController;
-    const prevSession = this.mcpSession;
-    if (this.explicitConfigPath) {
-      if (this.config.mcpServers && Object.keys(this.config.mcpServers).length) {
-        const next = await connectMcpCapabilities(this.config.mcpServers, { workspace: this.workspace, signal });
-        if (signal.aborted) { await next.close().catch(() => {}); return; }
-        this.mcpSession = next;
-        this.mcpStatuses = this.mcpSession.statuses.map(s => ({ ...s, source: 'config' as const, enabled: true }));
-      } else {
-        this.mcpStatuses = [];
-      }
-    } else if (this.discoveredEnv) {
-      const { trusted } = await readWorkspaceTrust(this.workspace);
-      const allServersMap: Record<string, McpServerConfig> = {};
-      for (const entry of this.discoveredEnv.mcpServers) {
-        allServersMap[entry.name] = {
-          ...entry.config, enabled: entry.enabled && (entry.source !== 'project' || trusted),
-        };
-      }
-      if (Object.keys(allServersMap).length) {
-        const next = await connectMcpCapabilities(allServersMap, { workspace: this.workspace, tolerant: true, signal });
-        if (signal.aborted) { await next.close().catch(() => {}); return; }
-        this.mcpSession = next;
-        this.mcpStatuses = this.mcpSession.statuses.map(stItem => {
-          const meta = this.discoveredEnv!.mcpServers.find(e => e.name === stItem.name);
-          return {
-            ...stItem,
-            source: meta?.source ?? 'global',
-            enabled: allServersMap[stItem.name]!.enabled !== false,
-            ...(meta?.source === 'project' && (!trusted || meta.requiresWorkspaceTrust)
-              ? { error: WORKSPACE_TRUST_REQUIRED } : {}),
-          };
-        });
-      } else {
-        this.mcpStatuses = [];
-      }
-    } else {
-      this.mcpStatuses = [];
+    const servers = this.explicitConfigPath ? this.config.mcpServers ?? {} : this.discoveredEnv?.mcpServers ?? [];
+    const next = await loadMcp(this.workspace, servers, signal);
+    // A deferred startup connection can finish after a reload or shutdown superseded it.
+    if (signal.aborted) {
+      await next.session?.close().catch(() => {});
+      return false;
     }
-    if (prevSession) {
-      if (this.mcpSession === prevSession) this.mcpSession = undefined;
-      await this.disposeUnused(prevSession);
-    }
+    const previous = this.mcp.session;
+    this.mcp = next;
+    if (previous) await this.disposeUnused(previous);
+    return true;
   }
 
   // The registry and MCP connection rotate independently. Capture both before
@@ -400,7 +351,7 @@ export class ResourceCoordinator {
     if (this.shutdownPromise) throw new Error('Resource coordinator is closed');
     const pluginRegistry = this.plugins;
     const snapshotAdapter = this.resolveSnapshotFactory(pluginRegistry)?.(this.workspace, this.config);
-    const mcp = this.mcpSession;
+    const mcp = this.mcp.session;
     const held = new Set<PluginRegistry | McpSession>([pluginRegistry]);
     if (mcp) held.add(mcp);
     for (const ref of held) this.extensionRefs.set(ref, (this.extensionRefs.get(ref) ?? 0) + 1);
@@ -416,7 +367,7 @@ export class ResourceCoordinator {
           if (count) this.extensionRefs.set(ref, count);
           else {
             this.extensionRefs.delete(ref);
-            if (ref !== this.plugins && ref !== this.mcpSession) void this.disposeUnused(ref);
+            if (ref !== this.plugins && ref !== this.mcp.session) void this.disposeUnused(ref);
           }
         }
         held.clear();
@@ -476,7 +427,7 @@ export class ResourceCoordinator {
       discoveredEnv: this.discoveredEnv,
       explicitConfigPath: this.explicitConfigPath,
       pluginDescriptors: this.pluginRegistry.listDescriptors(),
-      mcpStatuses: this.mcpStatuses,
+      mcpStatuses: this.mcp.statuses,
       currentSkills: this.currentSkills,
     });
     status.warnings = [...status.warnings, ...this.envWarnings];
@@ -782,7 +733,7 @@ export class ResourceCoordinator {
     this.modelsChangeListeners.clear();
     for (const session of this.sessionManager.values()) session.releaseExtensions?.();
     await Promise.all(this.pendingDisposals);
-    await this.mcpSession?.close().catch(() => {});
+    await this.mcp.session?.close().catch(() => {});
     await this.pluginRegistry.dispose().catch(() => {});
   }
 }

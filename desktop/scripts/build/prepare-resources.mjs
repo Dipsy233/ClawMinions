@@ -63,9 +63,11 @@ const bridgeHash = computeInputsHash(repoRoot, ['desktop/bridge'], [], {
 
 const bridgeOutputs = [
   'server.mjs',
+  'bootstrap.mjs',
   'workspaces/workspace-host.mjs',
   'workspaces/workspace-worker.mjs',
   'rpc/rpc-handlers.mjs',
+  'rpc/model-profiles.mjs',
   'lan/index.mjs',
   'media/attachments.mjs',
   'files/workspace-files.mjs',

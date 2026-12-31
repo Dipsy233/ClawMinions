@@ -3,8 +3,8 @@ import { realpathSync } from 'node:fs';
 import { chmod, copyFile, lstat, mkdir, mkdtemp, opendir, readFile, realpath, rename, rmdir, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { SnapshotAdapter } from '../../core/types/index.js';
-import { HASH_CONCURRENCY, hashFile, idPattern, inspectScope, makeExcludeMatcher, normalizeSegment, runPool, safeRelative, walk } from './files.js';
-import { git, gitBlobHashes, oidPattern, replaceSnapshotFile } from './git.js';
+import { HASH_CONCURRENCY, hashFile, idPattern, inspectScope, makeExcludeMatcher, normalizeSegment, replaceSnapshotFile, runPool, safeRelative, walk } from './files.js';
+import { git, gitBlobHashes, oidPattern } from './git.js';
 import { workspaceSnapshotsDir } from '../../workspace/index.js';
 import type { Entry, Manifest, SnapshotAdapterOptions } from './types.js';
 

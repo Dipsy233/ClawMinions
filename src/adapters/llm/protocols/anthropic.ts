@@ -1,5 +1,5 @@
 import type {
-  CapabilityDefinition, ChatContentPart, ChatMessage, JsonObject, ModelConfig, ModelRequest, ModelResponse, ModelStreamDelta, ToolCall, Usage,
+  ChatContentPart, JsonObject, ModelConfig, ModelRequest, ModelResponse, ModelStreamDelta, ToolCall, Usage,
 } from '../../../core/types/index.js';
 import {
   isObject,
@@ -11,8 +11,9 @@ import {
   parseAnthropicUsage,
   parseDataUrl,
   safeParseArgsObject,
-  ProtocolSseAccumulator,
 } from './shared.js';
+import { createStreamObserver, decodeSseData, prematureStreamEnd, type ProtocolSseAccumulator } from './sse.js';
+
 // ============================================================================
 // 2. Anthropic Messages (`/v1/messages`)
 // ============================================================================
@@ -345,8 +346,7 @@ export function createAnthropicSseAccumulator(
 ): ProtocolSseAccumulator {
   let chunks = 0;
   let ended = false;
-  let sawToken = false;
-  const markToken = (): void => { if (!sawToken) { sawToken = true; onFirstToken?.(); } };
+  const { emit } = createStreamObserver(onFirstToken, onDelta);
   let stopReason: string | null = null;
   const usage: JsonObject = {};
   const blocks = new Map<number, AnthropicBlockSlot>();
@@ -360,16 +360,11 @@ export function createAnthropicSseAccumulator(
 
   return {
     onData(data: string, eventName?: string): boolean {
-      const trimmed = data.trim();
-      if (!trimmed) return false;
-      if (trimmed === '[DONE]') return true;
-      let chunk: unknown;
-      try { chunk = JSON.parse(trimmed); } catch { throw new Error('Model stream returned invalid JSON'); }
-      if (!isObject(chunk)) throw new Error('Model stream chunk must be an object');
+      const chunk = decodeSseData(data);
+      if (!chunk) return false;
+      if (chunk === '[DONE]') return true;
       const type = typeof chunk.type === 'string' ? chunk.type : (eventName ?? '');
-      if (type === 'error' || chunk.error !== undefined) {
-        assertNoProviderError(chunk, secret);
-      }
+      assertNoProviderError(chunk, secret);
       if (type === 'ping') return false;
       chunks++;
       if (type === 'message_start' && isObject(chunk.message)) {
@@ -378,9 +373,7 @@ export function createAnthropicSseAccumulator(
       } else if (type === 'content_block_start' && isObject(chunk.content_block)) {
         const idx = typeof chunk.index === 'number' ? chunk.index : blocks.size;
         const cb = chunk.content_block;
-        if (cb.type === 'tool_use' && typeof cb.name === 'string' && cb.name) {
-          markToken(); onDelta?.({ kind: 'tool', text: cb.name });
-        }
+        if (cb.type === 'tool_use' && typeof cb.name === 'string') emit('tool', cb.name);
         blocks.set(idx, {
           type: typeof cb.type === 'string' ? cb.type : 'text',
           text: typeof cb.text === 'string' ? cb.text : '',
@@ -406,10 +399,18 @@ export function createAnthropicSseAccumulator(
           initialInput: {},
           partialJson: '',
         };
-        if (delta.type === 'text_delta' && typeof delta.text === 'string') { if (delta.text) { markToken(); onDelta?.({ kind: 'text', text: delta.text }); } slot.text += delta.text; }
-        else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') { if (delta.thinking) { markToken(); onDelta?.({ kind: 'thinking', text: delta.thinking }); } slot.thinking += delta.thinking; }
-        else if (delta.type === 'signature_delta' && typeof delta.signature === 'string') slot.signature += delta.signature;
-        else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') { if (delta.partial_json) { markToken(); onDelta?.({ kind: 'tool', text: delta.partial_json }); } slot.partialJson += delta.partial_json; }
+        if (delta.type === 'text_delta' && typeof delta.text === 'string') {
+          emit('text', delta.text);
+          slot.text += delta.text;
+        } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+          emit('thinking', delta.thinking);
+          slot.thinking += delta.thinking;
+        } else if (delta.type === 'signature_delta' && typeof delta.signature === 'string') {
+          slot.signature += delta.signature;
+        } else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
+          emit('tool', delta.partial_json);
+          slot.partialJson += delta.partial_json;
+        }
         blocks.set(idx, slot);
       } else if (type === 'message_delta') {
         if (isObject(chunk.delta) && typeof chunk.delta.stop_reason === 'string') {
@@ -424,7 +425,7 @@ export function createAnthropicSseAccumulator(
     },
     finalize(): JsonObject {
       if (chunks === 0) throw emptyResponseError(1);
-      if (!ended) throw new ModelRequestError('Model stream ended before message_stop', undefined, true, 1, undefined, undefined, undefined, undefined, 'connection');
+      if (!ended) throw prematureStreamEnd('message_stop');
       const content: JsonObject[] = [];
       for (const [, b] of [...blocks.entries()].sort((a, b) => a[0] - b[0])) {
         if (b.type === 'text') {

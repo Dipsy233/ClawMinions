@@ -1,5 +1,4 @@
 import type { DiscoveredEnvironment } from './environment.js';
-import type { McpServerStatus } from '../../capabilities/mcp/index.js';
 import type { DiscoveredSkill } from '../../capabilities/skills/index.js';
 import type { PluginDescriptor } from '../../plugins/index.js';
 import type { ResourceStatusSummary } from '../contracts.js';
@@ -10,7 +9,7 @@ export function buildResourceStatus(options: {
   discoveredEnv?: DiscoveredEnvironment;
   explicitConfigPath?: string;
   pluginDescriptors: PluginDescriptor[];
-  mcpStatuses: Array<McpServerStatus & { source: 'global' | 'project' | 'config'; enabled: boolean }>;
+  mcpStatuses: ResourceStatusSummary['mcp'];
   currentSkills: DiscoveredSkill[];
 }): ResourceStatusSummary {
   const { discoveredEnv, explicitConfigPath, pluginDescriptors, mcpStatuses, currentSkills } = options;

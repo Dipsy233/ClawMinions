@@ -50,7 +50,7 @@ try {
 
 | 主要被测职责 | 测试位置 | 覆盖摘要 |
 | :--- | :--- | :--- |
-| 跨模块结构与公开入口 | [`tests/architecture/`](../../tests/architecture/) | 依赖方向、公开叶入口、运行时依赖环、type/value 边分类、纯类型控制契约与包导出映射 |
+| 跨模块结构与公开入口 | [`tests/architecture/`](../../tests/architecture/) | 依赖方向、公开叶入口、运行时依赖环、type/value 边分类、纯类型控制契约与包导出映射。两端 `src/` 内随前端一起类型检查的测试也检查静态依赖边界，允许 Node 内置模块，不计入生产依赖环 |
 | 调度、鉴权与邮箱 | [`tests/core/`](../../tests/core/) | 成员生命周期、显式通信、等待拓扑、预算、取消、恢复、退役与管理控制 |
 | 模型工具循环 | [`tests/runners/`](../../tests/runners/) | 静态前缀、工具批并发、历史与私有文本隔离、wake 控制、压缩、步数与预算 |
 | 模型、快照与 telemetry 适配器 | [`tests/adapters/`](../../tests/adapters/) | 协议/SSE、请求并发与退避、附件存储、快照一致性、事件与费用账本 |
@@ -61,8 +61,8 @@ try {
 | 展示投影与终端 | [`tests/presentation/`](../../tests/presentation/)、[`tests/tui/`](../../tests/tui/) | 状态水合、显式消息与等待语义、成员资料、TPS、Web 房间投影、终端宽度与布局 |
 | 入口与分发 | [`tests/cli/`](../../tests/cli/)、[`tests/debug/`](../../tests/debug/)、[`tests/updates/`](../../tests/updates/)、[`tests/scripts/`](../../tests/scripts/) | CLI 参数/退出码、Debug 黑盒调用、更新渠道与发布/打包链 |
 | 跨模块组合 | [`tests/integration/`](../../tests/integration/) | 模型、运行时、工具、MCP、技能、媒体与展示的组合回归 |
-| 桌面 Node 回归 | [`desktop/tests/unit/`](../../desktop/tests/unit/)、[`integration/`](../../desktop/tests/integration/) | 组件纯逻辑、SDK Worker 与工作区宿主、RPC、LAN、媒体、模型配置和多端问题回答 |
-| 移动端 Node 回归 | [`mobile/src/features/`](../../mobile/src/features/)、[`lib/`](../../mobile/src/lib/)、[`integration/`](../../mobile/src/integration/) | LAN 连接/传输与重连、附件缓存隔离、聊天草稿、偏好，以及模型配置/等待链跨模块回归；纯共享 Web 用例归根 `tests/presentation/web/` |
+| 桌面 Node 回归 | [`desktop/tests/unit/`](../../desktop/tests/unit/)、[`integration/`](../../desktop/tests/integration/) | 组件纯逻辑、视图刷新与计时器依赖检查、SDK Worker 与工作区宿主、RPC、LAN、媒体、模型配置和多端问题回答 |
+| 移动端 Node 回归 | [`mobile/src/features/`](../../mobile/src/features/)、[`lib/`](../../mobile/src/lib/)、[`integration/`](../../mobile/src/integration/) | LAN 连接/传输与重连、附件缓存隔离、聊天草稿、偏好，以及模型配置跨模块回归；纯共享 Web 用例归根 `tests/presentation/web/` |
 | 浏览器端到端 | [`desktop/tests/*.spec.ts`](../../desktop/tests/) | 桌面交互、会话恢复、消息与未读边界、设置、产物/Diff、真实 LAN 移动网页与图片流程 |
 
 Node 入口只发现 `*.test.ts` / `*.test.mjs`；桌面 Playwright 仅发现 `*.spec.ts`。两套测试共享 `desktop/tests/` 父目录，但不会互相收集。浏览器截图仍需人工视觉确认，不以 DOM 通过代替观感验收。
@@ -87,6 +87,8 @@ npm run pack -- --target=cli                            # CLI 打包
 node scripts/dev/bench-scale.mjs                        # build 后运行离线微基准（含 3000 人链式 wait、重复搜索结果的 wire 折叠与显式 sleep）
 node --import tsx scripts/dev/test.mjs desktop/tests     # Desktop Node 回归（不收集 Playwright spec）
 npm --prefix mobile test                                # 移动端单测回归
+npm --prefix desktop run typecheck                       # 桌面前端类型检查
+npm --prefix mobile run typecheck                        # 移动前端类型检查
 npm --prefix desktop run test:e2e                       # Chromium 回归，含 LAN 移动网页
 ```
 

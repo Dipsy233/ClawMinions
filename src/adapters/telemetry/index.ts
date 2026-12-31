@@ -1,12 +1,12 @@
-import {
-  appendFileSync, closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync,
-  renameSync, rmSync, writeFileSync,
-} from 'node:fs';
-import { appendFile, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFile, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import type { JsonObject, RuntimeEvent, Telemetry, Usage } from '../../core/types/index.js';
+import { prepareEventAppend, scanPersistedEvents } from './event-log.js';
+
+export { scanPersistedEvents };
 
 /** Lightweight per-run metadata persisted alongside compact state.json for fast run-list indexing. */
 export interface RunMetaFile {
@@ -226,45 +226,6 @@ async function atomicWriteAsync(target: string, body: string): Promise<void> {
     }
   } finally {
     if (!renamed) await rm(tmp, { force: true }).catch(() => {});
-  }
-}
-
-/** Inspect only the unterminated last record, once, when a writer actually resumes the run. */
-function prepareEventAppend(path: string): string {
-  let fd: number;
-  try {
-    fd = openSync(path, 'r+');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
-    throw error;
-  }
-  try {
-    const size = fstatSync(fd).size;
-    let start = size;
-    const tail: Buffer[] = [];
-    while (start > 0) {
-      const chunk = Buffer.allocUnsafe(Math.min(8192, start));
-      start -= chunk.length;
-      if (readSync(fd, chunk, 0, chunk.length, start) !== chunk.length) throw new Error(`Short read of ${path}`);
-      const lf = chunk.lastIndexOf(0x0a);
-      tail.push(chunk.subarray(lf + 1));
-      if (lf !== -1) {
-        start += lf + 1;
-        break;
-      }
-    }
-    if (start === size) return '';
-    const line = Buffer.concat(tail.reverse()).toString('utf8');
-    try {
-      JSON.parse(line);
-      return '\n'; // Complete event: append its missing delimiter together with the next event.
-    } catch (error) {
-      if (!(error instanceof SyntaxError)) throw error;
-      ftruncateSync(fd, start); // Only the incomplete tail; earlier bytes are immutable.
-      return '';
-    }
-  } finally {
-    closeSync(fd);
   }
 }
 
@@ -652,11 +613,6 @@ export async function recoverLedgerSummary(
   prices: Record<string, PriceConfig> = {},
 ): Promise<LedgerSummary | undefined> {
   const seed = await readSeedSummary(directory, runId);
-  const file = await open(join(directory, 'events.jsonl'), 'r').catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return undefined;
-    throw error;
-  });
-  if (!file) return seed;
   const checkpoint = typeof seed?.eventCount === 'number' && Number.isSafeInteger(seed.eventCount) && seed.eventCount >= 0
     ? seed.eventCount : undefined;
   const full = new LedgerAccumulator(prices);
@@ -668,36 +624,25 @@ export async function recoverLedgerSummary(
   let lastTimestamp: number | undefined;
   let tailFirstTimestamp: number | undefined;
   let tailLastTimestamp: number | undefined;
-  try {
-    for await (const line of file.readLines()) {
-      let event: RuntimeEvent & { ledgerPriorUsage?: unknown };
-      try {
-        event = JSON.parse(line) as typeof event;
-      } catch {
-        continue; // Match history recovery: ignore damaged lines and an incomplete crash tail.
-      }
-      if (!event || typeof event !== 'object' || Array.isArray(event) || typeof event.type !== 'string' || event.ephemeral === true) continue;
-      if (event.usage !== undefined && !isUsage(event.usage)) delete event.usage;
-      eventCount++;
-      full.record(event);
-      if (tail && checkpoint !== undefined && eventCount <= checkpoint) tail.trackActivity(event);
-      else tail?.record(event);
-      if (!priorUsage && isUsage(event.ledgerPriorUsage)) priorUsage = event.ledgerPriorUsage;
-      const phase = runPhaseForEvent(event.type);
-      if (phase) completed = phase === 'completed';
-      const timestamp = typeof event.timestamp === 'string' ? Date.parse(event.timestamp) : NaN;
-      if (Number.isFinite(timestamp)) {
-        firstTimestamp ??= timestamp;
-        lastTimestamp = timestamp;
-        if (checkpoint !== undefined && eventCount > checkpoint) {
-          tailFirstTimestamp ??= timestamp;
-          tailLastTimestamp = timestamp;
-        }
+  await scanPersistedEvents(directory, event => {
+    if (event.usage !== undefined && !isUsage(event.usage)) delete event.usage;
+    eventCount++;
+    full.record(event);
+    if (tail && checkpoint !== undefined && eventCount <= checkpoint) tail.trackActivity(event);
+    else tail?.record(event);
+    if (!priorUsage && isUsage(event.ledgerPriorUsage)) priorUsage = event.ledgerPriorUsage;
+    const phase = runPhaseForEvent(event.type);
+    if (phase) completed = phase === 'completed';
+    const timestamp = typeof event.timestamp === 'string' ? Date.parse(event.timestamp) : NaN;
+    if (Number.isFinite(timestamp)) {
+      firstTimestamp ??= timestamp;
+      lastTimestamp = timestamp;
+      if (checkpoint !== undefined && eventCount > checkpoint) {
+        tailFirstTimestamp ??= timestamp;
+        tailLastTimestamp = timestamp;
       }
     }
-  } finally {
-    await file.close();
-  }
+  });
   if (!eventCount) return seed;
   const span = (first?: number, last?: number) => first !== undefined && last !== undefined ? Math.max(0, last - first) : 0;
   const hasCheckpoint = tail !== undefined && checkpoint !== undefined && checkpoint <= eventCount;

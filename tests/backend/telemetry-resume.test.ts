@@ -5,7 +5,8 @@ import files from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FileTelemetry } from '../../src/adapters/telemetry/index.js';
+import { FileTelemetry, recoverLedgerSummary, scanPersistedEvents } from '../../src/adapters/telemetry/index.js';
+import { exportRunArchive } from '../../src/runs/index.js';
 import { analyzeRun } from '../../src/backend/index.js';
 import { readEventsFromDisk } from '../../src/backend/sessions/index.js';
 
@@ -14,6 +15,39 @@ async function runDir(t: TestContext) {
   t.after(() => files.rm(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test('archive, ledger and hydration accept the same persisted records without normalizing the archive', async t => {
+  const directory = await runDir(t);
+  const path = join(directory, 'events.jsonl');
+  const start = { type: 'runtime.start', seq: 41, data: { goal: '任务' } };
+  const end = { type: 'runtime.complete' };
+  const raw = [
+    JSON.stringify(start), '  ', '{broken', 'null', '{"type":1}',
+    '{"type":"model.delta","ephemeral":true,"seq":99}', JSON.stringify(end), '{"type":',
+  ].join('\r\n');
+  await files.writeFile(path, raw);
+  await files.writeFile(join(directory, 'state.json'), '{}');
+  const archive = await exportRunArchive({ workspace: directory, runId: 'run', directory });
+  assert.deepEqual(archive.events, [start, end]);
+  assert.equal((await recoverLedgerSummary(directory, 'run'))?.eventCount, 2);
+  assert.deepEqual(await readEventsFromDisk(directory, 'run', 0), { events: [], lastSeq: 42 });
+  assert.deepEqual(await readEventsFromDisk(directory, 'run', 1), {
+    events: [{ ...end, runId: 'run', seq: 42 }], lastSeq: 42,
+  });
+  await assert.rejects(analyzeRun(directory), /Invalid JSON at .*events\.jsonl:3/);
+  assert.equal(await files.readFile(path, 'utf8'), raw);
+});
+
+test('event scanning tolerates missing logs but propagates I/O and consumer errors', async t => {
+  const directory = await runDir(t);
+  const path = join(directory, 'events.jsonl');
+  await scanPersistedEvents(directory, () => assert.fail('no events expected'));
+  await files.writeFile(path, '{"type":"runtime.start"}\n');
+  await assert.rejects(scanPersistedEvents(directory, () => { throw new SyntaxError('visitor failed'); }), /visitor failed/);
+  await files.rm(path);
+  await files.mkdir(path);
+  await assert.rejects(scanPersistedEvents(directory, () => {}));
+});
 
 test('resuming a complete event without LF preserves its bytes and cursor, even across tail read blocks', async t => {
   const dir = await runDir(t);

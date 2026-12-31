@@ -1,6 +1,5 @@
 import { IdentityTag, MentionText } from '@claw-web/components/Mentions';
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
+import { useCallback, useMemo, useState, type ReactNode, type RefObject } from 'react';
 import { type AttachmentView, type ConvItem, type RunView, rootId } from '@claw-view';
 import { resolveMemberVisual } from '@claw-web/lib/avatars';
 import {
@@ -19,14 +18,14 @@ import {
   type ReplyQuoteRef,
 } from '@claw-web/lib/chatModel';
 import { actorLabel, memberActivity, renderPhrase } from '@claw-web/lib/format';
-import { formatAttachmentBytes } from '@claw-web/lib/imageResize';
 import { Avatar } from '@claw-web/components/Avatar';
 import { Icon } from '@claw-web/components/Icons';
 import { MarkdownText } from '@claw-web/components/MarkdownText';
-import type { ChatRoomId } from '../../components/MemberListScreen';
+import type { ChatRoomId } from './chatControls';
 import { attachmentVersion } from '@claw-web/lib/attachments';
 import type { AttachmentLoader } from '../../lib/attachments';
-import { AttachmentImage, AttachmentTextPreview, MobileAttachmentCards, type LightboxGalleryItem } from './MobileAttachmentCards';
+import { MobileAttachmentLightbox } from './MobileAttachmentLightbox';
+import { MobileAttachmentCards, type LightboxGalleryItem } from './MobileAttachmentCards';
 
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 
@@ -363,31 +362,8 @@ export function ChatFeed({
   onQuoteReply,
   onDirectReply,
 }: ChatFeedProps) {
-  const [lightbox, setLightbox] = useState<{ items: LightboxGalleryItem[]; index: number; zoom: number } | null>(null);
-  const pinchDistRef = useRef<number | null>(null);
-  const lastTapAtRef = useRef<number>(0);
-  const closeLightboxRef = useRef<HTMLButtonElement>(null);
-  const lightboxOpen = lightbox !== null;
-
-  useEffect(() => {
-    if (!lightboxOpen) return;
-    const previous = document.activeElement as HTMLElement | null;
-    // Move focus out of the composer so its virtual keyboard cannot cover the preview.
-    closeLightboxRef.current?.focus({ preventScroll: true });
-    const onBack = (e: Event) => {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      setLightbox(null);
-    };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onBack(e); };
-    window.addEventListener('android-back', onBack, true);
-    window.addEventListener('keydown', onKey, true);
-    return () => {
-      window.removeEventListener('android-back', onBack, true);
-      window.removeEventListener('keydown', onKey, true);
-      if (previous?.isConnected) previous.focus({ preventScroll: true });
-    };
-  }, [lightboxOpen]);
+  const [gallery, setGallery] = useState<{ items: LightboxGalleryItem[]; startIndex: number } | null>(null);
+  const closeGallery = useCallback(() => setGallery(null), []);
 
   const visible = entries;
   const renderedRows: ReactNode[] = [];
@@ -480,7 +456,7 @@ export function ChatFeed({
         identities={identities}
         attachmentLoader={attachmentLoader}
         onForwardAttachments={onForwardAttachments}
-        onPreviewGallery={(items, startIndex) => setLightbox({ items, index: startIndex, zoom: 1 })}
+        onPreviewGallery={(items, startIndex) => setGallery({ items, startIndex })}
         onClickMember={onSwitchRoom}
         onQuoteReply={onQuoteReply}
         onDirectReply={onDirectReply}
@@ -490,8 +466,6 @@ export function ChatFeed({
     prevMsg = item.kind === 'sys' ? null : item;
     prevToKey = item.kind === 'sys' ? '' : toKey;
   }
-
-  const currentLb = lightbox ? lightbox.items[lightbox.index] : undefined;
 
   return (
     <div className="chat-feed-wrap">
@@ -553,139 +527,8 @@ export function ChatFeed({
         </div>
       )}
 
-      {lightbox && currentLb && createPortal(
-        <div
-          className="mobile-att-lightbox"
-          role="dialog"
-          aria-modal="true"
-          aria-label={currentLb.att.name || '附件预览'}
-          onClick={event => { event.stopPropagation(); setLightbox(null); }}
-        >
-          <div className="mobile-att-lightbox-head" onClick={e => e.stopPropagation()}>
-            <div className="mobile-att-lightbox-title">
-              <strong>
-                {lightbox.items.length > 1 ? `[${lightbox.index + 1}/${lightbox.items.length}] ` : ''}
-                {currentLb.att.name || currentLb.att.uri}
-              </strong>
-              <span>
-                {[
-                  currentLb.att.width && currentLb.att.height ? `${currentLb.att.width}×${currentLb.att.height}` : '',
-                  currentLb.att.bytes > 0 ? formatAttachmentBytes(currentLb.att.bytes) : '',
-                ].filter(Boolean).join(' · ')}
-              </span>
-              {currentLb.att.caption && <span className="mobile-att-lightbox-caption">{currentLb.att.caption}</span>}
-            </div>
-            <div className="mobile-att-lightbox-tools">
-              {currentLb.blob && <button
-                type="button"
-                className="mobile-att-lightbox-tool"
-                aria-label={lightbox.zoom > 1 ? '还原 1x 缩放' : '放大 2x'}
-                onClick={() => setLightbox(prev => (prev ? { ...prev, zoom: prev.zoom > 1 ? 1 : 2 } : null))}
-              >
-                <Icon name={lightbox.zoom > 1 ? 'zoomOut' : 'zoomIn'} className="ico-xs" />
-                <span>{lightbox.zoom}x</span>
-              </button>}
-              <button
-                type="button"
-                ref={closeLightboxRef}
-                className="mobile-att-lightbox-close"
-                aria-label="关闭预览"
-                onClick={() => setLightbox(null)}
-              >
-                <Icon name="x" className="ico-xs" />
-              </button>
-            </div>
-          </div>
-
-          <div
-            className={`mobile-att-lightbox-body ${lightbox.zoom > 1 ? 'is-zoomed' : ''}`}
-            onClick={e => {
-              if (e.target === e.currentTarget && lightbox.zoom === 1) {
-                setLightbox(null);
-              }
-            }}
-            onTouchStart={e => {
-              if (currentLb.blob && e.touches.length === 2) {
-                const dx = e.touches[0]!.clientX - e.touches[1]!.clientX;
-                const dy = e.touches[0]!.clientY - e.touches[1]!.clientY;
-                pinchDistRef.current = Math.hypot(dx, dy);
-              }
-            }}
-            onTouchMove={e => {
-              if (currentLb.blob && e.touches.length === 2 && pinchDistRef.current) {
-                const dx = e.touches[0]!.clientX - e.touches[1]!.clientX;
-                const dy = e.touches[0]!.clientY - e.touches[1]!.clientY;
-                const nextDist = Math.hypot(dx, dy);
-                const ratio = nextDist / pinchDistRef.current;
-                setLightbox(prev => {
-                  if (!prev) return null;
-                  const nextZoom = Math.min(3, Math.max(1, Math.round(prev.zoom * ratio * 10) / 10));
-                  return { ...prev, zoom: nextZoom };
-                });
-                pinchDistRef.current = nextDist;
-              }
-            }}
-            onTouchEnd={() => {
-              pinchDistRef.current = null;
-            }}
-          >
-            {lightbox.items.length > 1 && (
-              <button
-                type="button"
-                className="mobile-att-nav is-prev"
-                aria-label="上一张图片"
-                disabled={lightbox.index <= 0}
-                onClick={e => {
-                  e.stopPropagation();
-                  setLightbox(prev => (prev && prev.index > 0 ? { ...prev, index: prev.index - 1, zoom: 1 } : prev));
-                }}
-              >
-                <Icon name="back" className="ico" />
-              </button>
-            )}
-
-            {currentLb.blob ? <AttachmentImage
-              key={lightbox.index}
-              blob={currentLb.blob}
-              alt={currentLb.att.name || currentLb.att.uri}
-              style={lightbox.zoom > 1 ? { width: `${lightbox.zoom * 94}vw`, maxWidth: 'none', maxHeight: 'none' } : undefined}
-              onClick={e => {
-                e.stopPropagation();
-                const now = Date.now();
-                if (now - lastTapAtRef.current < 300) {
-                  setLightbox(prev => (prev ? { ...prev, zoom: prev.zoom > 1 ? 1 : 2 } : null));
-                  lastTapAtRef.current = 0;
-                } else {
-                  lastTapAtRef.current = now;
-                }
-              }}
-              onDoubleClick={e => {
-                e.stopPropagation();
-                setLightbox(prev => (prev ? { ...prev, zoom: prev.zoom > 1 ? 1 : 2 } : null));
-              }}
-            /> : <AttachmentTextPreview att={currentLb.att} loader={attachmentLoader} />}
-
-            {lightbox.items.length > 1 && (
-              <button
-                type="button"
-                className="mobile-att-nav is-next"
-                aria-label="下一张图片"
-                disabled={lightbox.index >= lightbox.items.length - 1}
-                onClick={e => {
-                  e.stopPropagation();
-                  setLightbox(prev => (
-                    prev && prev.index < prev.items.length - 1
-                      ? { ...prev, index: prev.index + 1, zoom: 1 }
-                      : prev
-                  ));
-                }}
-              >
-                <Icon name="right" className="ico" />
-              </button>
-            )}
-          </div>
-        </div>,
-        document.body,
+      {gallery && (
+        <MobileAttachmentLightbox {...gallery} loader={attachmentLoader} onClose={closeGallery} />
       )}
     </div>
   );

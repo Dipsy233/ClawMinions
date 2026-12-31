@@ -10,13 +10,12 @@ import type {
   SnapshotAdapter,
 } from '../core/types/index.js';
 import { extractSchemaDefaults } from './config.js';
+import { createPluginUiApi } from './ui-contributions.js';
 import type {
-  ClawPluginAPI,
   ClawPluginCleanup,
   ModelSwitchContext,
   PluginApplyMetadata,
   PluginCapabilityInfo,
-  PluginConfigChangeListener,
   PluginConfigSchema,
   PluginDiagnostic,
   PluginDescriptor,
@@ -24,18 +23,10 @@ import type {
   PluginManifest,
   PluginSlashCommand,
   PluginSourceKind,
-  PluginUiActionContribution,
-  PluginUiCardContribution,
   PluginUiContribution,
-  PluginUiContributionInput,
-  PluginUiSlot,
-  PluginUiThemeContribution,
 } from './types.js';
-import type { ClawPlugin } from './api-types.js';
+import type { ClawPlugin, ClawPluginAPI } from './api-types.js';
 import type { CliTuiHost } from '../backend/contracts.js';
-
-const VALID_UI_SLOTS = new Set<PluginUiSlot>(['plugin-detail', 'extensions-header', 'workbench-badge']);
-const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 
 interface OwnedEntry<T> {
   pluginId: string;
@@ -89,10 +80,6 @@ function formatErr(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function isObjectRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
 export function extractPluginManifest(plugin: ClawPlugin): Partial<PluginManifest> {
   if (typeof plugin === 'function' || !plugin || typeof plugin !== 'object') return {};
   const obj = plugin as unknown as Record<string, unknown>;
@@ -111,76 +98,6 @@ export function extractPluginManifest(plugin: ClawPlugin): Partial<PluginManifes
   };
 }
 
-function normalizeUiCard(pluginId: string, card: Omit<PluginUiCardContribution, 'pluginId' | 'kind'>): PluginUiCardContribution {
-  const id = typeof card.id === 'string' ? card.id.trim() : '';
-  const title = typeof card.title === 'string' ? card.title.trim() : '';
-  if (!id) throw new Error('UI card contribution requires a non-empty id');
-  if (!title) throw new Error(`UI card "${id}" requires a non-empty title`);
-  if (!VALID_UI_SLOTS.has(card.slot)) {
-    throw new Error(`UI card "${id}" has unsupported slot "${String(card.slot)}"`);
-  }
-  const items = Array.isArray(card.items)
-    ? card.items
-        .filter(i => i && typeof i.label === 'string' && typeof i.value === 'string')
-        .map(i => ({ label: i.label, value: i.value }))
-    : undefined;
-  return {
-    id,
-    pluginId,
-    kind: 'card',
-    slot: card.slot,
-    title,
-    ...(typeof card.description === 'string' && card.description.trim() ? { description: card.description.trim() } : {}),
-    ...(typeof card.badge === 'string' && card.badge.trim() ? { badge: card.badge.trim() } : {}),
-    ...(card.tone === 'default' || card.tone === 'success' || card.tone === 'warning' || card.tone === 'error'
-      ? { tone: card.tone }
-      : {}),
-    ...(items?.length ? { items } : {}),
-  };
-}
-
-function normalizeUiAction(pluginId: string, action: Omit<PluginUiActionContribution, 'pluginId' | 'kind'>): PluginUiActionContribution {
-  const id = typeof action.id === 'string' ? action.id.trim() : '';
-  const label = typeof action.label === 'string' ? action.label.trim() : '';
-  const command = typeof action.command === 'string' ? action.command.trim().replace(/^\/+/, '') : '';
-  if (!id) throw new Error('UI action contribution requires a non-empty id');
-  if (!label) throw new Error(`UI action "${id}" requires a non-empty label`);
-  if (!command) throw new Error(`UI action "${id}" requires a non-empty command`);
-  if (!VALID_UI_SLOTS.has(action.slot)) {
-    throw new Error(`UI action "${id}" has unsupported slot "${String(action.slot)}"`);
-  }
-  return {
-    id,
-    pluginId,
-    kind: 'action',
-    slot: action.slot,
-    label,
-    command,
-    ...(typeof action.description === 'string' && action.description.trim() ? { description: action.description.trim() } : {}),
-    ...(typeof action.defaultArgs === 'string' ? { defaultArgs: action.defaultArgs } : {}),
-    ...(action.confirm === true ? { confirm: true } : {}),
-  };
-}
-
-function normalizeUiTheme(pluginId: string, theme: Omit<PluginUiThemeContribution, 'pluginId' | 'kind'>): PluginUiThemeContribution {
-  const id = typeof theme.id === 'string' ? theme.id.trim() : '';
-  const label = typeof theme.label === 'string' ? theme.label.trim() : '';
-  const accent = typeof theme.accent === 'string' ? theme.accent.trim() : '';
-  if (!id) throw new Error('UI theme contribution requires a non-empty id');
-  if (!label) throw new Error(`UI theme "${id}" requires a non-empty label`);
-  if (!HEX_COLOR_RE.test(accent)) {
-    throw new Error(`UI theme "${id}" accent must be a valid hex color (e.g. #0ea5e9)`);
-  }
-  return {
-    id,
-    pluginId,
-    kind: 'theme',
-    label,
-    accent,
-    ...(typeof theme.description === 'string' && theme.description.trim() ? { description: theme.description.trim() } : {}),
-  };
-}
-
 const MAX_DIAGNOSTICS_PER_PLUGIN = 50;
 
 export class PluginRegistry {
@@ -194,18 +111,21 @@ export class PluginRegistry {
   modelAdapterFactory?: (models: Record<string, ModelConfig>, config: ClawConfig) => ModelAdapter;
   tuiHost?: CliTuiHost;
 
-  private readonly ownedCapabilities: OwnedCapability[] = [];
-  private readonly ownedCommands: OwnedCommand[] = [];
-  private readonly ownedSnapshotModes: OwnedSnapshotMode[] = [];
-  private readonly ownedModelSwitchListeners: Array<OwnedEntry<(ctx: ModelSwitchContext) => void | Promise<void>>> = [];
-  private readonly ownedEventListeners: Array<OwnedEntry<(event: RuntimeEvent & { runId?: string }) => void>> = [];
-  private readonly ownedStateListeners: Array<OwnedEntry<(state: JsonObject) => void>> = [];
-  private readonly ownedConfigChangeListeners: Array<OwnedEntry<PluginConfigChangeListener>> = [];
-  private readonly ownedModelAdapters: Array<OwnedEntry<(models: Record<string, ModelConfig>, config: ClawConfig) => ModelAdapter>> = [];
-  private readonly ownedModelFetchWrappers: Array<OwnedEntry<(defaultFetch: typeof globalThis.fetch, config: ClawConfig) => typeof globalThis.fetch>> = [];
-  private readonly ownedRunnerWrappers: Array<OwnedEntry<(defaultRunner: Runner, adapter: ModelAdapter, config: ClawConfig) => Runner>> = [];
-  private readonly ownedTuiHosts: Array<OwnedEntry<CliTuiHost>> = [];
-  private readonly ownedUiContributions: PluginUiContribution[] = [];
+  // One collection for rollback, same-ID replacement and reset. Public views stay stable.
+  private readonly owned = {
+    capabilities: new Array<OwnedCapability>(),
+    commands: new Array<OwnedCommand>(),
+    snapshotModes: new Array<OwnedSnapshotMode>(),
+    modelSwitchListeners: new Array<OwnedEntry<Parameters<ClawPluginAPI['onModelSwitch']>[0]>>(),
+    eventListeners: new Array<OwnedEntry<Parameters<ClawPluginAPI['onEvent']>[0]>>(),
+    stateListeners: new Array<OwnedEntry<Parameters<ClawPluginAPI['onState']>[0]>>(),
+    configChangeListeners: new Array<OwnedEntry<Parameters<ClawPluginAPI['onConfigChange']>[0]>>(),
+    modelAdapters: new Array<OwnedEntry<Parameters<ClawPluginAPI['setModelAdapter']>[0]>>(),
+    modelFetchWrappers: new Array<OwnedEntry<Parameters<ClawPluginAPI['setModelFetch']>[0]>>(),
+    runnerWrappers: new Array<OwnedEntry<Parameters<ClawPluginAPI['setRunner']>[0]>>(),
+    tuiHosts: new Array<OwnedEntry<CliTuiHost>>(),
+    uiContributions: new Array<PluginUiContribution>(),
+  };
   private readonly cleanups = new Map<string, ClawPluginCleanup>();
   private readonly records = new Map<string, PluginRecord>();
   private anonSeq = 0;
@@ -229,7 +149,7 @@ export class PluginRegistry {
     this.capabilities.length = 0;
     this.immediateCapabilityNames.clear();
     const capMap = new Map<string, OwnedCapability>();
-    for (const item of this.ownedCapabilities) {
+    for (const item of this.owned.capabilities) {
       capMap.set(item.capability.name, item);
     }
     for (const item of capMap.values()) {
@@ -240,7 +160,7 @@ export class PluginRegistry {
     // Commands (case-insensitive override by normalized name)
     this.commands.length = 0;
     const cmdMap = new Map<string, PluginSlashCommand>();
-    for (const item of this.ownedCommands) {
+    for (const item of this.owned.commands) {
       cmdMap.set(item.command.name.toLowerCase(), item.command);
     }
     for (const cmd of cmdMap.values()) {
@@ -249,56 +169,44 @@ export class PluginRegistry {
 
     // Snapshot modes
     this.snapshotModes.clear();
-    for (const item of this.ownedSnapshotModes) {
+    for (const item of this.owned.snapshotModes) {
       this.snapshotModes.set(item.mode, item.factory);
     }
 
     // Listeners (maintain public Set views for backwards compatibility)
     this.modelSwitchListeners.clear();
-    for (const item of this.ownedModelSwitchListeners) this.modelSwitchListeners.add(item.value);
+    for (const item of this.owned.modelSwitchListeners) this.modelSwitchListeners.add(item.value);
 
     this.eventListeners.clear();
-    for (const item of this.ownedEventListeners) this.eventListeners.add(item.value);
+    for (const item of this.owned.eventListeners) this.eventListeners.add(item.value);
 
     this.stateListeners.clear();
-    for (const item of this.ownedStateListeners) this.stateListeners.add(item.value);
+    for (const item of this.owned.stateListeners) this.stateListeners.add(item.value);
 
     // Last-wins singletons
-    this.modelAdapterFactory = this.ownedModelAdapters.length
-      ? this.ownedModelAdapters[this.ownedModelAdapters.length - 1]!.value
-      : undefined;
-    this.tuiHost = this.ownedTuiHosts.length
-      ? this.ownedTuiHosts[this.ownedTuiHosts.length - 1]!.value
-      : undefined;
+    this.modelAdapterFactory = this.owned.modelAdapters.at(-1)?.value;
+    this.tuiHost = this.owned.tuiHosts.at(-1)?.value;
   }
 
-  private removeOwnedByPlugin(pluginId: string): void {
-    const prune = <T extends { pluginId: string }>(arr: T[]): void => {
-      for (let i = arr.length - 1; i >= 0; i--) {
-        if (arr[i]!.pluginId === pluginId) arr.splice(i, 1);
+  private clearOwnedSlots(pluginId?: string): void {
+    for (const entries of Object.values(this.owned)) {
+      if (pluginId === undefined) {
+        entries.length = 0;
+        continue;
       }
-    };
-    prune(this.ownedCapabilities);
-    prune(this.ownedCommands);
-    prune(this.ownedSnapshotModes);
-    prune(this.ownedModelSwitchListeners);
-    prune(this.ownedEventListeners);
-    prune(this.ownedStateListeners);
-    prune(this.ownedConfigChangeListeners);
-    prune(this.ownedModelAdapters);
-    prune(this.ownedModelFetchWrappers);
-    prune(this.ownedRunnerWrappers);
-    prune(this.ownedTuiHosts);
-    prune(this.ownedUiContributions);
+      for (let i = entries.length - 1; i >= 0; i--) {
+        if (entries[i]!.pluginId === pluginId) entries.splice(i, 1);
+      }
+    }
     this.rebuildDerivedSlots();
   }
 
   private upsertUiContribution(contrib: PluginUiContribution): void {
-    const idx = this.ownedUiContributions.findIndex(
+    const idx = this.owned.uiContributions.findIndex(
       c => c.pluginId === contrib.pluginId && c.kind === contrib.kind && c.id === contrib.id,
     );
-    if (idx >= 0) this.ownedUiContributions[idx] = contrib;
-    else this.ownedUiContributions.push(contrib);
+    if (idx >= 0) this.owned.uiContributions[idx] = contrib;
+    else this.owned.uiContributions.push(contrib);
   }
 
   /** Register a discovered/disabled/errored plugin placeholder so descriptors cover all plugins uniformly. */
@@ -361,26 +269,25 @@ export class PluginRegistry {
   }
 
   /** Build a `ClawPluginAPI` scoped to a specific pluginId. */
-  createApi(config: ClawConfig, workspace: string, pluginId = 'anonymous'): ClawPluginAPI<CliTuiHost> {
+  createApi(config: ClawConfig, workspace: string, pluginId = 'anonymous'): ClawPluginAPI {
     return {
       pluginId,
       config,
       workspace,
       getConfig: <T extends Record<string, unknown> = Record<string, unknown>>() => {
-        const rec = this.records.get(pluginId);
-        return Object.freeze(structuredClone(rec?.configValues ?? {})) as Readonly<T>;
+        return this.getPluginConfigValues(pluginId) as Readonly<T>;
       },
       onConfigChange: listener => {
         if (typeof listener !== 'function') throw new Error('onConfigChange expects a function');
-        this.ownedConfigChangeListeners.push({ pluginId, value: listener });
+        this.owned.configChangeListeners.push({ pluginId, value: listener });
       },
       addCapability: (capability, options) => {
         const immediate = options?.immediate === true;
-        const idx = this.ownedCapabilities.findIndex(
+        const idx = this.owned.capabilities.findIndex(
           item => item.pluginId === pluginId && item.capability.name === capability.name,
         );
-        if (idx >= 0) this.ownedCapabilities[idx] = { pluginId, capability, immediate };
-        else this.ownedCapabilities.push({ pluginId, capability, immediate });
+        if (idx >= 0) this.owned.capabilities[idx] = { pluginId, capability, immediate };
+        else this.owned.capabilities.push({ pluginId, capability, immediate });
         this.rebuildDerivedSlots();
       },
       addCommand: command => {
@@ -391,83 +298,58 @@ export class PluginRegistry {
           name: cleanName,
           pluginId,
         };
-        const idx = this.ownedCommands.findIndex(
+        const idx = this.owned.commands.findIndex(
           item => item.pluginId === pluginId && item.command.name.toLowerCase() === cleanName.toLowerCase(),
         );
-        if (idx >= 0) this.ownedCommands[idx] = { pluginId, command: normalized };
-        else this.ownedCommands.push({ pluginId, command: normalized });
+        if (idx >= 0) this.owned.commands[idx] = { pluginId, command: normalized };
+        else this.owned.commands.push({ pluginId, command: normalized });
         this.rebuildDerivedSlots();
       },
       setModelAdapter: factory => {
         if (typeof factory !== 'function') throw new Error('setModelAdapter expects a factory function');
-        this.ownedModelAdapters.push({ pluginId, value: factory });
+        this.owned.modelAdapters.push({ pluginId, value: factory });
         this.rebuildDerivedSlots();
       },
       setModelFetch: wrapper => {
         if (typeof wrapper !== 'function') throw new Error('setModelFetch expects a wrapper function');
-        this.ownedModelFetchWrappers.push({ pluginId, value: wrapper });
+        this.owned.modelFetchWrappers.push({ pluginId, value: wrapper });
       },
       setRunner: factory => {
         if (typeof factory !== 'function') throw new Error('setRunner expects a factory function');
-        this.ownedRunnerWrappers.push({ pluginId, value: factory });
+        this.owned.runnerWrappers.push({ pluginId, value: factory });
       },
       addSnapshotMode: (mode, factory) => {
         const cleanMode = mode.trim();
         if (!cleanMode) throw new Error('Snapshot mode name must not be empty');
         if (typeof factory !== 'function') throw new Error('addSnapshotMode expects a factory function');
-        const idx = this.ownedSnapshotModes.findIndex(
+        const idx = this.owned.snapshotModes.findIndex(
           item => item.pluginId === pluginId && item.mode === cleanMode,
         );
-        if (idx >= 0) this.ownedSnapshotModes[idx] = { pluginId, mode: cleanMode, factory };
-        else this.ownedSnapshotModes.push({ pluginId, mode: cleanMode, factory });
+        if (idx >= 0) this.owned.snapshotModes[idx] = { pluginId, mode: cleanMode, factory };
+        else this.owned.snapshotModes.push({ pluginId, mode: cleanMode, factory });
         this.rebuildDerivedSlots();
       },
       onModelSwitch: listener => {
         if (typeof listener !== 'function') throw new Error('onModelSwitch expects a function');
-        this.ownedModelSwitchListeners.push({ pluginId, value: listener });
+        this.owned.modelSwitchListeners.push({ pluginId, value: listener });
         this.rebuildDerivedSlots();
       },
       onEvent: listener => {
         if (typeof listener !== 'function') throw new Error('onEvent expects a function');
-        this.ownedEventListeners.push({ pluginId, value: listener });
+        this.owned.eventListeners.push({ pluginId, value: listener });
         this.rebuildDerivedSlots();
       },
       onState: listener => {
         if (typeof listener !== 'function') throw new Error('onState expects a function');
-        this.ownedStateListeners.push({ pluginId, value: listener });
+        this.owned.stateListeners.push({ pluginId, value: listener });
         this.rebuildDerivedSlots();
       },
       setTuiHost: host => {
         if (typeof host !== 'function') throw new Error('setTuiHost expects a host function');
-        this.ownedTuiHosts.push({ pluginId, value: host });
+        this.owned.tuiHosts.push({ pluginId, value: host });
         this.rebuildDerivedSlots();
       },
-      addUiCard: card => {
-        this.upsertUiContribution(normalizeUiCard(pluginId, card));
-      },
-      addUiAction: action => {
-        this.upsertUiContribution(normalizeUiAction(pluginId, action));
-      },
-      addUiTheme: theme => {
-        this.upsertUiContribution(normalizeUiTheme(pluginId, theme));
-      },
-      contributeUi: contribution => {
-        if (!contribution || typeof contribution !== 'object') {
-          throw new Error('contributeUi expects a valid UI contribution object');
-        }
-        if (contribution.kind === 'card') {
-          const { kind: _k, ...rest } = contribution;
-          this.upsertUiContribution(normalizeUiCard(pluginId, rest));
-        } else if (contribution.kind === 'action') {
-          const { kind: _k, ...rest } = contribution;
-          this.upsertUiContribution(normalizeUiAction(pluginId, rest));
-        } else if (contribution.kind === 'theme') {
-          const { kind: _k, ...rest } = contribution;
-          this.upsertUiContribution(normalizeUiTheme(pluginId, rest));
-        } else {
-          throw new Error(`Unsupported UI contribution kind "${String((contribution as { kind?: unknown }).kind)}"`);
-        }
-      },
+      ...createPluginUiApi(pluginId, contribution => this.upsertUiContribution(contribution)),
       log: (level, message) => {
         const safeLevel = level === 'error' || level === 'warn' ? level : 'info';
         this.pushDiagnostic(pluginId, {
@@ -530,7 +412,7 @@ export class PluginRegistry {
     this.records.set(id, record);
 
     // Ensure clean slate for this pluginId before applying
-    this.removeOwnedByPlugin(id);
+    this.clearOwnedSlots(id);
 
     try {
       const cleanup = await setup(this.createApi(config, workspace, id));
@@ -543,7 +425,7 @@ export class PluginRegistry {
       record.loadTimeMs = Date.now() - startMs;
     } catch (err) {
       // Roll back every partial registration from this failed plugin
-      this.removeOwnedByPlugin(id);
+      this.clearOwnedSlots(id);
       const errMsg = formatErr(err);
       record.loaded = false;
       record.status = 'error';
@@ -566,7 +448,7 @@ export class PluginRegistry {
 
   /** Return whether a plugin registered any `onConfigChange` listeners. */
   hasConfigChangeListener(pluginId: string): boolean {
-    return this.ownedConfigChangeListeners.some(item => item.pluginId === pluginId);
+    return this.owned.configChangeListeners.some(item => item.pluginId === pluginId);
   }
 
   /**
@@ -586,7 +468,7 @@ export class PluginRegistry {
     if (flags?.hasGlobalConfig !== undefined) rec.hasGlobalConfig = flags.hasGlobalConfig;
     if (flags?.hasProjectConfig !== undefined) rec.hasProjectConfig = flags.hasProjectConfig;
 
-    const listeners = this.ownedConfigChangeListeners.filter(item => item.pluginId === pluginId);
+    const listeners = this.owned.configChangeListeners.filter(item => item.pluginId === pluginId);
     if (!listeners.length) return false;
     const frozenNext = Object.freeze(structuredClone(next));
     for (const item of listeners) {
@@ -618,16 +500,16 @@ export class PluginRegistry {
   }
 
   emitEvent(event: RuntimeEvent & { runId?: string; seq?: number }): void {
-    this.dispatchSnapshot('onEvent', this.ownedEventListeners, event);
+    this.dispatchSnapshot('onEvent', this.owned.eventListeners, event);
   }
 
   emitState(state: JsonObject): void {
-    this.dispatchSnapshot('onState', this.ownedStateListeners, state);
+    this.dispatchSnapshot('onState', this.owned.stateListeners, state);
   }
 
   /** Notify every plugin `onModelSwitch` listener with per-plugin error isolation. */
   async notifyModelSwitch(ctx: ModelSwitchContext): Promise<void> {
-    for (const item of this.ownedModelSwitchListeners) {
+    for (const item of this.owned.modelSwitchListeners) {
       try {
         await item.value(ctx);
       } catch (err) {
@@ -642,7 +524,7 @@ export class PluginRegistry {
 
   buildModelFetch(defaultFetch: typeof globalThis.fetch, config: ClawConfig): typeof globalThis.fetch {
     let current = defaultFetch;
-    for (const item of this.ownedModelFetchWrappers) {
+    for (const item of this.owned.modelFetchWrappers) {
       try {
         const next = item.value(current, config);
         if (typeof next !== 'function') {
@@ -667,7 +549,7 @@ export class PluginRegistry {
 
   buildRunner(defaultRunner: Runner, adapter: ModelAdapter, config: ClawConfig): Runner {
     let current = defaultRunner;
-    for (const item of this.ownedRunnerWrappers) {
+    for (const item of this.owned.runnerWrappers) {
       current = item.value(current, adapter, config);
     }
     return current;
@@ -676,8 +558,8 @@ export class PluginRegistry {
   /** List all declarative UI contributions registered by active plugins. */
   listUiContributions(pluginId?: string): PluginUiContribution[] {
     const src = pluginId
-      ? this.ownedUiContributions.filter(c => c.pluginId === pluginId)
-      : this.ownedUiContributions;
+      ? this.owned.uiContributions.filter(c => c.pluginId === pluginId)
+      : this.owned.uiContributions;
     return src.map(c => structuredClone(c));
   }
 
@@ -686,7 +568,7 @@ export class PluginRegistry {
     const rec = this.records.get(pluginId);
     if (!rec) return undefined;
 
-    const caps: PluginCapabilityInfo[] = this.ownedCapabilities
+    const caps: PluginCapabilityInfo[] = this.owned.capabilities
       .filter(c => c.pluginId === pluginId)
       .map(c => ({
         name: c.capability.name,
@@ -696,7 +578,7 @@ export class PluginRegistry {
         ...(c.immediate ? { immediate: true } : {}),
       }));
 
-    const cmds = this.ownedCommands
+    const cmds = this.owned.commands
       .filter(c => c.pluginId === pluginId)
       .map(c => ({
         name: c.command.name,
@@ -706,19 +588,19 @@ export class PluginRegistry {
         ...(c.command.group ? { group: c.command.group } : {}),
       }));
 
-    const snapshotModes = this.ownedSnapshotModes
+    const snapshotModes = this.owned.snapshotModes
       .filter(s => s.pluginId === pluginId)
       .map(s => s.mode);
 
     const hooks: PluginHookKind[] = [];
-    if (this.ownedModelSwitchListeners.some(h => h.pluginId === pluginId)) hooks.push('modelSwitch');
-    if (this.ownedEventListeners.some(h => h.pluginId === pluginId)) hooks.push('event');
-    if (this.ownedStateListeners.some(h => h.pluginId === pluginId)) hooks.push('state');
-    if (this.ownedRunnerWrappers.some(h => h.pluginId === pluginId)) hooks.push('runner');
-    if (this.ownedModelAdapters.some(h => h.pluginId === pluginId)) hooks.push('modelAdapter');
-    if (this.ownedModelFetchWrappers.some(h => h.pluginId === pluginId)) hooks.push('modelFetch');
-    if (this.ownedTuiHosts.some(h => h.pluginId === pluginId)) hooks.push('tuiHost');
-    if (this.ownedConfigChangeListeners.some(h => h.pluginId === pluginId)) hooks.push('configChange');
+    if (this.owned.modelSwitchListeners.some(h => h.pluginId === pluginId)) hooks.push('modelSwitch');
+    if (this.owned.eventListeners.some(h => h.pluginId === pluginId)) hooks.push('event');
+    if (this.owned.stateListeners.some(h => h.pluginId === pluginId)) hooks.push('state');
+    if (this.owned.runnerWrappers.some(h => h.pluginId === pluginId)) hooks.push('runner');
+    if (this.owned.modelAdapters.some(h => h.pluginId === pluginId)) hooks.push('modelAdapter');
+    if (this.owned.modelFetchWrappers.some(h => h.pluginId === pluginId)) hooks.push('modelFetch');
+    if (this.owned.tuiHosts.some(h => h.pluginId === pluginId)) hooks.push('tuiHost');
+    if (this.owned.configChangeListeners.some(h => h.pluginId === pluginId)) hooks.push('configChange');
 
     const uiContributions = this.listUiContributions(pluginId);
 
@@ -783,20 +665,8 @@ export class PluginRegistry {
   /** Dispose active plugin cleanups and clear all registered extension slots before a hot-reload. */
   async reset(): Promise<void> {
     await this.dispose();
-    this.ownedCapabilities.length = 0;
-    this.ownedCommands.length = 0;
-    this.ownedSnapshotModes.length = 0;
-    this.ownedModelSwitchListeners.length = 0;
-    this.ownedEventListeners.length = 0;
-    this.ownedStateListeners.length = 0;
-    this.ownedConfigChangeListeners.length = 0;
-    this.ownedModelAdapters.length = 0;
-    this.ownedModelFetchWrappers.length = 0;
-    this.ownedRunnerWrappers.length = 0;
-    this.ownedTuiHosts.length = 0;
-    this.ownedUiContributions.length = 0;
     this.records.clear();
     this.anonSeq = 0;
-    this.rebuildDerivedSlots();
+    this.clearOwnedSlots();
   }
 }

@@ -78,9 +78,7 @@ export function routeMinionFailure(
   }
   if (rt.phase !== 'running' && rt.phase !== 'waiting') return;
 
-  const alternativeModels = rt.validModels
-    ? [...rt.validModels].filter(alias => alias !== model)
-    : [];
+  const alternativeModels = rt.catalog.availableModels?.filter(alias => alias !== model) ?? [];
   const managerId = rt.manager(actor.minion);
   const manager = rt.actors.get(managerId)!;
   const alternatives = alternativeModels.length && manager.minion.capabilities.some(g => rt.registry.resolveName(g.name) === 'configure')
