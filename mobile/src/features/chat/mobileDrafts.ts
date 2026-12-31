@@ -11,6 +11,8 @@ export interface MobileRoomDraft {
   attachments?: MobileDraftAttachment[];
   replyTo?: ReplyQuoteRef;
   targetId?: string;
+  /** The automatic DM target at first edit, independent of the manual selection preference. */
+  recipientAtStart?: string;
   choice?: string;
   preparing?: boolean;
   sending?: boolean;
@@ -54,9 +56,13 @@ export function getMobileRoomDraft(runId: string | undefined, room: string, scop
 export function updateMobileDraft(
   key: string,
   update: Partial<MobileRoomDraft> | ((previous: MobileRoomDraft) => MobileRoomDraft),
+  dmDefaultId?: string,
 ): void {
   const previous = currentDrafts[key] ?? { text: '' };
   const next = typeof update === 'function' ? update(previous) : { ...previous, ...update };
+  if (next.targetId || !(next.text || next.preparing || next.attachments?.length || next.replyTo)) {
+    delete next.recipientAtStart;
+  } else if (dmDefaultId) next.recipientAtStart ??= dmDefaultId;
   const retained = new Set(next.attachments?.map(item => item.localId));
   for (const item of previous.attachments ?? []) {
     if (!retained.has(item.localId)) releaseMobileAttachment(item);
@@ -100,7 +106,7 @@ export function releaseMobileAttachment(item: MobileDraftAttachment): void {
 }
 
 /** Forwarding appends only references. It does not quote, retarget or submit the draft. */
-export function forwardMobileAttachments(key: string, scope: string, refs: AttachmentRef[]): void {
+export function forwardMobileAttachments(key: string, scope: string, refs: AttachmentRef[], dmDefaultId?: string): void {
   updateMobileDraft(key, previous => {
     const attachments = [...(previous.attachments ?? [])];
     for (const ref of refs) {
@@ -111,7 +117,7 @@ export function forwardMobileAttachments(key: string, scope: string, refs: Attac
     }
     if (attachments.length > MAX_DRAFT_ATTACHMENTS) throw new Error(`每条消息最多可添加 ${MAX_DRAFT_ATTACHMENTS} 个附件`);
     return { ...previous, attachments };
-  });
+  }, dmDefaultId);
 }
 
 export async function collectMobileAttachments(

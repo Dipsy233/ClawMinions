@@ -1,11 +1,12 @@
 import { attachmentOnlyText } from '@claw-web/lib/attachments';
 import { attachmentScope } from '../../lib/attachments';
-import { initialView, syncPricingView, type Prices } from '@claw-view';
+import { historyBeforeSeq, initialView, prependChatHistory, syncPricingView, type Prices } from '@claw-view';
 import type {
   AttachmentRef,
   CompactConfig,
   Credentials,
   LanMethod,
+  LanRunHistory,
   LimitsConfig,
 } from '../../types/lan';
 import {
@@ -330,6 +331,31 @@ export class LanConnection {
       throw error;
     }
   }
+
+  /** Fetch only earlier communications; do not reset the live SSE cursor or replay member state. */
+  loadOlderChat = async (): Promise<boolean> => {
+    const { view, activeSessionKey, activeWorkspaceKey } = this.state;
+    const runId = this.activeRunId();
+    const generation = this.generation;
+    const beforeSeq = historyBeforeSeq(view);
+    if (!runId || beforeSeq === undefined) return false;
+    const page = await this.rpc<LanRunHistory>('getRunHistory', {
+      runId, beforeSeq,
+      ...(activeSessionKey ? { sessionKey: activeSessionKey } : {}),
+      ...(activeWorkspaceKey ? { workspaceKey: activeWorkspaceKey } : {}),
+    }, false, true);
+    if (generation !== this.generation || this.state.view !== view || this.state.activeSessionKey !== activeSessionKey
+      || this.state.activeWorkspaceKey !== activeWorkspaceKey || historyBeforeSeq(view) !== beforeSeq) return false;
+    if (page.runId !== runId || (activeSessionKey && page.sessionKey && page.sessionKey !== activeSessionKey)
+      || (activeWorkspaceKey && page.workspaceKey && page.workspaceKey !== activeWorkspaceKey)) {
+      throw new LanError('收到其他会话的聊天记录', 'SESSION_CHANGED');
+    }
+    if (!Array.isArray(page.events) || typeof page.hasMore !== 'boolean' || !prependChatHistory(view, page, beforeSeq)) {
+      throw new LanError('聊天记录分页无效，请重新加载', 'PROTOCOL');
+    }
+    this.publish();
+    return true;
+  };
 
   refreshSessions = async () => {
     if (!this.client || this.state.status !== 'connected') {

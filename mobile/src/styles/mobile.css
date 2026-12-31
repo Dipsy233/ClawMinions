@@ -1464,6 +1464,22 @@ p.alert-banner::before,
   gap: 12px;
 }
 
+.chat-feed > * {
+  flex-shrink: 0;
+}
+
+.history-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-xs);
+  padding: 6px 14px;
+  overflow-wrap: anywhere;
+}
+
+.history-error button { flex: none; padding: 6px; }
+
 .load-older-btn {
   align-self: center;
   padding: 6px 14px;
@@ -1555,6 +1571,7 @@ p.alert-banner::before,
 }
 
 .msg-meta {
+  max-width: 100%;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -2164,21 +2181,27 @@ button.id-chip:active { background: var(--sel); }
   color: var(--mute);
 }
 
+.msg-col.has-attachments,
+.msg-bubble.has-attachments {
+  width: 100%;
+}
+
 .mobile-msg-att-grid {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr));
   gap: 8px;
   margin-top: 8px;
 }
 
-.msg-bubble-content > .mobile-msg-att-grid:first-child {
+.mobile-msg-att-grid:first-child {
   margin-top: 0;
 }
 
 .mobile-msg-att-card {
   display: flex;
   flex-direction: column;
-  width: 138px;
+  min-width: 0;
+  color: var(--fg);
   border-radius: var(--r-l);
   overflow: hidden;
   border: 1px solid transparent;
@@ -2186,9 +2209,22 @@ button.id-chip:active { background: var(--sel); }
   text-align: left;
 }
 
+.mobile-msg-att-card.is-text {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  align-items: center;
+}
+
+.mobile-msg-att-card.is-text .mobile-msg-att-thumb {
+  flex: none;
+  width: min(34%, 84px);
+  align-self: stretch;
+}
+
 .mobile-msg-att-thumb {
   width: 100%;
-  height: 92px;
+  min-height: 76px;
+  max-height: 140px;
   display: grid;
   place-items: center;
   overflow: hidden;
@@ -2203,6 +2239,7 @@ button.id-chip:active { background: var(--sel); }
 }
 
 .mobile-msg-att-placeholder {
+  text-align: center;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2223,9 +2260,11 @@ button.id-chip:active { background: var(--sel); }
   font-size: var(--text-xs);
   font-weight: 550;
   color: var(--fg);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .mobile-msg-att-caption {
@@ -2281,9 +2320,9 @@ button.id-chip:active { background: var(--sel); }
 
 .mobile-att-lightbox-title strong {
   font-size: var(--text-sm);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  max-height: max(2.8em, 12vh);
+  overflow-y: auto;
 }
 
 .mobile-att-lightbox-title span {
@@ -3866,12 +3905,6 @@ button.pill-tag:not(.is-accent) {
 }
 
 /* ------------------------------------------------ Lightbox Zoom & Gallery Controls */
-.mobile-msg-att-thumb {
-  height: auto;
-  min-height: 76px;
-  max-height: 140px;
-}
-
 .mobile-att-lightbox-tools {
   display: flex;
   align-items: center;

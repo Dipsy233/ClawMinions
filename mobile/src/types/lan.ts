@@ -150,6 +150,14 @@ export interface LanRunSnapshot {
   running?: boolean;
 }
 
+export interface LanRunHistory {
+  runId: string;
+  sessionKey?: string;
+  workspaceKey?: string;
+  events: RawEvent[];
+  hasMore: boolean;
+}
+
 export type LanFrame =
   | {
       type: 'ready';
@@ -257,6 +265,7 @@ export type MobileDraftAttachment = {
 export type LanMethod =
   | 'listRecentRuns'
   | 'getRunSnapshot'
+  | 'getRunHistory'
   | 'switchSessionToRun'
   | 'deleteRun'
   | 'startGoal'

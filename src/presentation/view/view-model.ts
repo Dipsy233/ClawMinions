@@ -127,7 +127,14 @@ export interface AttachmentView {
 }
 
 export interface ConvItem {
+  /** Projection-local row key. Prepended history is negative; live rows are never renumbered. */
   seq: number;
+  /** Durable ledger cursor, unlike the local row key which depends on the replay window. */
+  sourceSeq?: number;
+  /** Another event for the same message (e.g. user.message mirroring mailbox.send). */
+  mirrorSeq?: number;
+  /** Initial goal awaiting its mailbox delivery; never infer this from matching text alone. */
+  pendingGoal?: boolean;
   at: number;
   kind: ItemKind;
   /** Stable mailbox identity across event mirrors and state snapshots. */
@@ -243,6 +250,8 @@ export interface RunView {
   order: string[];
   items: ConvItem[];
   seq: number;
+  /** Exclusive ledger cursor. Only explicit scrollback pins a prefix of chat rows. */
+  history?: { beforeSeq: number; pinnedChat?: number };
   question?: ActiveQuestion;
   gate?: GateView;
   limits: RuntimeLimitsView;

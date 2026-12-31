@@ -20,6 +20,7 @@ const handlers: Record<string, (ctx: ReduceContext) => void> = {
 
 export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
   syncPricingView(v, prices);
+  if (!v.history && e.seq && Number.isSafeInteger(e.seq) && e.seq > 0) v.history = { beforeSeq: e.seq };
   const previousStatus = v.status;
   const previousAt = v.lastAt;
   const at = (e.timestamp && Date.parse(e.timestamp)) || Date.now();
@@ -46,6 +47,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
     extra: Partial<Omit<ConvItem, 'seq' | 'at' | 'kind' | 'text'>> = {},
   ): ConvItem => {
     const item: ConvItem = { seq: v.seq++, at, kind, text, ...extra };
+    if (e.seq) item.sourceSeq = e.seq;
     appendItem(v, item);
     return item;
   };

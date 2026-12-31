@@ -50,9 +50,26 @@ export function MobileAttachmentCards({ attachments, loader, onPreviewGallery }:
   loader: AttachmentLoader;
   onPreviewGallery: (items: LightboxGalleryItem[], startIndex: number) => void;
 }) {
+  const grid = useRef<HTMLDivElement>(null);
+  const [nearby, setNearby] = useState(typeof IntersectionObserver === 'undefined');
   const [images, setImages] = useState<Record<string, Blob | 'error'>>({});
 
+  // loading="lazy" only defers decoding for blob URLs. Delay the LAN requests themselves.
   useEffect(() => {
+    const node = grid.current;
+    if (!node || typeof IntersectionObserver === 'undefined' || attachments.every(att => att.mime === 'text/plain')) return;
+    const observer = new IntersectionObserver(entries => {
+      setNearby(Boolean(entries.at(-1)?.isIntersecting));
+    }, { root: node.closest('.chat-feed'), rootMargin: '320px 0px' });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [attachments]);
+
+  useEffect(() => {
+    if (!nearby) {
+      setImages(previous => Object.keys(previous).length ? {} : previous);
+      return;
+    }
     let cancelled = false;
     for (const att of attachments) {
       if (!isSupportedAttachment(att) || att.mime === 'text/plain') continue;
@@ -63,7 +80,7 @@ export function MobileAttachmentCards({ attachments, loader, onPreviewGallery }:
       );
     }
     return () => { cancelled = true; };
-  }, [attachments, loader]);
+  }, [attachments, loader, nearby]);
 
   function retry(att: AttachmentView) {
     const key = attachmentVersion(att);
@@ -87,7 +104,7 @@ export function MobileAttachmentCards({ attachments, loader, onPreviewGallery }:
   }
 
   return (
-    <div className="mobile-msg-att-grid">
+    <div ref={grid} className="mobile-msg-att-grid">
       {attachments.map((att, idx) => {
         const key = attachmentVersion(att);
         const text = att.mime === 'text/plain';
@@ -101,7 +118,8 @@ export function MobileAttachmentCards({ attachments, loader, onPreviewGallery }:
           <button
             key={`${key}_${idx}`}
             type="button"
-            className="mobile-msg-att-card"
+            className={`mobile-msg-att-card${text ? ' is-text' : ''}`}
+            title={label}
             disabled={!supported || (!text && !image)}
             onClick={() => {
               if (text) onPreviewGallery([{ att }], 0);
@@ -109,7 +127,7 @@ export function MobileAttachmentCards({ attachments, loader, onPreviewGallery }:
               else openGallery(idx);
             }}
           >
-            <div className="mobile-msg-att-thumb" style={{ aspectRatio: ratio }}>
+            <div className="mobile-msg-att-thumb" style={text ? undefined : { aspectRatio: ratio }}>
               {image && image !== 'error' ? (
                 <AttachmentImage blob={image} alt={label} loading="lazy" width={att.width} height={att.height}
                   onError={() => {

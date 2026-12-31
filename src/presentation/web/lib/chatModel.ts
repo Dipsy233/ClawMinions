@@ -74,12 +74,25 @@ export interface ReplyQuoteRef {
   excerpt: string;
 }
 
-const QUOTE_HEADER_RE = /^>\s*\[@([^\]]+?)(?:\s+#(\d+))?\]:\s*(.+?)(?:\r?\n\r?\n|\r?\n(?=>)|$)/;
+// Keep the numeric draft API: non-negative = legacy local row, -1 = no target,
+// lower values refer to durable events (never serialize a negative scrollback row key).
+export function quoteRefSeq(item: ConvItem): number {
+  return item.sourceSeq ? -1 - item.sourceSeq : Math.max(-1, item.seq);
+}
+
+export function resolveQuoteSeq(view: RunView, ref: number): number | undefined {
+  if (!Number.isSafeInteger(ref) || ref === -1) return undefined;
+  if (ref >= 0) return view.items.find(it => it.seq === ref)?.seq;
+  const event = -1 - ref;
+  return view.items.find(it => it.sourceSeq === event || it.mirrorSeq === event)?.seq;
+}
+
+const QUOTE_HEADER_RE = /^>\s*\[@([^\]]+?)(?:\s+#(e?\d+))?\]:\s*(.+?)(?:\r?\n\r?\n|\r?\n(?=>)|$)/;
 
 /** Format a compact leading Markdown quote block for outgoing quoted replies. */
 export function formatOutgoingReplyQuote(reply: ReplyQuoteRef, bodyText: string): string {
   const cleanExcerpt = reply.excerpt.replace(/\s+/g, ' ').trim().slice(0, 110);
-  const seqTag = reply.seq >= 0 ? ` #${reply.seq}` : '';
+  const seqTag = reply.seq < -1 ? ` #e${-1 - reply.seq}` : reply.seq >= 0 ? ` #${reply.seq}` : '';
   // The header enters the model context and ledger. Display names may be localized skin labels.
   const handle = reply.senderHandle?.trim();
   const author = handle && !/[\]\r\n]/.test(handle) ? handle : reply.senderId || 'unknown';
@@ -96,11 +109,11 @@ export function parseLeadingReplyQuote(rawText: string): {
   const match = QUOTE_HEADER_RE.exec(rawText);
   if (!match) return { quote: null, body: rawText };
   const senderName = match[1]!.trim();
-  const seq = match[2] ? Number.parseInt(match[2], 10) : undefined;
+  const seq = match[2]?.startsWith('e') ? -1 - Number(match[2].slice(1)) : Number(match[2]);
   const excerpt = match[3]!.trim();
   const body = rawText.slice(match[0].length).replace(/^\r?\n/, '');
   return {
-    quote: { senderName, ...(Number.isFinite(seq) ? { seq } : {}), excerpt },
+    quote: { senderName, ...(Number.isSafeInteger(seq) && seq !== -1 ? { seq } : {}), excerpt },
     body,
   };
 }
@@ -410,11 +423,7 @@ export function getAskerMemberRoomId(view: RunView): string {
 export function resolveLastDmSenderId(view: RunView): string | undefined {
   for (let i = view.items.length - 1; i >= 0; i--) {
     const item = view.items[i]!;
-    const isMemberToUser =
-      item.kind === 'notify' ||
-      item.kind === 'ask' ||
-      (item.kind === 'msg' && item.to === 'user');
-    if (!isMemberToUser) continue;
+    if (item.kind !== 'msg' || item.to !== 'user') continue;
     const fromId = item.from;
     if (!fromId || fromId === 'user' || fromId === 'system') continue;
     const member = view.members[fromId];

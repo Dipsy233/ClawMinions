@@ -51,16 +51,16 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
   const feedRef = useRef<HTMLDivElement>(null);
   const follow = useRef(new ScrollFollowState(saved.position?.pinned ?? true));
   const position = useRef(saved.position);
-  const previous = useRef({ count: keys.length, search, filter });
+  const previous = useRef({ search, filter });
   const mounted = useRef(false);
   const prepend = useRef<Position | undefined>(undefined);
   const anchorTimer = useRef<number | null>(null);
+  const settling = useRef<number | null>(null);
   const programmaticRaf = useRef<number | null>(null);
   const measuredHeights = useRef<Map<string, number>>(saved.measuredHeights ?? new Map<string, number>());
   saved.measuredHeights = measuredHeights.current;
 
   const [away, setAway] = useState(!follow.current.pinned);
-  const [unread, setUnread] = useState(0);
   const [first, setFirst] = useState(saved.first);
   const [match, setMatch] = useState(saved.match ?? 0);
   const [canReturn, setCanReturn] = useState(false);
@@ -95,7 +95,13 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
     }, ANCHOR_DEBOUNCE_MS);
   }
 
+  function cancelSettling() {
+    if (settling.current !== null) window.cancelAnimationFrame(settling.current);
+    settling.current = null;
+  }
+
   function detachByUser() {
+    cancelSettling();
     if (!follow.current.pinned) return;
     follow.current.onUserDetach();
     setAway(true);
@@ -129,9 +135,7 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
       return;
     }
     setAway(!outcome.pinned);
-    if (outcome.pinned) {
-      setUnread(0);
-    } else if (!search && !first) {
+    if (!outcome.pinned && !search && !first) {
       // Fix the front of the current page while reading older messages.
       setFirst(keys[start]);
     }
@@ -139,6 +143,7 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
   }
 
   function scrollToBottom() {
+    cancelSettling();
     const el = feedRef.current;
     if (!el) return;
     follow.current.beginExplicitPin(performance.now());
@@ -153,7 +158,6 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
     el.scrollTop = el.scrollHeight;
     scheduleProgrammaticClear();
     setAway(false);
-    setUnread(0);
     scheduleAnchorSave();
   }
 
@@ -161,6 +165,11 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
     const targetIndex = keys.indexOf(key);
     const el = feedRef.current;
     if (targetIndex < 0 || !el) return;
+    cancelSettling();
+    if (search) {
+      setMatch(targetIndex);
+      return;
+    }
     syncMeasuredHeights(el, measuredHeights.current);
     returnPosition.current = anchor(el, follow.current.pinned);
     returnFirst.current = first;
@@ -190,7 +199,6 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
         follow.current.beginExplicitPin(performance.now());
         scheduleProgrammaticClear();
         setAway(false);
-        setUnread(0);
       } else {
         follow.current.onUserDetach();
         setAway(true);
@@ -244,12 +252,34 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
     setFirst(keys[Math.max(0, start - PAGE)]);
   }
 
+  // Called after a remote prepend but before React replaces the old DOM. Reuse the local
+  // anchor and page size even when a single disk page contains hundreds of visible rows.
+  function revealEarlier(nextKeys: string[], firstMergedInto?: string): boolean {
+    const el = feedRef.current;
+    const added = keys.length ? nextKeys.indexOf(firstMergedInto ?? keys[0]!) : nextKeys.length;
+    if (!el || (added <= 0 && !firstMergedInto)) return false;
+    if (search) {
+      // Keep the selected hit stable; older hits remain reachable with Shift+Enter.
+      const selected = index === 0 && firstMergedInto ? firstMergedInto : keys[index];
+      setMatch(selected ? Math.max(0, nextKeys.indexOf(selected)) : 0);
+    } else if (start === 0 && el.scrollTop < 100) {
+      syncMeasuredHeights(el, measuredHeights.current);
+      prepend.current = anchor(el, false);
+      if (firstMergedInto && prepend.current.key === keys[0]) prepend.current.key = firstMergedInto;
+      follow.current.onUserDetach();
+      setAway(true);
+      setFirst(nextKeys[Math.max(0, added - PAGE)]);
+    }
+    return true;
+  }
+
   // User scroll intent listeners: wheel up, dragging scrollbar, touch, or PgUp/Up/Home immediately unpin.
   useEffect(() => {
     const el = feedRef.current;
     if (!el) return;
     const onWheel = (event: WheelEvent) => {
       if (event.deltaY < 0) detachByUser();
+      else cancelSettling();
     };
     const onPointerDown = (event: PointerEvent) => {
       // Clicking/dragging the native vertical scrollbar track sits outside clientWidth.
@@ -283,7 +313,7 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
     const last = previous.current;
     const initial = !mounted.current;
     mounted.current = true;
-    previous.current = { count: keys.length, search, filter };
+    previous.current = { search, filter };
     syncMeasuredHeights(feed, measuredHeights.current);
 
     if (pendingBottomReset.current) {
@@ -292,7 +322,6 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
       feed.scrollTop = feed.scrollHeight;
       scheduleProgrammaticClear();
       setAway(false);
-      setUnread(0);
       return;
     }
 
@@ -303,7 +332,6 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
         if (position.current.pinned) {
           follow.current.beginExplicitPin(performance.now());
           setAway(false);
-          setUnread(0);
         } else {
           follow.current.onUserDetach();
           setAway(true);
@@ -317,9 +345,19 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
       return;
     }
     if (prepend.current) {
-      restore(feed, prepend.current);
+      const target = prepend.current;
       prepend.current = undefined;
+      restore(feed, target);
       handleScroll();
+      // Chromium replaces content-visibility placeholders during the first paint.
+      // Its scroll anchor can be the preceding (partly visible) row, not ours.
+      cancelSettling();
+      settling.current = requestAnimationFrame(() => {
+        settling.current = requestAnimationFrame(() => {
+          settling.current = null;
+          restore(feed, target);
+        });
+      });
     } else if ((initial || last.search) && position.current && !position.current.pinned) {
       restore(feed, position.current);
       follow.current.onUserDetach();
@@ -328,8 +366,6 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
       scrollToBottom();
     } else if (follow.current.pinned) {
       followToBottom();
-    } else if (keys.length > last.count) {
-      setUnread(n => n + keys.length - last.count);
     }
   }, [keys.length, search, filter, start, revision]);
 
@@ -354,6 +390,7 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
     const feed = feedRef.current!;
     return () => {
       if (anchorTimer.current !== null) window.clearTimeout(anchorTimer.current);
+      cancelSettling();
       if (programmaticRaf.current !== null) window.cancelAnimationFrame(programmaticRaf.current);
       syncMeasuredHeights(feed, measuredHeights.current);
       if (!previous.current.search) saved.position = anchor(feed, follow.current.pinned);
@@ -362,6 +399,7 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
 
   // Explicitly capture before the filtered DOM replaces the normal reading view.
   function beforeSearch() {
+    cancelSettling();
     if (!search && feedRef.current) {
       syncMeasuredHeights(feedRef.current, measuredHeights.current);
       position.current = anchor(feedRef.current, follow.current.pinned);
@@ -373,13 +411,13 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
   return {
     feedRef,
     away,
-    unread,
     handleScroll,
     scrollToBottom,
     start,
     end,
     loadOlder,
     loadNewer,
+    revealEarlier,
     beforeSearch,
     navigate,
     index,

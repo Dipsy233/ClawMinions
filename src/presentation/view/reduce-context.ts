@@ -6,9 +6,29 @@ import { attachmentBody } from './reduce-utils.js';
 const CONVERSATION_TRIM_CHUNK = 256;
 export const CONVERSATION_WINDOW = 4000 + CONVERSATION_TRIM_CHUNK;
 
+export function isChatRow(item: ConvItem): boolean {
+  return item.kind === 'msg' || item.kind === 'user' || item.kind === 'ask' || item.kind === 'notify';
+}
+
 export function appendItem(v: RunView, item: ConvItem): void {
   v.items.push(item);
-  if (v.items.length > CONVERSATION_WINDOW) v.items.splice(0, CONVERSATION_TRIM_CHUNK);
+  const history = v.history;
+  const pinned = history?.pinnedChat ?? 0;
+  if (v.items.length <= pinned + CONVERSATION_WINDOW) return;
+  if (history?.pinnedChat !== undefined) {
+    // An explicit scrollback must stay contiguous with the tail. Keep only chat in
+    // the old prefix; traces, private drafts and tool output still age out in chunks.
+    const chat = v.items.splice(pinned, CONVERSATION_TRIM_CHUNK).filter(isChatRow);
+    v.items.splice(pinned, 0, ...chat);
+    history.pinnedChat += chat.length;
+    return;
+  }
+  const removed = v.items.splice(0, CONVERSATION_TRIM_CHUNK);
+  if (history) {
+    for (const row of removed) {
+      if (row.sourceSeq) history.beforeSeq = Math.max(history.beforeSeq, row.sourceSeq + 1);
+    }
+  }
 }
 
 /** New row and array identities invalidate both card and room-filter caches. Snapshots can batch updates. */

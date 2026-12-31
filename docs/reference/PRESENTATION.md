@@ -35,7 +35,8 @@ presentation/copy/ → TUI 与 Web 展示
 | [`view/view-model.ts`](../../src/presentation/view/view-model.ts) | `RunView`/`Member`/`ConvItem`/`Phrase` 等纯数据结构与派生判定。`Member.initialInstructions?` 仅存创建时的完整指令；后续配置、状态水合及旧版预览不覆盖它 |
 | [`view/raw-event.ts`](../../src/presentation/view/raw-event.ts) | `RawEvent`/`RawUsage`/`Prices`：运行时事件与计价的输入形态 |
 | [`view/reduce.ts`](../../src/presentation/view/reduce.ts) | 事件归约入口，按域分派到 `reduce-lifecycle`/`-model`/`-tools`/`-org` |
-| [`view/reduce-context.ts`](../../src/presentation/view/reduce-context.ts) | 归约上下文（工具调用索引、去重与节流状态） |
+| [`view/reduce-context.ts`](../../src/presentation/view/reduce-context.ts) | 归约上下文、会话窗口裁剪及附件补齐 |
+| [`view/history.ts`](../../src/presentation/view/history.ts) | `historyBeforeSeq` 和 `prependChatHistory`：按持久事件游标补入较早的聊天，处理跨页镜像与快照重叠 |
 | [`view/reduce-utils.ts`](../../src/presentation/view/reduce-utils.ts) | 成员创建、授权解析、工具参数摘要、错误分类等共享归约工具 |
 | [`view/reduce-lifecycle.ts`](../../src/presentation/view/reduce-lifecycle.ts) | `runtime.*` / `minion.*` 生命周期事件归约；显式 `minion.sleep` 仅表现为正常 wake 结束，`minion.wake.end` 保留非正常结束原因，不据普通 assistant 文本推断成员完成 |
 | [`view/reduce-model.ts`](../../src/presentation/view/reduce-model.ts) | `model.*` 事件、流式 delta 与费用/缓存同步。本轮预算以 `budget.tokens`、`budget.warning` 或快照的累计值为准，模型用量不再重复累加；缺少累计值时才按缓存折算估计。assistant 文本归为成员私有会话内容，与 mailbox send 消息分开投影，不作为 send/等待/交付回执 |
@@ -68,7 +69,8 @@ presentation/copy/ → TUI 与 Web 展示
 - `rootId(view)` 优先读取 `RunView.rootId`。成员快照中匹配的 `rootId` 和明确 `parentId: null` 的 `minion.spawn` 可确认领队。仅回放尾部事件时，首个活动成员可能是普通成员；续跑的 `runtime.start.minionId` 也可能是定向收件人。
 - `RunView.sessionTouchedFiles` 仅记录会话快照提供的文件并集，不代表任一成员的写入。`getTouchedFileOwners(view)` 合并它与各 `Member.touchedFiles`，以 `/` 分隔的路径为键，成员 ID 列表为空表示作者未知。写入和编辑只在成功时归属，优先采用 `artifactPath`、结构化参数的 `path` 或旧 LAN 路径预览，不拆分显示摘要中的空格或冒号。
 - `ConvItem.messageId` 对齐 `mailbox.send` / `user.message` 与 `userMessages[].id`，保持跨轮回放幂等，同文异 ID 分别保留。旧日志缺 ID 时按来源、文本和出现次数兼容；两边均有附件时还要求附件顺序、版本与展示元数据一致。`ActiveQuestion.actorIds` 记录全部提问者，`actorId` 仍指首位，三端通过 `getAskerIds(view)` 读取。`runtime.persistence_error` 即使是临时事件或到达时已收到 `runtime.complete`，也会将视图切为停止并显示原因。
-- 事件与快照共用会话窗口（超过 4256 条时裁掉最早 256 条）。只回放事件尾部或已裁剪时，`userMessages` 以最后一个命中窗口的 ID 为界：已知回复补附件时保持位置和序号，替换对应行和数组以刷新列表及筛选缓存，只追加其后缺失的回复，不把旧回复当作最新消息。没有重叠 ID 时按快照顺序恢复最近的回复。
+- 实时事件与快照共用会话窗口（超过 4256 条时裁掉最早 256 条）。只回放事件尾部或已裁剪时，`userMessages` 以最后一个命中窗口的 ID 为界：已知回复补附件时保持位置和序号，替换对应行和数组以刷新列表及筛选缓存，只追加其后缺失的回复，不把旧回复当作最新消息。没有重叠 ID 时按快照顺序恢复最近的回复。
+- `ConvItem.sourceSeq` 是持久事件序号，`mirrorSeq` 可指向同一条消息的目标、回答或回执事件；本地行号 `seq` 不作为磁盘游标。回放从中途开始或窗口裁剪时，`historyBeforeSeq` 给出向前翻页的排他上界。桌面和移动端使用[历史页接口](DESKTOP.md)按需读账本，独立归约后只补聊天行，拒绝过期游标，不重放成员状态、预算、待答问题或通知。前插行使用递减分配的负数区间，按时间升序，不增加实时未读。快照独有的回复在找到账本事件时归位并保留附件。主动翻页后，旧聊天留在当前视图，工具与私有输出仍按窗口淘汰。
 - `Member.waitState` 仅投影当前有效等待。`waitReported` 是 `waitTargets` 减 `waitingFor` 的已结算集合。`wait.failed` 有剩余活边时继续等待，`suspended` 的故障恢复边不阻塞管理者。`runtime.deadlock` 的 `unresolved` 表示工作未决。仅回放历史事件时保留 `no_delivery` 的未发信提示。
 - `Member.pendingMail` 可在运行、等待或手动暂停时非零，不据此改写运行时状态。`minion.sleep` / `minion.wake.end` 与 `minions[]` 提供 `status`、`retryable`，重试入口只在 `retryable === true` 时开放。瘦快照省略 `pendingMessages` 或 `waitStates` 时，不清除事件流中仍有效的计数或等待边。
 
@@ -82,6 +84,7 @@ presentation/copy/ → TUI 与 Web 展示
 
 - 消息展示依据显式通信记录，不从普通正文、运行结束或工具结果推断提问、交付或进展。姓名、消息原文、收件人、路由、真实状态与错误保留；历史问题继续通过实际问题与提问者路由回答。
 
+- `user` 是消息收发对象。收件箱自动跟随只认寄给 `user` 的普通消息，跳过已离队成员、提问、通知及同事间的来信。编辑草稿或添加附件后锁定收件人，普通回复只改变目标；引用回复额外带上摘要。有事件号的引用使用 `#e123`（可跨窗口定位），旧 `#3` 仍按本地行号解析。点击引用只在已载入的记录中定位，群发合并行可匹配任一原始收件记录。
 - `ConvItem.attachments` 仅投影图片或文本附件的元数据。只有带附件且正文恰为 `[Attached image]` 或 `[Attachments]` 的消息才隐藏占位，保留原始事件与 `view.goal`。`attachmentOnlyText` 生成的纯附件协议占位与运行时一致，不随语言切换。`buildRoomFeed` 的 `attachment` 筛选仍遵守房间及收件人范围，搜索覆盖附件名、备注、URI 与 MIME；同文群发仅在 `sameAttachments` 一致时合并。`quoteExcerpt` 保留最多 100 字符的文字和附件名摘要，不附带文件；会话预览可翻译，发出的引用不使用界面词包。
 - `attachmentVersion` 按 URI 与 SHA-256 标识同一工作区内的内容，不因名称或备注变化而重读；各端另加工作区或连接作用域。`isSupportedAttachment` 支持 PNG、JPEG、GIF、WebP 和已暂存的纯文本，工作区旧图片必须有版本摘要。`previewAttachmentText` 只解码前 256 KiB，省略截断处的半个 UTF-8 字符并返回 `truncated` 标志，不改变原始文件。
 - `cacheHitPercentages(view)` 返回累计输入缓存命中率 `overall` 和可选的最近一次 `latest`（整数百分比），无上报或无输入时为 `undefined`。`fmtCacheHit` 复用同一计算。

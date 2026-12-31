@@ -40,6 +40,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspaces/workspace-host.mjs)
 | `files/` | [`workspace-files.mjs`](../../desktop/bridge/files/workspace-files.mjs) | 工作区安全路径、文件/Git 操作；`event-reader.mjs` 读取事件，`member-profile.mjs` 读取成员资料 |
 
 - **桌面 RPC**：`registerWorkspaces`/`unregisterWorkspace`/`selectWorkspace`/`subscribeRun`/`getRunSnapshot`/`startGoal`/`stopMinion`/`retryMinion`/`compactMinion`/`exportRunArchive`/`importRunArchive`/`saveModelProfile`/`getPluginConfig`/`updatePluginConfig`/`createPluginScaffold`/`runPluginCommand`/`expandSkillCommand`（兼容 `expandSkill`）/`getFileDiff`/`exportTraceReport`/`checkForUpdates` 以及仅限本地桌面的 `attachment.stageFile`/`attachment.stagePath`/`attachment.stageBytes`/`attachment.resolvePath`/`attachment.read`/`attachment.openMedia`。工作区图片和外部图片一样先暂存。预览通过本机媒体票据访问 `GET /image?uri=…&sha256=…`；旧工作区图片路径须提交匹配的哈希，转发时用校验过的字节重新暂存。文本仅支持 `attachment://<sha256>.txt` 快照（`text/plain`），不提供普通文本路径读取。`startGoal`/`startNewSession`/`continueRun`/`replyQuestion`/`sendFromUser` 均转发校验后的惰性 `AttachmentRef[]`，并支持显式 `sessionKey`/`workspaceKey` 路由。新增 RPC 必须同步 `rpc/rpc-handlers.mjs`、`desktop/src/bridge/transport.ts`、`desktop/src/bridge/types.ts`；对 LAN 开放时再同步 `lan/lan-rpc.mjs`。
+- **早期聊天**：桌面和 LAN（`POST /v1/rpc`）共用 `getRunHistory({ runId, workspaceKey?, sessionKey?, beforeSeq, limit? })`，返回 `{ runId, workspaceKey?, sessionKey?, events, hasMore }`。`beforeSeq` 是首条保留的持久事件序号，不是界面条目号或 SSE 序号。[读取器](../../desktop/bridge/files/run-history.mjs) 流式扫描目标账本，按恢复规则从 1 归一化有效非临时事件（保留更大的已有序号），仅返回严格早于游标的最近一页聊天，升序排列，默认 200、最多 500 条。包含初始目标、非系统 `mailbox.send` 和 `user.message`/`user.question`/`user.resume`/`user.notify`；LAN 仍执行事件脱敏和附件授权。不读取状态、不启动 Worker、不变更订阅；`hasMore` 为真时用本页最早 `seq` 继续。
 - **LAN 硬边界**：`POST /v1/rpc` 保持 64 KiB 上限；禁止 `attachment.*` 本地路径 RPC 及 `getPluginConfig`/`updatePluginConfig`/`createPluginScaffold`/`runPluginCommand` 等敏感插件 RPC，并返回 403。图片经 Bearer 鉴权的二进制 `POST /v1/attachments`（≤ 8 MiB）上传，`GET /v1/attachments/:id` 接受编码后的 URI 或暂存 ID，可附 `workspaceKey` 或 `sessionKey`。下载和转发限该工作区已投影或刚上传的引用；只对内容寻址的 URL 开启不可变缓存（`ETag`/`304`），旧图片路径须附 `sha256` 且不缓存。若文本脱敏会改变原文则拒绝访问（403）；SSE/RPC 不传多兆 base64，移动端用 `Authorization` 拉取 `Blob` 生成本地预览 URL，不在 `<img src>` 泄露 Token。脱敏投影保留净化后的 `AttachmentRef[]` 元数据、剥离 `data:` URI；插件状态剥离 `entryPath`、`configSchema`、`uiContributions`、`diagnostics` 及 secret。
 - **LAN 设置路由**：手机对模型配置、预算、压缩、资源的读写通过 `workspaceKey` 选择已登记工作区；旧客户端缺省时取请求开始时的电脑焦点。读取原配置和写入共用同一目标，`models_updated` 带工作区键推送，非焦点工作区的更新不替换电脑端快照。
 - **LAN 恢复**：只有长期 Host 向 [`lan/preferences.mjs`](../../desktop/bridge/lan/preferences.mjs) 注入 `~/.clawminions/desktop-lan.json`。保存开关、选定的 IPv4 地址和端口、授权设备元数据及令牌摘要，不保存明文令牌或配对码。首次默认关闭；重启按原地址恢复，不回退到全网卡。退出应用保留开关；桌面停用服务不撤销授权，撤销设备是独立操作。独立创建的网关默认无磁盘状态。详见 [LAN 参考](../../desktop/bridge/lan/README.md)。
@@ -85,6 +86,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspaces/workspace-host.mjs)
 | [`types.ts`](../../desktop/src/features/chat/types.ts) | `ChatPaneProps`、`Conversation`、`RoomMember` 与纯判定函数 |
 | [`RoomShell.tsx`](../../desktop/src/features/chat/RoomShell.tsx) | 房间骨架：将团队和资料入口挂载到成员列表的操作区（左侧列表模式下位于对话上方），管理成员筛选条、搜索条、滚动区、未读浮标与顶部状态横幅 |
 | [`LiveRoom.tsx`](../../desktop/src/features/chat/LiveRoom.tsx) | 实时 `RunView` → `Conversation` 的纯投影 |
+| [`useRoomHistory.ts`](../../desktop/src/features/chat/useRoomHistory.ts) / [`useEarlierMessages.ts`](../../desktop/src/features/chat/useEarlierMessages.ts) | 分页挂载与定位 / 读取并前插同一会话的早期聊天页 |
 | [`liveRoomFocus.ts`](../../desktop/src/features/chat/liveRoomFocus.ts) | 实时房间焦点/重试目标推导（含 `stopped`/失败态 `retryMemberId` 顶部横幅「原地重试」动作） |
 | [`LiveAnswer.tsx`](../../desktop/src/features/chat/LiveAnswer.tsx) | 待答问题的输入框（仅持有本地草稿） |
 | [`FeedEntry.tsx`](../../desktop/src/features/chat/FeedEntry.tsx) / [`ProcessGroup.tsx`](../../desktop/src/features/chat/ProcessGroup.tsx) | 气泡项与连续过程聚合组渲染原子 |
@@ -93,13 +95,17 @@ Node 长期 Host (desktop/bridge/server.mjs + workspaces/workspace-host.mjs)
 
 **等待与重试**：等待进度使用共享视图的 `formatWaitProgress`，按目标本轮正常结束结算，不按消息数、成员当前是否空闲或退役推断。停止和失败优先于尚未结算的协同等待展示。成员栏、错误气泡、暂停提示和 `/retry` 使用 `Member.retryable` 筛选，最终由运行时校验。`retryMinion` 在 Worker 和 Host 两层均等待运行时受理，返回真实 `minionId`，拒绝直接返回 RPC 错误，不等整轮执行完成。
 
-**聊天展示**：聊天气泡、`@` 候选与成员资料展示姓名、消息原文、收件人身份胶囊和路由，不添加角色、通信通道或消息语义装饰徽标。真实成员状态、错误与私有草稿标识保留；「用户收件」筛选仅匹配实际发给 `user` 的消息，历史问题仍可按实际提问者与收件路由回答。
+**聊天展示**：聊天气泡、`@` 候选与成员资料展示姓名、消息原文、收件人身份胶囊和路由，不添加角色、通信通道或消息语义装饰徽标。真实成员状态、错误与私有草稿标识保留；「用户收件」筛选仅匹配实际发给 `user` 的消息。只有当前待答问题能通过回答框提交，加载旧问题不改变待答状态。
+
+**回看与定位**：本地每页 60 条，滚动窗口最多 240 条；翻到已加载记录顶部后可按页读取更早的聊天，直到会话开头。搜索栏也可「查找更早」，没有匹配时仍可续页，失败可重试。前插保留阅读锚点或当前搜索命中，不计为新消息。切换房间、会话、工作区或断连后丢弃在途结果。引用卡片可定位至当前列表已加载的原消息（含合并发送行）；引用头优先用持久事件号 `#e123`，兼容旧的本地条目号 `#3`。
 
 **普通消息输入框**：默认一行，随内容换行增高，含引用、图片预览和提示的外壳不超过窗口高度的 50%，超出后在框内滚动。点击 `＋` 可选命令或添加图片；仍支持 `/`、`#` 和粘贴图片。点击左侧 `@姓名` 或输入 `@` 可选择收件人，多选时显示首人和 `+N`，悬停可见完整名单。
 
 **拖入文件**：[`useComposerFiles.ts`](../../desktop/src/features/chat/useComposerFiles.ts) 将原生物理坐标换算为 CSS 像素，只处理输入框内的释放。收件人有效、空稿且暂存期间草稿与目标未变才直接发送，否则仅加入草稿。切换会话、工作区或房间后不接收旧结果。每次最多添加 12 个文件，每条消息至多 12 个附件；按 URI 与内容哈希去重，超限则整批不加入。选取或粘贴图片、回答问题时添加图片均不会自动发送，暂存期间的输入仍保留。图片先暂存为 `AttachmentRef`；普通文件（含拖入的文本文件）由 [`attachment.stageFile`](../../desktop/bridge/media/dropped-files.mjs) 按会话/工作区处理，正文逐行加入 `文件：相对路径`。工作区内直接引用，外部复制至 `.clawminions-uploads/`（目录内 `.gitignore` 忽略所有内容，副本保留以供后续读取）。普通文件限 16 MiB，拒绝目录、链接、隐藏路径、保留目录及命中私密规则的文件；不通过 LAN 传入本机路径。
 
 **收件人**：气泡收件人标签及内嵌头像使用明显的圆角矩形。气泡标签通过 `RecipientActivity` 读取当前 `memberActivity`，历史气泡不需重新构建。`ChatComposer` 选择整行或 Enter 单选收起，点击勾选框、右键或 Space 连续切换（输入 `@` 时用 Ctrl+Space），Esc 收起。输入或粘贴 `@` 前缀后即时展示目标，手选优先，不在提交时二次解析。默认对象已勾选；收件人随草稿保留，空选或含退役对象时需重选。用户发信可以建立直接联系，但不会解除成员对同伴的等待。提交拒绝不清空草稿，提交成功按定向归位偏好处理。聚焦输入时仅显示 `.inbar` 外框。
+
+**回复**：「我的消息」启用自动跟随后，默认收件人取最近明确发给 `user` 的消息发送者（跳过已退役成员），无匹配时回退领队。内部通信、通知和提问不改变默认收件人；开始起草或手选后，来信不改投。「我的消息」和「团队群聊」的普通消息可直接回复发送者，保留草稿正文和附件、清除旧引用；「引用回复」则带上所选摘要。
 
 **未读**：实时房间只在窗口和聊天面板均可见、连接就绪、未筛选且跟随底部时推进已读位置。`ChatPane` 检查页面可见性与阅读位置，`App.markRoomRead` 通过既有 `chatCovered` 门禁拒绝聊天被产物专注阅读、会话浮层或窄屏产物面板遮挡时的写入；返回聊天后恢复。上翻或查找历史期间收到的消息，切换房间后仍保留未读；跳到底部与成员栏使用同一来信计数。
 

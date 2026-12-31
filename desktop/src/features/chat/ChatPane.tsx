@@ -6,7 +6,8 @@ import { resolveMemberVisual } from '@claw-web/lib/avatars';
 import { buildRoomFeed, countRoomUnread, resolveRoomMemberId, type MessageFilter } from '@claw-web/lib/chatModel';
 import { ChatComposer, type ComposerHandle, type Draft, type Recipient } from './ChatComposer';
 import { actorLabel, memberStatusText, uiTerm } from '@claw-web/lib/format';
-import { buildLiveConversation } from './LiveRoom';
+import { buildLiveConversation, feedEntryKey } from './LiveRoom';
+import { useEarlierMessages } from './useEarlierMessages';
 import { RoomShell } from './RoomShell';
 import { FrozenFeedChunk, LiveTailChunk } from './FeedChunks';
 import { getActiveWordConfig } from '@claw-web/lib/format';
@@ -132,18 +133,18 @@ function ChatRoom(
     });
   }, [view, revision, rId, activeProfile]);
 
-  const liveFeedEntries = useMemo(
-    () =>
-      buildRoomFeed(view, safeLiveRoom, {
-        showTraces: !inbox && showTraces,
-        showSystem: inbox ? Boolean(searchQuery.trim()) : showSystem,
-        memberFilter: teamMemberFilter,
-        pairFilter: group ? pairFilter : null,
-        searchQuery,
-        typeFilter,
-      }),
-    [view, revision, safeLiveRoom, inbox, group, showTraces, showSystem, teamMemberFilter, pairFilter, searchQuery, typeFilter],
-  );
+  const projectRoom = () => buildRoomFeed(view, safeLiveRoom, {
+    showTraces: !inbox && showTraces,
+    showSystem: inbox ? Boolean(searchQuery.trim()) : showSystem,
+    memberFilter: teamMemberFilter,
+    pairFilter: group ? pairFilter : null,
+    searchQuery,
+    typeFilter,
+  });
+  const liveFeedEntries = useMemo(projectRoom, [
+    view, view.items, revision, safeLiveRoom, inbox, group, showTraces, showSystem,
+    teamMemberFilter, pairFilter, searchQuery, typeFilter,
+  ]);
 
   const toggleTrace = (traceKey: string) =>
     setExpandedTraces((prev) => ({ ...prev, [traceKey]: !prev[traceKey] }));
@@ -238,6 +239,14 @@ function ChatRoom(
   }
   const filterKey = `${teamMemberFilter}:${tracesEnabled}:${typeFilter}:${pairFilter ? `${pairFilter[0]}-${pairFilter[1]}` : ''}`;
   const history = useRoomHistory(saved, conversation.keys, searchQuery.trim(), filterKey, revision);
+  const earlier = useEarlierMessages(props, () => {
+    const next = projectRoom();
+    const firstKey = conversation.keys[0];
+    // A broadcast split across pages takes the earlier recipient's key when reunited.
+    const merged = firstKey && next.find(entry => entry.kind === 'item' &&
+      entry.mergedSeqs?.some(seq => `it_${seq}` === firstKey) && feedEntryKey(entry) !== firstKey);
+    return history.revealEarlier(next.map(feedEntryKey), merged ? feedEntryKey(merged) : undefined);
+  });
   const latestSeq = view.items.at(-1)?.seq ?? -1;
   const canMarkRead = room === activeRoom && !disconnected && !switchingSession &&
     !history.away && !searchQuery.trim() && !teamMemberFilter && !typeFilter && !pairFilter;
@@ -249,7 +258,13 @@ function ChatRoom(
     return () => document.removeEventListener('visibilitychange', markVisible);
   }, [activeRoom, canMarkRead, latestSeq, seenSeq, onRead]);
   scroll.current = history.scrollToBottom;
-  jumpRef.current = history.jumpTo;
+  // A quote can refer to a recipient-specific row grouped into a broadcast in this room.
+  jumpRef.current = (key) => {
+    const row = liveFeedEntries.find(entry => feedEntryKey(entry) === key ||
+      (entry.kind === 'item' && entry.mergedSeqs?.some(seq => `it_${seq}` === key)));
+    if (row) history.jumpTo(feedEntryKey(row));
+    else onErrorToast?.('原消息不在当前列表，请检查房间或筛选条件。');
+  };
 
   function changeSearch(value: string) {
     history.beforeSearch();
@@ -329,9 +344,10 @@ function ChatRoom(
       onScroll={history.handleScroll}
       scrollToBottom={scrollToBottom}
       away={history.away}
-      unread={history.away ? countRoomUnread(view, activeRoom, seenSeq) : history.unread}
+      unread={history.away ? countRoomUnread(view, activeRoom, seenSeq) : 0}
       start={history.start}
       end={history.end}
+      earlier={earlier}
       onLoadOlder={history.loadOlder}
       onLoadNewer={history.loadNewer}
       match={history.index}

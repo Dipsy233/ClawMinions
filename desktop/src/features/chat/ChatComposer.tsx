@@ -54,8 +54,7 @@ export interface Draft {
 }
 
 export interface ComposerHandle {
-  mention: (id: string) => void;
-  quoteReply: (ref: ReplyQuoteRef, targetId: string | undefined) => void;
+  reply: (targetId: string | undefined, quote?: ReplyQuoteRef) => void;
   forwardAttachments: (items: AttachmentRef[], workspace: string | undefined) => void;
 }
 
@@ -389,13 +388,13 @@ export function ChatComposer({
     });
   }
 
-  function quoteReply(replyRef: ReplyQuoteRef, targetId: string | undefined) {
+  function reply(targetId: string | undefined, quote?: ReplyQuoteRef) {
     if (sending) return;
     const cur = draftRef.current ?? { text: '' };
     setPicker('dismissed');
     onDraft({
       ...cur,
-      replyTo: replyRef,
+      replyTo: quote,
       ...(recipients && targetId ? { targetIds: [targetId], autoTarget: false } : {}),
     });
     requestAnimationFrame(() => input.current?.focus());
@@ -414,7 +413,7 @@ export function ChatComposer({
     addFiles(items, [], false);
   }
 
-  useImperativeHandle(ref, () => ({ mention: selectMember, quoteReply, forwardAttachments }));
+  useImperativeHandle(ref, () => ({ reply, forwardAttachments }));
 
   async function pickCommand(item: SlashSuggestion, complete = false) {
     if (sending) return;

@@ -23,6 +23,16 @@ import type {
   RunSnapshotPayload,
 } from './types';
 
+/** The reducer can trim the old prefix or remove a draft while appending a real delivery. */
+function alertNewRows(view: RunView, firstSeq: number): void {
+  if (view.seq <= firstSeq) return;
+  let start = view.items.length;
+  while (start > 0 && view.items[start - 1]!.seq >= firstSeq) start--;
+  const added = view.items.slice(start);
+  if (added.some(isIncomingDmAlert)) playDmChime();
+  maybeNotifyBackgroundAlert(view, added);
+}
+
 const isIncomingDmAlert = (item: ConvItem): boolean =>
   item.kind === 'ask' ||
   item.kind === 'notify' ||
@@ -271,7 +281,7 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
       ) {
         return;
       }
-      const prevItemCount = viewRef.current.items.length;
+      const firstSeq = viewRef.current.seq;
       for (const ev of frameMsg.events) {
         reduce(viewRef.current, ev, pricesRef.current);
       }
@@ -282,11 +292,7 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
             : -1;
         setReplayFloorSeq((prev) => Math.max(prev, maxSeq));
       } else {
-        const added = viewRef.current.items.slice(prevItemCount);
-        if (added.some(isIncomingDmAlert)) {
-          playDmChime();
-        }
-        maybeNotifyBackgroundAlert(viewRef.current, added);
+        alertNewRows(viewRef.current, firstSeq);
       }
       scheduleViewFlush();
     } else if (frameMsg.type === 'event') {
@@ -327,7 +333,7 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
         return;
       }
 
-      const prevItemCount = viewRef.current.items.length;
+      const firstSeq = viewRef.current.seq;
       reduce(viewRef.current, frameMsg.event, pricesRef.current);
       if (frameMsg.replay) {
         const maxSeq =
@@ -336,11 +342,7 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
             : -1;
         setReplayFloorSeq((prev) => Math.max(prev, maxSeq));
       } else {
-        const added = viewRef.current.items.slice(prevItemCount);
-        if (added.some(isIncomingDmAlert)) {
-          playDmChime();
-        }
-        maybeNotifyBackgroundAlert(viewRef.current, added);
+        alertNewRows(viewRef.current, firstSeq);
       }
       const isStreamingDelta =
         frameMsg.event.type === 'model.delta' ||

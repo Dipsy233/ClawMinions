@@ -45,6 +45,47 @@ test('target and mailbox hint match in team, DM and member rooms; stale directed
   assert.equal(mobileDelivery(view, 'team', 'b', false).targetId, 'b');
 });
 
+test('only a blank inbox draft can follow new explicit mail; manual recipients outlive the lock', () => {
+  const view = collaboration();
+  const key = buildMobileDraftKey('run', 'dm', 'follow');
+  const mail = { seq: 1, at: 1, kind: 'msg' as const, text: 'hi', from: 'a', to: 'user' };
+  view.items.push(mail, { ...mail, seq: 2, from: 'b', to: 'a' }, { ...mail, seq: 3, kind: 'notify', from: 'b' },
+    { ...mail, seq: 4, kind: 'ask', from: 'b' });
+  const automatic = mobileDelivery(view, 'dm', '', true);
+  assert.equal(automatic.targetId, 'a');
+  assert.equal(mobileDelivery(view, 'dm', '', false).defaultId, 'root');
+  assert.equal(mobileDelivery(view, 'dm', '', true, 'root').targetId, undefined);
+  assert.equal(mobileDelivery(view, 'dm', 'root', true).targetId, 'root');
+  assert.equal(mobileDelivery(view, 'team', '', true).defaultId, 'root');
+  updateMobileDraft(key, { text: 'for A' }, automatic.defaultId);
+  view.items.push({ ...mail, seq: 5, from: 'b' });
+  const next = mobileDelivery(view, 'dm', '', true);
+  assert.equal(next.targetId, 'b');
+  updateMobileDraft(key, { text: 'still for A' }, next.defaultId);
+  updateMobileDraft(key, draft => {
+    assert.equal(draft.recipientAtStart, 'a');
+    assert.equal(mobileDelivery(view, 'dm', '', true, draft.recipientAtStart).targetId, 'a');
+    return { ...draft, text: '' };
+  });
+  updateMobileDraft(key, { preparing: true }, next.defaultId);
+  updateMobileDraft(key, draft => {
+    assert.equal(draft.recipientAtStart, 'b');
+    return { ...draft, text: 'explicit', preparing: false, targetId: 'a' };
+  });
+  beginMobileDraftSend(key, false)!(true);
+  updateMobileDraft(key, draft => {
+    assert.equal(draft.targetId, 'a');
+    assert.equal(draft.recipientAtStart, undefined);
+    return { ...draft, text: 'again' };
+  });
+  beginMobileDraftSend(key, true)!(true);
+  updateMobileDraft(key, draft => {
+    assert.equal(draft.targetId, undefined);
+    assert.equal(draft.recipientAtStart, undefined);
+    return draft;
+  });
+});
+
 test('answer destinations and pre-upload submission identity track merged senders and session, not only text', () => {
   const view = collaboration();
   const normal = submissionKey(view, 'pc');

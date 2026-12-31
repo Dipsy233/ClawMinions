@@ -175,6 +175,9 @@
 }
 .chat-filter-tags button:hover { color: var(--fg); }
 
+.chat-search-bar:has(.load-history) { flex-wrap: wrap; }
+.chat-search-bar .load-history { padding: 4px 6px; white-space: nowrap; }
+
 .chat-search-bar input {
   flex: 1;
   min-width: 0;

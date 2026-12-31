@@ -23,6 +23,7 @@ export interface ChatPaneProps {
   revision: number;
   seenSeq: number;
   onRead: (room: string, seq: number) => void;
+  onHistoryChange?: () => void;
   disconnected: boolean;
   bridgePhase?: import('../../bridge/bridgeSession').BridgePhase;
   bridgeError?: string | null;

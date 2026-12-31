@@ -14,6 +14,7 @@ import {
   memberToRoomId,
   parseLeadingReplyQuote,
   quoteExcerpt,
+  quoteRefSeq,
   type FeedEntry,
   type ReplyQuoteRef,
 } from '@claw-web/lib/chatModel';
@@ -30,6 +31,8 @@ import { AttachmentImage, AttachmentTextPreview, MobileAttachmentCards, type Lig
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 
 const BADGE_LABEL: Partial<Record<ConvItem['kind'], string>> = {
+  ask: '提问',
+  notify: '通知',
   private: '私有草稿 · 未发送',
   warn: '警告',
   err: '错误',
@@ -61,7 +64,7 @@ function TraceRow({ view, item, identities }: { view: RunView; item: ConvItem; i
     </>
   );
   return (
-    <div className={`trace-item is-${status} ${hasDetails && open ? 'is-open' : ''}`}>
+    <div data-msg-seq={item.seq} className={`trace-item is-${status} ${hasDetails && open ? 'is-open' : ''}`}>
       {hasDetails ? (
         <button type="button" className="trace-trigger" onClick={() => setOpen(v => !v)} aria-expanded={open}>
           {summary}
@@ -90,6 +93,7 @@ function MessageItem({
   onPreviewGallery,
   onClickMember,
   onQuoteReply,
+  onDirectReply,
   onJumpToQuoteSeq,
 }: {
   view: RunView;
@@ -103,6 +107,7 @@ function MessageItem({
   onPreviewGallery: (items: LightboxGalleryItem[], startIndex: number) => void;
   onClickMember: (room: ChatRoomId) => void;
   onQuoteReply?: (quote: ReplyQuoteRef) => void;
+  onDirectReply?: (senderId: string) => void;
   onJumpToQuoteSeq?: (seq: number) => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -122,7 +127,7 @@ function MessageItem({
   const senderRoom = !isUser ? (memberToRoomId(item.from, rId) as ChatRoomId | undefined) : undefined;
   const recipientIds = mergedTo?.length
     ? mergedTo
-    : item.to && item.to !== 'user' ? [item.to] : [];
+    : item.to ? [item.to] : [];
   const quoteIdentity = parsedQuote.quote
     ? findIdentityById(identities, parsedQuote.quote.senderName) ?? findIdentityByName(identities, parsedQuote.quote.senderName)
     : undefined;
@@ -130,7 +135,7 @@ function MessageItem({
 
   if (item.kind === 'sys') {
     return (
-      <div className="sys-pill-row">
+      <div data-msg-seq={item.seq} className="sys-pill-row">
         {rawText || '系统更新'}
       </div>
     );
@@ -153,7 +158,7 @@ function MessageItem({
     const senderName = isUser ? actorLabel(view, 'user') : actorLabel(view, item.from);
     const excerpt = quoteExcerpt(bodyText, item.attachments);
     onQuoteReply({
-      seq: item.seq,
+      seq: quoteRefSeq(item),
       senderId: isUser ? 'user' : item.from,
       senderHandle: isUser ? undefined : senderMember?.name,
       senderName,
@@ -193,9 +198,10 @@ function MessageItem({
         </div>
       )}
 
-      <div className="msg-col">
+      <div className={`msg-col${item.attachments?.length ? ' has-attachments' : ''}`}>
         {!grouped && (
           <div className="msg-meta">
+            {isUser && <span>{actorLabel(view, 'user')}</span>}
             {!isUser && senderIdentity && (
               <IdentityTag
                 identity={senderIdentity}
@@ -212,12 +218,13 @@ function MessageItem({
                   {recipientIds.map((toId) => {
                     const identity = findIdentityById(identities, toId)
                       ?? makeIdentity(toId, actorLabel(view, toId));
-                    const room = memberToRoomId(toId, rId) as ChatRoomId | undefined;
+                    const room = (toId === 'user' ? 'dm' : memberToRoomId(toId, rId)) as ChatRoomId | undefined;
                     return (
                       <IdentityTag
                         key={toId}
                         identity={identity}
                         className="msg-to-chip"
+                        showAt={toId === 'user'}
                         onClick={room ? () => onClickMember(room) : undefined}
                         title={room ? `进入 ${identity.label} 聊天` : undefined}
                       />
@@ -231,7 +238,7 @@ function MessageItem({
           </div>
         )}
 
-        <div className={`msg-bubble ${isLong && !expanded ? 'is-clamped' : ''}`}>
+        <div className={`msg-bubble ${isLong && !expanded ? 'is-clamped' : ''} ${item.attachments?.length ? 'has-attachments' : ''}`}>
           {parsedQuote.quote && (
             <button
               type="button"
@@ -251,27 +258,30 @@ function MessageItem({
               <span>{parsedQuote.quote.excerpt}</span>
             </button>
           )}
-          <div className="msg-bubble-content">
-            {bodyText ? (
-              isUser
+          {bodyText && (
+            <div className="msg-bubble-content">
+              {isUser
                 ? <div className="msg-plain"><MentionText text={bodyText} identities={identities} /></div>
-                : <MarkdownText text={bodyText} mentions={identities} />
-            ) : null}
-            {item.attachments && item.attachments.length > 0 && (
-              <MobileAttachmentCards
-                key={JSON.stringify([attachmentLoader.scope, item.attachments.map(attachmentVersion)])}
-                attachments={item.attachments}
-                loader={attachmentLoader}
-                onPreviewGallery={onPreviewGallery}
-              />
-            )}
-          </div>
-
-
+                : <MarkdownText text={bodyText} mentions={identities} />}
+            </div>
+          )}
+          {item.attachments && item.attachments.length > 0 && (
+            <MobileAttachmentCards
+              key={JSON.stringify([attachmentLoader.scope, item.attachments.map(attachmentVersion)])}
+              attachments={item.attachments}
+              loader={attachmentLoader}
+              onPreviewGallery={onPreviewGallery}
+            />
+          )}
           <div className="msg-bubble-foot">
             {isLong && (
               <button type="button" className="bubble-mini-btn" onClick={() => setExpanded(v => !v)}>
                 {expanded ? '收起' : '展开全文'}
+              </button>
+            )}
+            {item.kind === 'msg' && recipientIds.includes('user') && onDirectReply && senderMember && senderMember.status !== 'retired' && (
+              <button type="button" className="bubble-mini-btn" onClick={() => onDirectReply(senderMember.id)} aria-label={`回复 @${actorLabel(view, senderMember.id)}`}>
+                回复
               </button>
             )}
             {item.kind !== 'private' && onQuoteReply && (bodyText || (item.attachments?.length ?? 0) > 0) && (
@@ -301,7 +311,13 @@ function MessageItem({
 export interface ChatFeedProps {
   view: RunView;
   entries: FeedEntry[];
-  limit: number;
+  hasOlder: boolean;
+  newer: number;
+  historyLoading: boolean;
+  historyError: string;
+  dismissHistoryError: () => void;
+  onJumpToQuoteSeq: (ref: number) => void;
+  onLoadNewer: () => void;
   filtered: boolean;
   draftKey: string;
   expandedGroups: Record<string, boolean>;
@@ -317,12 +333,19 @@ export interface ChatFeedProps {
   onSwitchRoom: (room: ChatRoomId) => void;
   onScrollToBottom: () => void;
   onQuoteReply?: (quote: ReplyQuoteRef) => void;
+  onDirectReply?: (senderId: string) => void;
 }
 
 export function ChatFeed({
   view,
   entries,
-  limit,
+  hasOlder,
+  newer,
+  historyLoading,
+  historyError,
+  dismissHistoryError,
+  onJumpToQuoteSeq,
+  onLoadNewer,
   filtered,
   draftKey,
   expandedGroups,
@@ -338,6 +361,7 @@ export function ChatFeed({
   onSwitchRoom,
   onScrollToBottom,
   onQuoteReply,
+  onDirectReply,
 }: ChatFeedProps) {
   const [lightbox, setLightbox] = useState<{ items: LightboxGalleryItem[]; index: number; zoom: number } | null>(null);
   const pinchDistRef = useRef<number | null>(null);
@@ -365,16 +389,7 @@ export function ChatFeed({
     };
   }, [lightboxOpen]);
 
-  function handleJumpToQuoteSeq(targetSeq: number) {
-    const el = feedRef.current?.querySelector(`[data-msg-seq="${targetSeq}"]`) as HTMLElement | null;
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      el.classList.add('is-quote-flash');
-      setTimeout(() => el.classList.remove('is-quote-flash'), 1200);
-    }
-  }
-
-  const visible = entries.slice(-limit);
+  const visible = entries;
   const renderedRows: ReactNode[] = [];
   const identities = getViewIdentities(view);
   const isCompletedTrace = (entry: FeedEntry | undefined) =>
@@ -393,7 +408,7 @@ export function ChatFeed({
         const isOpen = Boolean(expandedGroups[groupKey]);
         const actorNames = [...new Set(batch.map(it => actorLabel(view, it.from)))].join('、');
         renderedRows.push(
-          <div key={groupKey} className={`trace-group ${isOpen ? 'is-open' : ''}`}>
+          <div key={groupKey} data-msg-seq={entry.item.seq} className={`trace-group ${isOpen ? 'is-open' : ''}`}>
             <button
               type="button"
               className="trace-group-toggle"
@@ -419,7 +434,7 @@ export function ChatFeed({
 
     if (entry.kind === 'team_join') {
       renderedRows.push(
-        <div key={entry.key} className="sys-pill-row">
+        <div key={entry.key} data-msg-seq={entry.seq} className="sys-pill-row">
           {entry.memberIds.map((id, idx) => {
             const identity = findIdentityById(identities, id) ?? makeIdentity(id, actorLabel(view, id));
             return (
@@ -468,7 +483,8 @@ export function ChatFeed({
         onPreviewGallery={(items, startIndex) => setLightbox({ items, index: startIndex, zoom: 1 })}
         onClickMember={onSwitchRoom}
         onQuoteReply={onQuoteReply}
-        onJumpToQuoteSeq={handleJumpToQuoteSeq}
+        onDirectReply={onDirectReply}
+        onJumpToQuoteSeq={onJumpToQuoteSeq}
       />,
     );
     prevMsg = item.kind === 'sys' ? null : item;
@@ -479,6 +495,12 @@ export function ChatFeed({
 
   return (
     <div className="chat-feed-wrap">
+      {historyError && (
+        <div className="history-error" role="alert">
+          <span>{historyError}</span>
+          <button type="button" aria-label="关闭提示" onClick={dismissHistoryError}><Icon name="x" className="ico-xs" /></button>
+        </div>
+      )}
       <div
         ref={feedRef}
         className="chat-feed"
@@ -489,9 +511,9 @@ export function ChatFeed({
           if (e.deltaY < 0) onUserDetach?.();
         }}
       >
-        {entries.length > limit && (
-          <button type="button" className="load-older-btn" onClick={onLoadOlder}>
-            加载更早消息（还有 {entries.length - limit} 条）
+        {hasOlder && (
+          <button type="button" className="load-older-btn" disabled={historyLoading} onClick={onLoadOlder}>
+            {historyLoading ? '正在加载…' : '加载更早消息'}
           </button>
         )}
 
@@ -508,9 +530,14 @@ export function ChatFeed({
         ) : (
           renderedRows
         )}
+        {newer > 0 && (
+          <button type="button" className="load-older-btn" disabled={historyLoading} onClick={onLoadNewer}>
+            加载较新消息（还有 {newer} 条）
+          </button>
+        )}
       </div>
 
-      {!atBottom && !filtered && entries.length > 0 && (
+      {!atBottom && entries.length > 0 && (
         <div className="chat-float-stack">
           <button
             type="button"

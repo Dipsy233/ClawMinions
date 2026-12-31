@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getAskerIds, hydrateFromState, initialView, reduce, type RawEvent } from '../../../src/presentation/view/index.js';
+import {
+  getAskerIds, historyBeforeSeq, hydrateFromState, initialView, prependChatHistory, reduce, type RawEvent,
+} from '../../../src/presentation/view/index.js';
 
 test('peer mailbox messages are present in history and visible in team/member rooms, not DM', () => {
   const view = initialView();
@@ -141,4 +143,91 @@ test('conversation history stays bounded and snapshot hydration preserves the la
   assert.ok(restored.items.length >= 4000 && restored.items.length <= 4256);
   assert.equal(restored.items[0]?.messageId, `id-${5000 - restored.items.length}`);
   assert.equal(restored.items.at(-1)?.messageId, 'id-4999');
+});
+
+test('any page boundary preserves the same goal, broadcasts, repeated mail, mirrors and attachments as full replay', () => {
+  const attachments = [{ id: 'report', uri: 'a.txt', name: 'a.txt', mime: 'text/plain', kind: 'workspace', bytes: 20 }];
+  const events: RawEvent[] = [
+    { type: 'runtime.start', minionId: 'root', data: { goal: '[Attachments]' } },
+    { type: 'mailbox.send', minionId: 'user', data: { to: 'root', content: '[Attachments]', messageId: '1', attachments } },
+    { type: 'mailbox.send', minionId: 'a', data: { to: 'user', content: 'same', messageId: '2', attachments } },
+    { type: 'user.message', minionId: 'a', data: { content: 'same', messageId: '2' } },
+    { type: 'mailbox.send', minionId: 'a', data: { to: 'user', content: 'same', messageId: '3', attachments } },
+    { type: 'user.message', minionId: 'a', data: { content: 'same', messageId: '3', attachments } },
+    { type: 'user.question', minionId: 'a', data: { question: 'A?' } },
+    { type: 'user.question', minionId: 'b', data: { question: 'B?' } },
+    { type: 'mailbox.send', minionId: 'user', data: { to: 'a', content: 'ok', messageId: '4' } },
+    { type: 'mailbox.send', minionId: 'user', data: { to: 'b', content: 'ok', messageId: '5' } },
+    { type: 'user.resume', minionId: 'a', data: { answer: 'ok', recipients: ['a', 'b'] } },
+    { type: 'mailbox.send', minionId: 'user', data: { to: 'b', content: 'ok', messageId: '6' } },
+    { type: 'mailbox.send', minionId: 'a', data: { to: 'user', content: 'legacy' } },
+    { type: 'user.message', minionId: 'a', data: { content: 'legacy' } },
+    { type: 'user.notify', minionId: 'a', data: { message: 'done' } },
+  ];
+  events.forEach((event, i) => { event.seq = i + 1; });
+  const full = initialView();
+  for (const event of events) reduce(full, event);
+  const rows = (v: typeof full) => v.items.map(({ seq, at, ...row }) => row);
+  assert.deepEqual(full.items.map(row => row.sourceSeq), [2, 3, 5, 7, 8, 9, 10, 12, 13, 15]);
+  assert.equal(full.items[0]?.text, '');
+  for (let size = 1; size < events.length; size++) {
+    const view = initialView();
+    reduce(view, events.at(-1)!);
+    const live = view.items[0]!;
+    for (let end = events.length - 1; end > 0; end -= size) {
+      const page = events.slice(Math.max(end - size, 0), end);
+      assert.equal(historyBeforeSeq(view), end + 1);
+      assert.ok(prependChatHistory(view, { events: page, hasMore: end > size }, end + 1));
+    }
+    assert.equal(historyBeforeSeq(view), undefined);
+    assert.equal(view.seq, 1);
+    assert.equal(view.items.at(-1), live);
+    assert.deepEqual(rows(view), rows(full), `page size ${size}`);
+  }
+});
+
+test('prepending is isolated from live status, pending questions and snapshot mail; invalid and stale pages are atomic', () => {
+  const view = initialView();
+  reduce(view, { type: 'user.question', runId: 'now', seq: 100, minionId: 'a', data: { question: 'new?' } });
+  const state = { userMessages: [{ id: 'hi', from: 'a', content: 'hello', attachments: [{ id: 'note', uri: 'note.txt', mime: 'text/plain' }] }] };
+  hydrateFromState(view, state);
+  const snapshot = structuredClone(view);
+  const question = { type: 'user.question', seq: 50, minionId: 'past', data: { question: 'old?' } };
+  for (const events of [[], [question, { ...question, seq: 39 }], [{ ...question, runId: 'other' }], [{ ...question, seq: 100 }]]) {
+    assert.equal(prependChatHistory(view, { events, hasMore: true }, 100), false);
+    assert.deepEqual(view, snapshot);
+  }
+  const page = { events: [question, { type: 'user.message', seq: 60, minionId: 'a', data: { messageId: 'hi', content: 'hello' } }], hasMore: true };
+  assert.ok(prependChatHistory(view, page, 100));
+  assert.equal(prependChatHistory(view, page, 100), false);
+  hydrateFromState(view, state);
+  assert.deepEqual(view.items.map(it => [it.seq, it.text]), [[-2, 'old?'], [-1, 'hello'], [0, 'new?']]);
+  assert.equal(view.items[1]?.sourceSeq, 60);
+  assert.equal(view.items[1]?.attachments?.[0]?.id, 'note');
+  assert.deepEqual(view.members, snapshot.members);
+  assert.deepEqual(view.question, snapshot.question);
+  assert.equal(view.status, 'waiting');
+  assert.equal(view.seq, snapshot.seq);
+  assert.ok(prependChatHistory(view, { events: [], hasMore: false }, 50));
+  assert.equal(historyBeforeSeq(view), undefined);
+});
+
+test('a trimmed prefix can be paged all the way to the first message, even as new events continue to arrive', () => {
+  const view = initialView();
+  const event = (seq: number): RawEvent => ({ seq, type: 'mailbox.send', minionId: 'a', data: { to: 'user', content: `mail-${seq}` } });
+  for (let seq = 1; seq <= 4257; seq++) reduce(view, event(seq));
+  assert.equal(view.items[0]?.sourceSeq, 257);
+  assert.equal(historyBeforeSeq(view), 257);
+  assert.ok(prependChatHistory(view, { events: Array.from({ length: 200 }, (_, i) => event(i + 57)), hasMore: true }, 257));
+  for (let seq = 4258; seq <= 4800; seq++) reduce(view, event(seq));
+  assert.equal(historyBeforeSeq(view), 57);
+  assert.ok(prependChatHistory(view, { events: Array.from({ length: 56 }, (_, i) => event(i + 1)), hasMore: false }, 57));
+  assert.equal(historyBeforeSeq(view), undefined);
+  assert.equal(view.items.length, 4800);
+  assert.ok(view.items.every((row, i) => row.sourceSeq === i + 1));
+  assert.equal(view.seq, 4800);
+  for (let seq = 4801; seq <= 10000; seq++) reduce(view, { seq, type: 'model.message', minionId: 'a', data: { content: 'private' } });
+  assert.equal(view.items[0]?.text, 'mail-1');
+  assert.equal(view.items[4799]?.text, 'mail-4800');
+  assert.ok(view.items.length <= 4800 + 4256, 'tools and model output are not pinned');
 });

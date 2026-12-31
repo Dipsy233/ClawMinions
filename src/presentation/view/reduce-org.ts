@@ -41,6 +41,7 @@ export function handleMailboxSend(ctx: ReduceContext): void {
   const attachments = parseAttachments(d.attachments);
   const existing = messageId && v.items.findLast(it => it.messageId === messageId);
   if (existing) {
+    existing.sourceSeq ??= e.seq;
     backfillAttachments(v, existing, attachments);
     return;
   }
@@ -79,8 +80,15 @@ export function handleMailboxSend(ctx: ReduceContext): void {
       if (!v.goal && raw) v.goal = raw;
       // runtime.start/spawn can project the initial goal just before its mailbox event.
       const goal = v.items.findLast(it => it.kind === 'user');
-      if (goal && !goal.messageId && goal.text === content && goal.to === to && sameAttachments(goal.attachments, attachments)) {
+      if (goal?.pendingGoal && goal.to === to && attachmentBody(goal.text, attachments) === content
+        && (!goal.attachments?.length || sameAttachments(goal.attachments, attachments))) {
+        delete goal.pendingGoal;
         goal.messageId = messageId;
+        if (e.seq) {
+          goal.mirrorSeq = goal.sourceSeq;
+          goal.sourceSeq = e.seq;
+        }
+        backfillAttachments(v, goal, attachments);
       } else {
         push('user', content, { from: 'user', to, messageId, ...(attachments.length ? { attachments } : {}) });
       }

@@ -34,6 +34,7 @@ export function handleRuntimeStart(ctx: ReduceContext): void {
     // Their actual user inputs arrive via mailbox.send.
     if (!d.continuedFromPhase) {
       push('user', attachmentBody(goal, startAttachments), {
+        pendingGoal: true,
         from: 'user',
         to: id,
         ...(startAttachments.length ? { attachments: startAttachments } : {}),
@@ -90,7 +91,7 @@ export function handleMinionSpawn(ctx: ReduceContext): void {
     if (!v.goal) v.goal = goal;
     const lastUser = v.items.findLast(it => it.kind === 'user');
     if (!lastUser || lastUser.text !== attachmentBody(goal, lastUser.attachments)) {
-      push('user', goal, { from: 'user', to: id });
+      push('user', goal, { from: 'user', to: id, pendingGoal: true });
     }
   }
   if (v.status === 'idle') v.status = 'running';
@@ -386,10 +387,12 @@ export function handleUserResume(ctx: ReduceContext): void {
     if (!lastUser || lastUser.text !== ans || (lastUser.to && !recipients.includes(lastUser.to)) || !sameAttachments(lastUser.attachments, resumeAttachments)) {
       push('user', ans, {
         from: 'user',
-        to: prevAsker,
+        // If replay starts at the resume mirror, its nearest preceding send is the last recipient.
+        to: recipients.at(-1) ?? prevAsker,
+        mirrorSeq: ctx.e.seq,
         ...(resumeAttachments.length ? { attachments: resumeAttachments } : {}),
       });
-    }
+    } else if (ctx.e.seq) lastUser.mirrorSeq = ctx.e.seq;
   }
 }
 
@@ -403,10 +406,12 @@ export function handleUserMessage(ctx: ReduceContext): void {
   const last = messageId ? v.items.findLast(it => it.messageId === messageId) : v.items.at(-1);
   if (last?.kind === 'msg' && last.to === 'user' && (messageId || (last.from === from && last.text === content
     && (!last.attachments?.length || !attachments.length || sameAttachments(last.attachments, attachments))))) {
+    last.sourceSeq ??= ctx.e.seq;
+    last.mirrorSeq ??= ctx.e.seq;
     backfillAttachments(v, last, attachments);
     return;
   }
-  push('msg', content, { from, messageId, to: 'user', ...(attachments.length ? { attachments } : {}) });
+  push('msg', content, { from, messageId, mirrorSeq: ctx.e.seq, to: 'user', ...(attachments.length ? { attachments } : {}) });
 }
 
 export function handleRuntimeComplete({ v }: ReduceContext): void {

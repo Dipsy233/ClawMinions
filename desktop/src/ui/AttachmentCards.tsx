@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import type { AttachmentView } from '@claw-view';
 import { formatAttachmentBytes } from '@claw-web/lib/imageResize';
 import { isSupportedAttachment, previewAttachmentText } from '@claw-web/lib/attachments';
-import { previewKey, readPreview, type AttachmentRouting } from './attachmentPreview';
+import { forgetPreview, observePreview, previewKey, readPreview, type AttachmentRouting } from './attachmentPreview';
 import { Icon } from '@claw-web/components/Icons';
 
 interface Preview {
@@ -18,20 +18,25 @@ interface Preview {
 function useAttachmentPreview(att: AttachmentView, routing?: AttachmentRouting, enabled = true) {
   const key = previewKey(att, routing);
   const [preview, setPreview] = useState<Preview>();
-  const [attempt, setAttempt] = useState(0);
+  const current = preview?.key === key ? preview : undefined;
+  const failed = current?.failed;
   const fail = () => setPreview({ key, failed: true });
   const retry = () => {
+    forgetPreview(key); // The bridge may have returned bytes the browser couldn't decode.
     setPreview(undefined);
-    setAttempt(n => n + 1);
   };
 
   useEffect(() => {
-    if (!enabled) return;
+    if (failed) return; // Scrolling a failed card in and out must not trigger a retry loop.
+    if (!enabled) {
+      setPreview(undefined);
+      return;
+    }
     let cancelled = false;
     let ownedUrl: string | undefined;
     void (async () => {
       try {
-        const blob = await readPreview(att, routing, attempt > 0);
+        const blob = await readPreview(att, routing);
         if (cancelled) return;
         if (att.mime === 'text/plain') {
           const { text, truncated } = await previewAttachmentText(blob);
@@ -48,9 +53,29 @@ function useAttachmentPreview(att: AttachmentView, routing?: AttachmentRouting, 
       cancelled = true;
       if (ownedUrl) URL.revokeObjectURL(ownedUrl);
     };
-  }, [key, att.mime, routing?.sessionKey, enabled, attempt]);
+  }, [key, att.mime, routing?.sessionKey, enabled, failed]);
 
-  return { ...(preview?.key === key ? preview : {}), fail, retry };
+  return { ...(enabled ? current : undefined), fail, retry };
+}
+
+function attachmentLabel(attachment: AttachmentView) {
+  return attachment.name || attachment.uri.replace(/^attachment:\/\//, '');
+}
+
+function attachmentDetails(attachment: AttachmentView) {
+  const file = attachment.mime === 'text/plain';
+  const dims = attachment.width && attachment.height ? `${attachment.width}×${attachment.height}` : '';
+  const size = file || attachment.bytes > 0 ? formatAttachmentBytes(attachment.bytes) : '';
+  return [file ? '文本文件' : dims, size].filter(Boolean).join(' · ');
+}
+
+/** Ellipsize only the stem: a file's extension is often the important part. */
+function FileName({ label }: { label: string }) {
+  const suffix = /\.[a-z0-9]{1,10}$/i.exec(label);
+  return <span className="att-filename" title={label}>
+    <span>{suffix?.index ? label.slice(0, suffix.index) : label}</span>
+    {suffix?.index ? suffix[0] : null}
+  </span>;
 }
 
 const MIN_ZOOM = 0.25;
@@ -151,9 +176,8 @@ export function AttachmentLightbox({
     return () => window.removeEventListener('keydown', onKey);
   }, [canNavigate, list.length, onClose, onSelectIndex, safeIndex, isText]);
 
-  const label = current.name || current.uri.replace(/^attachment:\/\//, '');
-  const dims = current.width && current.height ? `${current.width}×${current.height}` : '';
-  const size = current.bytes > 0 ? formatAttachmentBytes(current.bytes) : '';
+  const label = attachmentLabel(current);
+  const details = attachmentDetails(current);
   const counter = list.length > 1 ? `${safeIndex + 1} / ${list.length}` : '';
 
   function handleWheel(e: React.WheelEvent<HTMLDivElement>) {
@@ -205,12 +229,10 @@ export function AttachmentLightbox({
       <div className="att-lightbox-panel" onClick={(e) => e.stopPropagation()}>
         <div className="att-lightbox-head">
           <div className="att-lightbox-title">
-            <strong>{label}</strong>
-            {(counter || dims || size) && (
-              <span>{[counter, dims, size].filter(Boolean).join(' · ')}</span>
-            )}
+            <strong><FileName label={label} /></strong>
+            {(counter || details) && <span>{[counter, details].filter(Boolean).join(' · ')}</span>}
           </div>
-          <div className="att-lightbox-tools att-lightbox-controls" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <div className="att-lightbox-tools att-lightbox-controls">
             {canNavigate && (
               <>
                 <button
@@ -233,7 +255,7 @@ export function AttachmentLightbox({
                 </button>
               </>
             )}
-            {!isText && <>
+            {!isText && !preview.failed && <>
               <button
                 type="button"
                 className="att-lightbox-btn att-lightbox-close"
@@ -272,14 +294,18 @@ export function AttachmentLightbox({
         </div>
         {preview.failed ? (
           <div className="att-lightbox-body">
-            <div role="alert">附件不可用或版本已变。 <button type="button" className="att-lightbox-btn" onClick={preview.retry}>重试</button></div>
+            <div role="alert" className="att-preview-error">
+              <Icon name="alert" />
+              附件不可用或版本已变。
+              <button type="button" className="att-lightbox-btn" onClick={preview.retry}>重试</button>
+            </div>
           </div>
         ) : isText ? (
-          <div className="att-text-body">
+          <div className="att-text-body" role="region" tabIndex={0} aria-label="文本预览">
             {preview.text === undefined ? <span role="status">正在加载文本…</span> : (
               <>
-                {preview.truncated && <div role="note">仅预览前 256 KiB</div>}
-                <pre>{preview.text || '（空文件）'}</pre>
+                {preview.truncated && <div role="note">仅预览前 256 KiB，转发时包含完整文件</div>}
+                {preview.text ? <pre>{preview.text}</pre> : <span role="status">（空文件）</span>}
               </>
             )}
           </div>
@@ -312,7 +338,7 @@ export function AttachmentLightbox({
                 }}
               />
             ) : (
-              <div className="d mono">正在加载图片…</div>
+              <div role="status" className="d mono">正在加载图片…</div>
             )}
           </div>
         )}
@@ -338,68 +364,52 @@ function AttachmentThumbCard({
   const [visible, setVisible] = useState(false);
   // A drawer may contain the entire history. Do not read those images up front.
   useEffect(() => {
-    if (isFile || !card.current) return;
-    if (typeof IntersectionObserver === 'undefined') return setVisible(true);
-    const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) {
-        setVisible(true);
-        observer.disconnect();
-      }
-    });
-    observer.observe(card.current);
-    return () => observer.disconnect();
+    if (!isFile && card.current) return observePreview(card.current, setVisible);
   }, [isFile]);
   const { url, failed, retry, fail } = useAttachmentPreview(attachment, routing, visible && !isFile);
-  const label = attachment.name || attachment.uri.replace(/^attachment:\/\//, '').slice(0, 20);
-  const dims = attachment.width && attachment.height ? `${attachment.width}×${attachment.height}` : '';
-  const size = attachment.bytes > 0 ? formatAttachmentBytes(attachment.bytes) : '';
-  const meta = supported ? [isFile ? '文本文件' : dims, size].filter(Boolean).join(' · ') : '不支持此格式或缺少版本';
-  const hasAspect = Boolean(attachment.width && attachment.height && attachment.width > 0 && attachment.height > 0);
-  const thumbStyle: React.CSSProperties | undefined = hasAspect
-    ? {
-        aspectRatio: `${attachment.width} / ${attachment.height}`,
-        height: 'auto',
-        minHeight: 72,
-        maxHeight: 168,
-      }
-    : undefined;
+  const label = attachmentLabel(attachment);
+  const meta = supported ? attachmentDetails(attachment) : '不支持此格式或缺少版本';
+  const action = !supported ? '' : failed ? '加载失败，点击重试' : isFile ? '预览文本' : '点击查看大图';
+  const summary = [label, meta, attachment.caption, action].filter(Boolean).join('\n');
 
   return (
     <button
       type="button"
       ref={card}
       disabled={!supported}
-      className={`msg-att-card ${isFile ? 'is-file' : !url && !failed ? 'is-loading-skeleton' : ''}`}
+      className={`msg-att-card ${isFile ? 'is-file' : failed ? 'is-failed' : 'is-image'}`}
       onClick={(e) => {
         e.stopPropagation();
         if (failed) retry();
         else onOpen();
       }}
-      title={supported ? `${label}${meta ? ` (${meta})` : ''} — ${failed ? '点击重试' : isFile ? '预览文本' : '点击查看大图'}` : `${label} — ${meta}`}
+      title={summary}
+      aria-label={summary}
     >
       {isFile ? <Icon name="file" /> : (
-        <div className="msg-att-thumb" style={thumbStyle}>
+        <span className="msg-att-thumb">
           {url ? (
             <img
               src={url}
               onError={fail}
               alt={label}
-              loading="lazy"
+              decoding="async"
               width={attachment.width}
               height={attachment.height}
             />
           ) : (
-            <div className="msg-att-placeholder">
-              <Icon name="image" />
-              <span>{failed ? '加载失败，点击重试' : '图片'}</span>
-            </div>
+            <span className="msg-att-placeholder">
+              <Icon name={failed ? 'refresh' : 'image'} />
+              {failed ? action : '正在加载…'}
+            </span>
           )}
-        </div>
+        </span>
       )}
-      <div className="msg-att-info">
-        <span className="msg-att-name">{label}</span>
+      <span className="msg-att-info">
+        <span className="msg-att-name"><FileName label={label} /></span>
         {meta && <span className="msg-att-meta">{meta}</span>}
-      </div>
+        {attachment.caption && <span className="msg-att-caption">{attachment.caption}</span>}
+      </span>
     </button>
   );
 }
@@ -414,19 +424,24 @@ export function MessageAttachments({
   const [active, setActive] = useState<string>();
   if (!attachments || attachments.length === 0) return null;
 
-  const gallery = active ? attachments.filter(isSupportedAttachment) : [];
-  const activeIndex = gallery.findIndex(att => previewKey(att, routing) === active);
-  const activeAtt = gallery[activeIndex];
+  // Identical bytes can occur twice with different names or remarks. A gallery selection
+  // identifies a card, while the preview cache still identifies the shared bytes.
+  const cardKey = (att: AttachmentView, idx: number) => `${previewKey(att, routing)}_${idx}`;
+  const gallery = active ? attachments.flatMap((att, idx) =>
+    isSupportedAttachment(att) ? [{ att, key: cardKey(att, idx) }] : [],
+  ) : [];
+  const activeIndex = gallery.findIndex(item => item.key === active);
+  const activeAtt = gallery[activeIndex]?.att;
 
   return (
     <>
-      <div className="msg-att-grid">
+      <div className="msg-att-grid" role="group" aria-label={`附件（${attachments.length}）`}>
         {attachments.map((att, idx) => (
           <AttachmentThumbCard
-            key={`${previewKey(att, routing)}_${idx}`}
+            key={cardKey(att, idx)}
             attachment={att}
             routing={routing}
-            onOpen={() => setActive(previewKey(att, routing))}
+            onOpen={() => setActive(cardKey(att, idx))}
           />
         ))}
       </div>
@@ -434,10 +449,10 @@ export function MessageAttachments({
         <AttachmentLightbox
           attachment={activeAtt}
           key={active}
-          attachments={gallery}
+          attachments={gallery.map(item => item.att)}
           activeIndex={activeIndex}
           routing={routing}
-          onSelectIndex={(nextIndex) => setActive(previewKey(gallery[nextIndex]!, routing))}
+          onSelectIndex={nextIndex => setActive(gallery[nextIndex]?.key)}
           onClose={() => setActive(undefined)}
         />
       )}

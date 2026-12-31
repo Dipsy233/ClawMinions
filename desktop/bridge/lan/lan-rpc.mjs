@@ -6,6 +6,7 @@
  * secret redaction, and safe response projection on top of the core Host RPC handler.
  */
 import { sanitizeAttachmentRefs } from '../media/attachments.mjs';
+import { readRunHistory } from '../files/run-history.mjs';
 import {
   getFileDiff,
   readWorkspaceFile,
@@ -15,6 +16,7 @@ import {
 const LAN_ALLOWED_METHODS = new Set([
   'listRecentRuns',
   'getRunSnapshot',
+  'getRunHistory',
   'switchSessionToRun',
   'deleteRun',
   'replyQuestion',
@@ -157,6 +159,11 @@ export function createLanRpcDispatcher({
       }
       const { runs } = await refreshLanRecentRuns(false);
       return projector.projectLanRecentRuns(runs);
+    }
+    if (method === 'getRunHistory') {
+      const page = await readRunHistory(resolveLanTarget(params), params);
+      const key = page.sessionKey ?? page.runId;
+      return { ...page, events: page.events.map(event => projector.safeEvent(event, page.runId, key)) };
     }
     if (method === 'getRunSnapshot') {
       const targetId = String(params.sessionKey ?? params.runId ?? params.runIdOrDir ?? '');

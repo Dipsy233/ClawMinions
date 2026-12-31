@@ -765,6 +765,7 @@ export function App() {
             room={room}
             seenSeq={Math.max(replayFloorSeq, seenSeqByRoom[room] ?? -1)}
             onRead={markRoomRead}
+            onHistoryChange={scheduleViewFlush}
             touchedFiles={touchedFiles}
             disconnected={disconnected}
             bridgePhase={bridgePhase}

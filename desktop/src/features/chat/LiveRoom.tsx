@@ -16,6 +16,8 @@ import {
   memberToRoomId,
   parseLeadingReplyQuote,
   quoteExcerpt,
+  quoteRefSeq,
+  resolveQuoteSeq,
   resolveDefaultDmTarget,
   type FeedEntry,
   type ReplyQuoteRef,
@@ -84,6 +86,10 @@ const fullDateTimeFmt = new Intl.DateTimeFormat('zh-CN', {
   minute: '2-digit',
   hour12: false,
 });
+
+export function feedEntryKey(entry: FeedEntry): string {
+  return entry.kind === 'item' ? `it_${entry.item.seq}` : entry.key;
+}
 
 export function buildLiveConversation(input: LiveRoomInput): Conversation {
   const {
@@ -173,8 +179,13 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     return -1;
   })();
 
-  const handleJumpToQuote = (seq?: number) => {
-    if (seq === undefined || !onJumpToEntry) return;
+  const handleJumpToQuote = (ref?: number) => {
+    if (ref === undefined || !onJumpToEntry) return;
+    const seq = resolveQuoteSeq(view, ref);
+    if (seq === undefined) {
+      onErrorToast?.('原消息尚未载入，请先加载更早的聊天记录。');
+      return;
+    }
     onJumpToEntry(`it_${seq}`);
   };
 
@@ -327,7 +338,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         ((pairFilter[0] === 'user' && pairFilter[1] === rcpt.id) || (pairFilter[0] === rcpt.id && pairFilter[1] === 'user')),
       );
       const userQuoteRef: ReplyQuoteRef = {
-        seq: item.seq,
+        seq: quoteRefSeq(item),
         entryKey: keyStr,
         senderId: 'user',
         senderName: uiTerm('you'),
@@ -351,7 +362,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
           onForwardAttachments={forward}
           onQuoteReply={
             canUseQuoteInRoom
-              ? () => composerRef.current?.quoteReply(userQuoteRef, item.to ?? rId)
+              ? () => composerRef.current?.reply(item.to ?? rId, userQuoteRef)
               : undefined
           }
           onJumpToQuote={onJumpToEntry ? handleJumpToQuote : undefined}
@@ -428,8 +439,8 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
             : undefined;
 
     const canClickSender = Boolean(!isErr && senderRoom && senderRoom !== safeLiveRoom);
-    const canMention = Boolean(
-      !isErr &&
+    const canReply = Boolean(
+      item.kind === 'msg' &&
       (safeLiveRoom === 'dm' || safeLiveRoom === 'team') &&
       view.status !== 'waiting' &&
       sender && sender.status !== 'retired',
@@ -442,7 +453,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
 
     const senderDisplayName = isErr ? 'ERROR' : actorLabel(view, fromId);
     const agentQuoteRef: ReplyQuoteRef = {
-      seq: item.seq,
+      seq: quoteRefSeq(item),
       entryKey: keyStr,
       senderId: fromId,
       senderHandle: sender?.name,
@@ -478,9 +489,9 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
             : undefined
         }
         onClickSender={canClickSender ? () => onSelectRoom(senderRoom!) : undefined}
-        onMentionSender={canMention ? () => composerRef.current?.mention(fromId!) : undefined}
+        onReplySender={canReply ? () => composerRef.current?.reply(fromId) : undefined}
         onForwardAttachments={forward}
-        onQuoteReply={canQuote ? () => composerRef.current?.quoteReply(agentQuoteRef, fromId) : undefined}
+        onQuoteReply={canQuote ? () => composerRef.current?.reply(fromId, agentQuoteRef) : undefined}
         onJumpToQuote={onJumpToEntry ? handleJumpToQuote : undefined}
         onRetrySender={
           isErr && fromId && sender?.retryable && onRetryMinion && tauriAvailable && !disconnected
@@ -724,7 +735,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     milestones,
     pending: asker,
     count: liveFeedEntries.length,
-    keys: liveFeedEntries.map((entry) => (entry.kind === 'item' ? `it_${entry.item.seq}` : entry.key)),
+    keys: liveFeedEntries.map(feedEntryKey),
     content: showStandby ? standby : null,
     renderPage: (start, end) => {
       const rows: React.ReactNode[] = [];
@@ -751,7 +762,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         }
 
         const entry = liveFeedEntries[i]!;
-        const key = entry.kind === 'item' ? `it_${entry.item.seq}` : entry.key;
+        const key = feedEntryKey(entry);
         let last = i;
         // Search keeps one navigable row per result. Errors and active tools stay visible.
         if (!searchQuery.trim() && completedTrace(entry)) {

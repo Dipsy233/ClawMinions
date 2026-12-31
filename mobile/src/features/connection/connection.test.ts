@@ -923,6 +923,62 @@ test('replay skips events already in the active snapshot, keeping ephemeral and 
   assert.deepEqual(connection.getSnapshot().view.items.map(i => i.text), ['other']);
 });
 
+test('chat history uses the session ledger cursor, ignores stale pages and preserves the live stream', async t => {
+  const streams = captureStreams(t);
+  const workspaceKey = 'ws_aaaaaaaaaaaaaaaa';
+  const runId = 'run-a';
+  const sessionKey = `${workspaceKey}__${runId}`;
+  const target = { runId, workspaceKey, sessionKey };
+  const message = (seq: number) => ({
+    type: 'mailbox.send', runId, minionId: 'root', seq, data: { from: 'root', to: 'user', content: `message ${seq}` },
+  });
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith('/v1/runs')) return json({ sequence: 1, recentRuns: [] });
+    if (url.endsWith('/run-b/snapshot')) return json({ sequence: 8, runId: 'run-b', events: [] });
+    return json({ sequence: 2, ...target, lastSeq: 60, events: [message(50), message(60)] });
+  });
+  const requests: Record<string, unknown>[] = [];
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  t.mock.method(LanTransport.prototype, 'rpc', async (method: string, params: Record<string, unknown>) => {
+    assert.equal(method, 'getRunHistory');
+    requests.push(params);
+    if (requests.length === 1) return { ...target, sessionKey: 'other', events: [message(40)], hasMore: true };
+    if (requests.length === 2) return { ...target, events: [message(51)], hasMore: true };
+    if (params.beforeSeq === 50) return { ...target, events: [message(30), message(40)], hasMore: true };
+    await pending;
+    return { ...target, events: [message(1)], hasMore: false };
+  });
+  const connection = new LanConnection({ address: 'http://127.0.0.1:43122', token: 'tok' });
+  t.after(connection.disconnect);
+  await connection.connect();
+  streams[0]!.onSynced!({ sequence: 1 });
+  await connection.selectSession(sessionKey);
+  const stream = streams[1]!;
+  stream.onSynced!({ sequence: 2 });
+  await assert.rejects(connection.loadOlderChat(), { code: 'SESSION_CHANGED' });
+  await assert.rejects(connection.loadOlderChat(), { code: 'PROTOCOL' });
+  const view = connection.getSnapshot().view;
+  const liveSeq = view.seq;
+  const load = connection.loadOlderChat();
+  stream.onFrame({ type: 'event', ...target, event: message(61) }, 3);
+  assert.equal(await load, true);
+  assert.deepEqual(requests, Array(3).fill({ ...target, beforeSeq: 50 }));
+  assert.deepEqual(view.items.map(i => i.sourceSeq), [30, 40, 50, 60, 61]);
+  assert.equal(view.seq, liveSeq + 1);
+  assert.equal(view.items[0]!.seq, -2);
+  assert.equal(streams.length, 2);
+  const late = connection.loadOlderChat();
+  assert.deepEqual(requests[3], { ...target, beforeSeq: 30 });
+  await connection.selectSession('run-b');
+  finish();
+  assert.equal(await late, false);
+  assert.equal(view.items.length, 5);
+  assert.equal(connection.getSnapshot().view.items.length, 0);
+  assert.equal(await connection.loadOlderChat(), false);
+});
+
 test('disconnect cancels the pending retry and resets the reconnect backoff', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let calls = 0;

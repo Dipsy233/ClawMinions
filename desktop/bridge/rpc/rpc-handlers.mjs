@@ -8,6 +8,7 @@
  */
 import { createQuestionClaims } from './question-claims.mjs';
 import { readMemberProfile } from '../files/member-profile.mjs';
+import { readRunHistory } from '../files/run-history.mjs';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -227,6 +228,14 @@ export function createBridgeRpcHandler({
           const { runId, sessionKey, workspaceKey } = extractTargetSpec(params, remote);
           const target = isHostMode ? bridge.resolveEntry({ runId, sessionKey, workspaceKey }) : undefined;
           result = await readMemberProfile(target?.entry.workspace ?? bridge.workspace, target?.runId ?? runId, params.minionId);
+          break;
+        }
+        case 'getRunHistory': {
+          // The LAN dispatcher must project these events before returning them.
+          if (remote) throw Object.assign(new Error('Unprojected history is local only'), { status: 403 });
+          const spec = extractTargetSpec(params, false);
+          const target = isHostMode ? bridge.resolveEntry(spec) : { entry: bridge, runId: spec.runId };
+          result = await readRunHistory(target, params);
           break;
         }
         case 'getRunSnapshot': {

@@ -22,6 +22,7 @@ import type {
   RawModelProfilePayload,
   RecentRunSummary,
   ResourceStatusSummary,
+  RunHistoryPage,
   RunSnapshotPayload,
   UpdateCheckResult,
   WorkspaceFilePayload,
@@ -287,6 +288,10 @@ class DesktopTransport {
 
   getMemberProfile(runId: string, minionId: string, options?: SessionRoutingOptions) {
     return this.rpc<MemberProfilePayload>('getMemberProfile', { runId, minionId, ...routingParams(options) });
+  }
+
+  getRunHistory(runId: string, beforeSeq: number, options?: SessionRoutingOptions) {
+    return this.rpc<RunHistoryPage>('getRunHistory', { runId, beforeSeq, ...routingParams(options) });
   }
 
   getRunSnapshot(runId: string, options?: SessionRoutingOptions) {

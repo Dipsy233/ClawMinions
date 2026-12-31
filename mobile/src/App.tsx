@@ -226,6 +226,7 @@ export default function App() {
             draftScope={draftScope}
             room={room}
             onRead={markRead}
+            onLoadHistory={conn.loadOlderChat}
             isCurrentSubmission={key => {
               const state = conn.getSnapshot();
               const liveDraftScope = JSON.stringify([state.address, state.activeSessionKey || state.activeWorkspaceKey]);

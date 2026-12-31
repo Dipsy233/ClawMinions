@@ -188,17 +188,17 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
         }
       };
       maskConfiguredSecrets(bridge.models);
-      if (typeof workspaceKey === 'string' && workspaceKey !== bridge.workspaceKey && bridge.resolveEntry) {
+      if (workspaceKey !== bridge.workspaceKey && WORKSPACE_KEY_RE.test(workspaceKey) && bridge.resolveEntry) {
         const target = bridge.resolveEntry({ workspaceKey });
         maskConfiguredSecrets(target.entry.worker?.ready?.models);
       }
       return typeof claw.redactSecrets === 'function' ? claw.redactSecrets(text) : text;
     }
-    if (Array.isArray(value)) return value.map(redact);
+    if (Array.isArray(value)) return value.map(item => redact(item, workspaceKey));
     if (value && typeof value === 'object') {
       const out = {};
       for (const [k, v] of Object.entries(value)) {
-        out[k] = /api.?key|authorization|password|secret|token/i.test(k) && typeof v === 'string' ? '[redacted]' : redact(v);
+        out[k] = /api.?key|authorization|password|secret|token/i.test(k) && typeof v === 'string' ? '[redacted]' : redact(v, workspaceKey);
       }
       return out;
     }
@@ -212,12 +212,13 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
         ? event.runId.trim()
         : fallbackRunId || getSessionId() || undefined;
     const recordKey = (typeof artifactKey === 'string' && artifactKey.trim()) ? artifactKey.trim() : evRunId;
+    const workspaceKey = SESSION_KEY_RE.exec(recordKey)?.[1] ?? bridge.workspaceKey ?? bridge.workspace;
     if (evRunId) out.runId = evRunId;
     if (typeof event.seq === 'number' && Number.isSafeInteger(event.seq)) out.seq = event.seq;
     if (event.timestamp) out.timestamp = event.timestamp;
     if (event.minionId) out.minionId = event.minionId;
     if (event.ephemeral === true) out.ephemeral = true;
-    if (typeof event.model === 'string') out.model = redact(event.model).slice(0, 160);
+    if (typeof event.model === 'string') out.model = redact(event.model, workspaceKey).slice(0, 160);
     if (typeof event.durationMs === 'number' && Number.isFinite(event.durationMs)) out.durationMs = event.durationMs;
     if (event.usage && typeof event.usage === 'object') {
       const usage = {};
@@ -231,12 +232,11 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
     if (!d) return out;
     const data = {};
     const copy = (...keys) => {
-      for (const k of keys) if (d[k] !== undefined) data[k] = redact(d[k]);
+      for (const k of keys) if (d[k] !== undefined) data[k] = redact(d[k], workspaceKey);
     };
     const copyAttachments = () => {
       if (!Array.isArray(d.attachments) || d.attachments.length === 0) return;
       const safeList = [];
-      const workspaceKey = SESSION_KEY_RE.exec(recordKey)?.[1] ?? bridge.workspaceKey ?? bridge.workspace;
       for (const item of d.attachments.slice(0, 16)) {
         let ref;
         try {
@@ -254,7 +254,7 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
     };
     switch (event.type) {
       case 'runtime.start':
-        copy('goal', 'rootId', 'limits');
+        copy('goal', 'rootId', 'limits', 'continuedFromPhase');
         copyAttachments();
         break;
       case 'runtime.resume':

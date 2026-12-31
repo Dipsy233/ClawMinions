@@ -10,7 +10,7 @@ test('inbox locks the live recipient when new messages arrive',async({page})=>{
   ]};
   await emitFrame(page,{type:'state',state});
   await expect(page.locator('body')).toContainText('成员乙');
-  const direct=async(minionId:string,content:string)=>emitFrame(page,{type:'event',event:{type:'user.notify',runId:'qa-original-run',minionId,data:{message:content}}});
+  const direct=async(minionId:string,content:string)=>emitFrame(page,{type:'event',event:{type:'mailbox.send',runId:'qa-original-run',minionId,data:{to:'user',content}}});
   await direct('alice','Alice 的第一条消息');
   await expect(page.locator('body')).toContainText('Alice 的第一条消息');
   const input=page.getByRole('textbox',{name:'输入消息',exact:true});
@@ -31,7 +31,7 @@ test('a retired locked recipient requires an explicit new selection',async({page
     {id:'bob',name:'成员乙',status:'idle',parentId:'root'},
   ]};
   await emitFrame(page,{type:'state',state});
-  await emitFrame(page,{type:'event',event:{type:'user.notify',runId:'qa-original-run',minionId:'alice',data:{message:'Alice 发来消息'}}});
+  await emitFrame(page,{type:'event',event:{type:'mailbox.send',runId:'qa-original-run',minionId:'alice',data:{to:'user',content:'Alice 发来消息'}}});
   await expect(page.locator('body')).toContainText('Alice 发来消息');
   const input=page.getByRole('textbox',{name:'输入消息',exact:true});
   await input.fill('发给 Alice 的草稿');

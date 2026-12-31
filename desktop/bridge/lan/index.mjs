@@ -16,6 +16,7 @@ const READ = new Set([
   'ping',
   'listRecentRuns',
   'getRunSnapshot',
+  'getRunHistory',
   'listGitChangedFiles',
   'getFileDiff',
   'readWorkspaceFile',
@@ -598,7 +599,7 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
             if (WRITE.has(data.method) && !statelessWrite && data.expectedRunId !== getSessionId()) {
               throw fail('SESSION_CHANGED', 'The PC session changed; refresh before sending', 409);
             }
-            if (data.method === 'getRunSnapshot') {
+            if (data.method === 'getRunSnapshot' || data.method === 'getRunHistory') {
               const validTarget = hasSessionKey || (hasRunId && RUN_ID_RE.test(params.runId.trim()));
               if (!validTarget) throw fail('INVALID_RUN', 'Select an explicit run id from this workspace');
             }

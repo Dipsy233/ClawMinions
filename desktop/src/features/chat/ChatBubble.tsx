@@ -74,8 +74,8 @@ export interface ChatBubbleProps {
   onClickSender?: () => void;
   /** Click `→` route capsule in team chat to toggle pair spotlight filter */
   onTogglePairFilter?: () => void;
-  /** Quick @mention sender in group chat composer */
-  onMentionSender?: () => void;
+  /** Address an ordinary reply to this sender, without a quote. */
+  onReplySender?: () => void;
   /** Quote reply to this specific message */
   onQuoteReply?: () => void;
   onForwardAttachments?: () => void;
@@ -173,7 +173,7 @@ const ChatBubbleImpl = function ChatBubble({
   pairSpotlightActive = false,
   onClickSender,
   onTogglePairFilter,
-  onMentionSender,
+  onReplySender,
   onQuoteReply,
   onForwardAttachments,
   onJumpToQuote,
@@ -187,7 +187,8 @@ const ChatBubbleImpl = function ChatBubble({
   const bodyText = parsedQuote.body.trim();
   const userRich = isUser && shouldRenderUserMarkdown(bodyText);
 
-  const clampHeight = DEFAULT_CLAMP_HEIGHT;
+  // Leave room for one row of previews alongside a short message.
+  const clampHeight = attachments?.length ? DEFAULT_CLAMP_HEIGHT * 2 : DEFAULT_CLAMP_HEIGHT;
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [overflows, setOverflows] = useState(false);
   const [internalExpanded, setInternalExpanded] = useState(false);
@@ -323,7 +324,14 @@ const ChatBubbleImpl = function ChatBubble({
               ref={contentRef}
               className="chat-bubble-content"
               style={isClamped ? { maxHeight: `${clampHeight}px` } : undefined}
-              onFocus={isClamped ? () => setExpanded(true) : undefined}
+              onFocus={isClamped ? event => {
+                // Keyboard focus should reveal clipped controls. Expanding on pointer
+                // down can move a thumbnail out from under the pending click.
+                if (!event.target.matches(':focus-visible')) return;
+                const box = event.currentTarget;
+                const visibleEnd = box.getBoundingClientRect().bottom - OVERFLOW_HYSTERESIS;
+                if (box.scrollTop || event.target.getBoundingClientRect().bottom > visibleEnd) setExpanded(true);
+              } : undefined}
             >
               {quote && !children && (
                 onJumpToQuote && quote.seq !== undefined ? (
@@ -380,6 +388,17 @@ const ChatBubbleImpl = function ChatBubble({
                   <Icon name="refresh" />
                 </button>
               )}
+              {onReplySender && !isUser && (
+                <button
+                  type="button"
+                  className="chat-bubble-act"
+                  onClick={onReplySender}
+                  title={`回复 @${senderName}（不带引用）`}
+                  aria-label={`回复 @${senderName}`}
+                >
+                  <Icon name="reply" />
+                </button>
+              )}
               {onQuoteReply && (
                 <button
                   type="button"
@@ -400,17 +419,6 @@ const ChatBubbleImpl = function ChatBubble({
                   aria-label="转发附件"
                 >
                   <Icon name="reply" className="forward-icon" />
-                </button>
-              )}
-              {onMentionSender && !isUser && (
-                <button
-                  type="button"
-                  className="chat-bubble-act"
-                  onClick={onMentionSender}
-                  title={`回复 @${senderName}`}
-                  aria-label={`回复 @${senderName}`}
-                >
-                  <Icon name="reply" />
                 </button>
               )}
               {onClickSender && !isUser && (
@@ -476,7 +484,7 @@ export const ChatBubble = React.memo(ChatBubbleImpl, (prev, next) => (
   prev.children === next.children &&
   Boolean(prev.onClickSender) === Boolean(next.onClickSender) &&
   Boolean(prev.onTogglePairFilter) === Boolean(next.onTogglePairFilter) &&
-  Boolean(prev.onMentionSender) === Boolean(next.onMentionSender) &&
+  Boolean(prev.onReplySender) === Boolean(next.onReplySender) &&
   Boolean(prev.onQuoteReply) === Boolean(next.onQuoteReply) &&
   Boolean(prev.onForwardAttachments) === Boolean(next.onForwardAttachments) &&
   Boolean(prev.onJumpToQuote) === Boolean(next.onJumpToQuote) &&

@@ -15,17 +15,20 @@ export const DEFAULT_MAX_RUN_EVENTS = 25_000;
  * Stream-parse `<runDir>/events.jsonl` line-by-line.
  *
  * @param {string} runDir
- * @param {{ fallbackRunId?: string; maxEvents?: number; findFirst?: (event: Record<string, unknown>) => boolean }} [options]
+ * @param {{ fallbackRunId?: string; maxEvents?: number; beforeSeq?: number;
+ *    filter?: (event: Record<string, unknown>) => boolean;
+ *    findFirst?: (event: Record<string, unknown>) => boolean }} [options]
  * @returns {Promise<Array<Record<string, unknown>>>}
  */
 export async function readEventsFromDisk(runDir, options = {}) {
   const { fallbackRunId, maxEvents = DEFAULT_MAX_RUN_EVENTS } = options;
   const eventsPath = join(runDir, 'events.jsonl');
-  if (!existsSync(eventsPath)) return [];
+  if (options.beforeSeq === undefined && !existsSync(eventsPath)) return [];
 
   const cap = typeof maxEvents === 'number' && maxEvents > 0 ? Math.floor(maxEvents) : 0;
   const events = [];
   let head = 0;
+  let lastSeq = 0;
 
   let stream;
   let rl;
@@ -42,25 +45,32 @@ export async function readEventsFromDisk(runDir, options = {}) {
         /* ignore malformed trailing line */
         continue;
       }
-      if (!item || typeof item !== 'object' || typeof item.type !== 'string') continue;
-      const normalized = fallbackRunId && !item.runId ? { ...item, runId: fallbackRunId } : item;
+      if (!item || typeof item !== 'object' || typeof item.type !== 'string' || item.ephemeral === true) continue;
+      // Match the SDK's session cursor *before* filtering or dropping the oldest rows.
+      // Legacy ledgers often have no on-disk seq, and resumed runs can contain jumps.
+      lastSeq = Number.isSafeInteger(item.seq) && item.seq > lastSeq ? item.seq : lastSeq + 1;
+      if (options.beforeSeq !== undefined && lastSeq >= options.beforeSeq) break;
+      if (fallbackRunId && !item.runId) item.runId = fallbackRunId;
+      item.seq = lastSeq;
+      if (options.filter && !options.filter(item)) continue;
       if (options.findFirst) {
-        if (options.findFirst(normalized)) return [normalized];
+        if (options.findFirst(item)) return [item];
         continue;
       }
       if (cap > 0) {
         if (events.length < cap) {
-          events.push(normalized);
+          events.push(item);
         } else {
-          events[head] = normalized;
+          events[head] = item;
           head = (head + 1) % cap;
         }
       } else {
-        events.push(normalized);
+        events.push(item);
       }
     }
-  } catch {
-    /* ignore unreadable events.jsonl */
+  } catch (error) {
+    // An unreadable page is retryable, not a successful end-of-history marker.
+    if (options.beforeSeq !== undefined) throw error;
     return [];
   } finally {
     rl?.close();

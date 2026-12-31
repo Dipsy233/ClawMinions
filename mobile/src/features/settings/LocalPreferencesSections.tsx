@@ -221,10 +221,10 @@ export function LocalPreferencesSections({ settings, onUpdate }: LocalPreference
             }}
           />
           <SwitchRow
-            title="「我的消息」默认 @ 跟随最近发言成员"
+            title="「我的消息」默认 @ 跟随最近来信成员"
             description={
               settings.autoFollowDmTarget
-                ? '默认回复最近向你发消息的存活成员，否则回退领队'
+                ? '空草稿跟随最近给你发消息的在队成员，开始编辑后锁定；提问和通知不改变收件人'
                 : '始终默认回复领队，需手动点选其他成员'
             }
             checked={settings.autoFollowDmTarget}

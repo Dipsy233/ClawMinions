@@ -366,6 +366,14 @@ export interface MemberProfilePayload {
   source: 'original' | 'preview' | 'current' | 'unavailable';
 }
 
+export interface RunHistoryPage {
+  runId: string;
+  workspaceKey?: string;
+  sessionKey?: string;
+  events: RawEvent[];
+  hasMore: boolean;
+}
+
 export interface RunSnapshotPayload {
   runId: string;
   workspaceKey?: string;

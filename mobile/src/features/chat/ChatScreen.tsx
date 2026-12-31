@@ -5,15 +5,14 @@ import {
   buildRoomFeed,
   formatOutgoingReplyQuote,
   canAnswerInRoom,
-  countRoomUnread,
   getAskerIds,
   questionKey,
   resolveRoomMemberId,
 } from '@claw-web/lib/chatModel';
 import { actorLabel, extractQuestionChoices, memberStatusText, uiTerm } from '@claw-web/lib/format';
 import { inferMimeFromFilename, prepareImageForUpload, SUPPORTED_IMAGE_MIMES } from '@claw-web/lib/imageResize';
-import { ScrollFollowState } from '@claw-web/lib/scrollFollow';
-import { canReadRoom, mobileDelivery, submissionKey } from './chatControls';
+import { useChatWindow } from './useChatWindow';
+import { mobileDelivery, submissionKey } from './chatControls';
 import {
   MAX_DRAFT_ATTACHMENTS, answerDraftKey, beginMobileDraftSend, buildMobileDraftKey, collectMobileAttachments,
   forwardMobileAttachments, releaseMobileAttachment, updateMobileDraft, useMobileDrafts,
@@ -37,6 +36,7 @@ export interface ChatScreenProps {
   autoFollowDmTarget?: boolean;
   resetDirectedTargetAfterSend?: boolean;
   onRead: (seq: number) => void;
+  onLoadHistory: () => Promise<boolean>;
   isCurrentSubmission: (key: string) => boolean;
   onBack: () => void;
   onSwitchRoom: (nextRoom: ChatRoomId) => void;
@@ -62,6 +62,7 @@ export function ChatScreen({
   autoFollowDmTarget = true,
   resetDirectedTargetAfterSend = true,
   onRead,
+  onLoadHistory,
   isCurrentSubmission,
   onBack,
   onSwitchRoom,
@@ -89,19 +90,11 @@ export function ChatScreen({
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [onlyAttachments, setOnlyAttachments] = useState(false);
-  const filtered = onlyAttachments || Boolean(query.trim());
-  const [limit, setLimit] = useState(120);
   const [stopping, setStopping] = useState(false);
   const [confirmStop, setConfirmStop] = useState<'run' | 'member' | null>(null);
   const [error, setError] = useState('');
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
-  const [atBottom, setAtBottom] = useState(true);
-  const [detachFloorSeq, setDetachFloorSeq] = useState<number>(-1);
-
-  const feedRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const scrollFollowRef = useRef<ScrollFollowState>(new ScrollFollowState(true));
-  const preloadAnchorHeight = useRef<number | null>(null);
 
   const rId = rootId(view);
   const memberId = resolveRoomMemberId(room, rId);
@@ -127,39 +120,36 @@ export function ChatScreen({
   const currentReplyQuote = roomDraft?.replyTo;
   const preparingImages = Boolean(roomDraft?.preparing);
   const sending = Boolean(roomDraft?.sending);
-  const directedTarget = roomDraft?.targetId ?? '';
-  const delivery = mobileDelivery(view, room, directedTarget, autoFollowDmTarget);
-  const setDirectedTarget = (targetId: string) => updateMobileDraft(draftKey, { targetId });
+  const directedTarget = roomDraft?.targetId || roomDraft?.recipientAtStart || '';
+  const delivery = mobileDelivery(view, room, roomDraft?.targetId || '', autoFollowDmTarget, roomDraft?.recipientAtStart);
+  const dmDefault = room === 'dm' && !answering ? delivery.defaultId : undefined;
+  const setDirectedTarget = (targetId: string) => updateMobileDraft(draftKey, { targetId, recipientAtStart: undefined }, dmDefault);
+
+  // On a page reload only the text was persisted. Freeze the visible destination again before editing.
+  useEffect(() => {
+    if (dmDefault && !directedTarget && draft) updateMobileDraft(draftKey, {}, dmDefault);
+  }, [draftKey, dmDefault, directedTarget, draft]);
 
   const entries = useMemo(
     () => buildRoomFeed(view, room, { showTraces, searchQuery: query, typeFilter: onlyAttachments ? 'attachment' : '' }),
     [view, view.items, view.items.length, view.seq, rId, room, showTraces, query, onlyAttachments],
   );
 
-  const lastEntry = entries.at(-1);
-  const latestRoomEntrySeq = lastEntry?.kind === 'item'
-    ? lastEntry.mergedSeqs?.at(-1) ?? lastEntry.item.seq : lastEntry?.seq ?? -1;
-
-  const latestRoomSeqRef = useRef(latestRoomEntrySeq);
-  latestRoomSeqRef.current = latestRoomEntrySeq;
-
-  const unreadBelowCount = atBottom || detachFloorSeq < 0 || filtered
-    ? 0 : countRoomUnread(view, room, detachFloorSeq);
+  const feed = useChatWindow({
+    view, room, entries, query, onlyAttachments, showTraces, canSend, onRead, onLoadHistory,
+    clearFilters: () => { setQuery(''); setOnlyAttachments(false); setSearchOpen(false); },
+  });
 
   useEffect(() => {
     setShowTraces(defaultShowTraces);
   }, [defaultShowTraces]);
 
   useEffect(() => {
-    setLimit(120);
     setQuery('');
     setOnlyAttachments(false);
     setSearchOpen(false);
     setConfirmStop(null);
     setError('');
-    scrollFollowRef.current.beginExplicitPin(Date.now());
-    setAtBottom(true);
-    setDetachFloorSeq(-1);
   }, [ordinaryKey]);
 
   useEffect(() => { setConfirmStop(null); }, [sendKey, canSend]);
@@ -177,69 +167,12 @@ export function ChatScreen({
     return () => window.removeEventListener('android-back', onBackEvent, true);
   }, [searchOpen, confirmStop]);
 
-  // Keep latest message visible when virtual keyboard resizes feed container (only if pinned)
-  useEffect(() => {
-    const el = feedRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => {
-      if (scrollFollowRef.current.beginAutoFollow()) {
-        el.scrollTop = el.scrollHeight;
-        requestAnimationFrame(() => scrollFollowRef.current.clearProgrammatic());
-      }
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  useEffect(() => {
-    const el = feedRef.current;
-    if (!el) return;
-    if (preloadAnchorHeight.current !== null) {
-      el.scrollTop += el.scrollHeight - preloadAnchorHeight.current;
-      preloadAnchorHeight.current = null;
-      return;
-    }
-    if (scrollFollowRef.current.beginAutoFollow()) {
-      el.scrollTop = el.scrollHeight;
-      requestAnimationFrame(() => scrollFollowRef.current.clearProgrammatic());
-    }
-  }, [entries.length, view.seq, room, limit, query, onlyAttachments]);
-
-  useEffect(() => {
-    const markVisible = () => {
-      if (canReadRoom(canSend, document.visibilityState === 'visible', atBottom && scrollFollowRef.current.pinned, query, onlyAttachments)) {
-        onRead(latestRoomEntrySeq);
-      }
-    };
-    markVisible();
-    document.addEventListener('visibilitychange', markVisible);
-    return () => document.removeEventListener('visibilitychange', markVisible);
-  }, [canSend, atBottom, query, onlyAttachments, latestRoomEntrySeq, onRead]);
-
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
   }, [draft]);
-
-  function handleUserDetach() {
-    if (scrollFollowRef.current.pinned) {
-      scrollFollowRef.current.onUserDetach();
-      setDetachFloorSeq(prev => (prev >= 0 ? prev : latestRoomSeqRef.current));
-    }
-  }
-
-  function scrollToBottom() {
-    const el = feedRef.current;
-    if (!el) return;
-    scrollFollowRef.current.beginExplicitPin(Date.now(), 260);
-    setAtBottom(true);
-    setDetachFloorSeq(-1);
-    setLimit(120);
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    el.scrollTo({ top: el.scrollHeight, behavior: reduced ? 'instant' : 'smooth' });
-  }
 
   async function handlePickImages(files: FileList) {
     if (!onUploadAttachment || preparingImages || sending) return;
@@ -252,7 +185,7 @@ export function ChatScreen({
       setError('仅支持上传 PNG、JPEG、GIF 或 WebP 图片');
       return;
     }
-    updateMobileDraft(draftKey, { preparing: true });
+    updateMobileDraft(draftKey, { preparing: true }, dmDefault);
     setError('');
     const preparedItems: MobileDraftAttachment[] = [];
     try {
@@ -317,7 +250,7 @@ export function ChatScreen({
       return;
     }
     finish(true);
-    scrollToBottom();
+    feed.onScrollToBottom();
   }
 
   async function handleStop() {
@@ -440,55 +373,27 @@ export function ChatScreen({
 
       <ChatFeed
         view={view}
-        entries={entries}
-        limit={limit}
-        filtered={filtered}
+        {...feed}
         draftKey={ordinaryKey}
         expandedGroups={expandedGroups}
-        atBottom={atBottom}
-        unreadBelowCount={unreadBelowCount}
-        feedRef={feedRef}
         attachmentLoader={attachmentLoader}
         onForwardAttachments={sending || preparingImages ? undefined : refs => {
           try {
-            forwardMobileAttachments(draftKey, attachmentLoader.scope, refs);
+            forwardMobileAttachments(draftKey, attachmentLoader.scope, refs, dmDefault);
             setError('');
           } catch (reason) {
             setError(reason instanceof Error ? reason.message : String(reason));
           }
         }}
-        onUserDetach={handleUserDetach}
-        onScroll={() => {
-          const el = feedRef.current;
-          if (!el) return;
-          const res = scrollFollowRef.current.onScroll(
-            {
-              scrollTop: el.scrollTop,
-              scrollHeight: el.scrollHeight,
-              clientHeight: el.clientHeight,
-            },
-            Date.now(),
-          );
-          if (res.repin) {
-            el.scrollTop = el.scrollHeight;
-          }
-          setAtBottom(res.pinned);
-          if (res.pinned) {
-            setDetachFloorSeq(-1);
-          } else {
-            setDetachFloorSeq(prev => (prev >= 0 ? prev : latestRoomSeqRef.current));
-          }
-        }}
-        onLoadOlder={() => {
-          if (feedRef.current) preloadAnchorHeight.current = feedRef.current.scrollHeight;
-          scrollFollowRef.current.onUserDetach();
-          setLimit(n => n + 120);
-        }}
         onToggleGroup={(groupKey, nextOpen) => setExpandedGroups(prev => ({ ...prev, [groupKey]: nextOpen }))}
         onSwitchRoom={onSwitchRoom}
-        onScrollToBottom={scrollToBottom}
+        onDirectReply={answering || sending || (room !== 'dm' && room !== 'team') ? undefined : senderId => {
+          setDirectedTarget(senderId);
+          setError('');
+          textareaRef.current?.focus();
+        }}
         onQuoteReply={answering || sending ? undefined : quote => {
-          updateMobileDraft(draftKey, { replyTo: quote });
+          updateMobileDraft(draftKey, { replyTo: quote }, dmDefault);
           if ((room === 'dm' || room === 'team') && quote.senderId && quote.senderId !== 'user') {
             setDirectedTarget(quote.senderId);
           }
@@ -532,7 +437,7 @@ export function ChatScreen({
         onSelectChoice={choice => updateMobileDraft(draftKey, { choice })}
         onClearReplyQuote={() => updateMobileDraft(draftKey, { replyTo: undefined })}
         onChangeDirectedTarget={setDirectedTarget}
-        onChangeDraft={text => updateMobileDraft(draftKey, { text })}
+        onChangeDraft={text => updateMobileDraft(draftKey, { text }, dmDefault)}
         onPickImages={onUploadAttachment ? handlePickImages : undefined}
         onRemoveAttachment={handleRemoveAttachment}
         onSubmit={() => void handleSubmit()}

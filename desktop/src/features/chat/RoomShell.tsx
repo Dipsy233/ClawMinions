@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Icon } from '@claw-web/components/Icons';
 import type { MessageFilter } from '@claw-web/lib/chatModel';
 import type { Conversation } from './types';
+import type { useEarlierMessages } from './useEarlierMessages';
 import { TeamSidebar } from './TeamSidebar';
 import { RecipientActivity } from './ChatBubble';
 
@@ -37,6 +38,7 @@ export interface RoomShellProps {
   unread: number;
   start: number;
   end: number;
+  earlier?: ReturnType<typeof useEarlierMessages>;
   onLoadOlder: () => void;
   onLoadNewer: () => void;
   match: number;
@@ -54,7 +56,7 @@ export function RoomShell(props: RoomShellProps) {
     typeFilter, onTypeFilter, teamMemberFilter, onTeamMemberFilter,
     pairFilter, pairFilterLabel, onClearPairFilter,
     onSelectRoom, feedRef, onScroll, scrollToBottom, away, unread,
-    start, end, onLoadOlder, onLoadNewer, match, onNavigate, onJumpToEntry, onReturnFromJump, canReturnFromJump,
+    start, end, earlier, onLoadOlder, onLoadNewer, match, onNavigate, onJumpToEntry, onReturnFromJump, canReturnFromJump,
   } = props;
   const { members, milestones, name, pending } = data;
   const recipientActivity = React.useMemo(() => new Map(members.map(m => [m.id, m.activity])), [members]);
@@ -63,6 +65,13 @@ export function RoomShell(props: RoomShellProps) {
   const content = useRef<HTMLDivElement>(null);
   const searching = Boolean(searchQuery.trim());
   const hasActiveFilter = Boolean(typeFilter || teamMemberFilter || pairFilter);
+  const historyButton = earlier && (
+    <button type="button" className="load-history" onClick={earlier.load} disabled={earlier.disabled}
+      title="从当前会话读取更早的聊天消息，不含工具和思考过程">
+      {earlier.status === 'loading' ? '正在加载…' : earlier.status === 'failed' ? '加载失败，重试'
+        : earlier.status === 'skipped' ? '本页无匹配，继续加载' : searching ? '查找更早' : '↑ 加载更早的聊天记录'}
+    </button>
+  );
 
   // Use DOM marks only within rendered messages; Markdown stays cached and source text remains intact.
   useLayoutEffect(() => {
@@ -233,6 +242,7 @@ export function RoomShell(props: RoomShellProps) {
           )}
           {searching && (
             <>
+              {historyButton}
               <span aria-live="polite">{data.count ? match + 1 : 0} / {data.count}</span>
               <button disabled={!data.count} title="上一条 (Shift+Enter)" onClick={() => onNavigate(-1)}>↑</button>
               <button disabled={!data.count} title="下一条 (Enter)" onClick={() => onNavigate(1)}>↓</button>
@@ -265,6 +275,7 @@ export function RoomShell(props: RoomShellProps) {
       <div className="feed-wrap">
         <div className="scroll" id="feed" ref={feedRef} onScroll={onScroll}>
           <div className="feed-col" ref={content}>
+            {!searching && !start && historyButton}
             {!searching && start > 0 && (
               <button className="load-history" onClick={onLoadOlder}>
                 ↑ 加载更早的 {Math.min(60, start)} 条消息

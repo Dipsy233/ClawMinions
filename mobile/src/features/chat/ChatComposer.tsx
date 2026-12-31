@@ -122,7 +122,7 @@ export function ChatComposer({
 
       {pendingQuestion && !answering && (
         <button type="button" className="ask-strip" disabled={sending} onClick={onToggleAnswer}>
-          <span className="ask-strip-badge">待回复</span>
+          <span className="ask-strip-badge">待回答</span>
           <span className="ask-strip-text">{getAskerLabel(view) || actorLabel(view, rootMemberId)}：{pendingQuestion.text}</span>
           <strong>{eligible ? '切换到回答' : '去回答'}</strong>
           <Icon name="right" className="ico-xs" />
@@ -172,7 +172,7 @@ export function ChatComposer({
       >
         {!answering && (pendingQuestion || deliveryHint) && (
           <div className="delivery-hint" role="status">
-            {pendingQuestion ? '普通消息暂存为草稿，回答后可发送' : deliveryHint}
+            {pendingQuestion ? `普通消息${deliveryHint} · 回答后可发送` : deliveryHint}
           </div>
         )}
         {replyQuote && (
@@ -202,7 +202,7 @@ export function ChatComposer({
           </div>
         )}
 
-        {view.status !== 'waiting' && (room === 'dm' || room === 'team') && (allMembers.length > 1 || directedTarget) && (
+        {!answering && (room === 'dm' || room === 'team') && (allMembers.length > 1 || directedTarget) && (
           <div className="mobile-mention-bar" aria-label="选择定向发送成员">
             <button
               type="button"
@@ -210,7 +210,7 @@ export function ChatComposer({
               aria-pressed={!directedTarget || directedTarget === defaultDmTargetId}
               className={`mobile-mention-chip ${!directedTarget || directedTarget === defaultDmTargetId ? 'is-on' : ''}`}
               style={{ '--id-color': defaultIdentity?.color ?? 'var(--accent)' } as CSSProperties}
-              onClick={() => onChangeDirectedTarget('')}
+              onClick={() => onChangeDirectedTarget(directedTarget === defaultDmTargetId ? '' : defaultDmTargetId)}
             >
               {defaultIdentity && (
                 <Avatar
