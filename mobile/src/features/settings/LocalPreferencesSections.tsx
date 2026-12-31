@@ -11,7 +11,7 @@ import {
 const FONT_OPTIONS: ReadonlyArray<{ value: FontScale; label: string; sample: string }> = [
   { value: 'compact', label: '紧凑', sample: '13px' },
   { value: 'standard', label: '标准', sample: '14px' },
-  { value: 'comfortable', label: '舒适', sample: '15.5px' },
+  { value: 'comfortable', label: '舒适', sample: '15px' },
 ];
 
 function SettingSwitch({

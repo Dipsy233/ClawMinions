@@ -324,7 +324,7 @@ export function SettingsScreen({
               <div className="settings-row">
                 <div className="settings-copy">
                   <strong>检查新版本</strong>
-                  <small>
+                  <small className={updateError || updateResult?.status === 'error' || updateResult?.updateAvailable ? 'text-warn' : undefined}>
                     {updateError
                       ? updateError
                       : updateResult
