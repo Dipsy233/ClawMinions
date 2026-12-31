@@ -871,7 +871,10 @@ test('cachedInputCostPerMillion discounts KV-cached tokens in ledger, loadConfig
           usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
         };
       }
-      const mcpOut = req.messages.find(m => m.role === 'tool' && m.toolCallId === 'call-mcp')?.content ?? '';
+      const tool = req.messages.find(m => m.role === 'tool' && m.toolCallId === 'call-mcp')!;
+      // Simulate forwarding the tool body, not the ephemeral runtime status on the wire.
+      const mcpOut = tool.content!.slice(0, tool.bodyLength);
+      assert.equal(mcpOut, 'stdio:claw');
       return {
         message: { role: 'assistant', content: null, toolCalls: [{ id: 'fin', name: 'send', arguments: JSON.stringify({ to: 'user', content: mcpOut }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }] },
         usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },

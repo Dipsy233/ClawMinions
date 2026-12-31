@@ -20,7 +20,9 @@ export interface RunnerContext {
   sleepRequested?(): boolean;
   /** Persist completed step history mid-wake so state.json stays observable if interrupted. */
   checkpoint?(history: ChatMessage[], text?: string, compact?: CompactState | null): void;
-  /** Live teammates or, on an unchanged step, only the extra contact handles not in the system prompt. */
+  /** Live user link, independent of send. Avoids copying the full minion history at dispatch. */
+  readonly userIsContact?: boolean;
+  /** Live teammates or, on an unchanged step, only the extra teammate contact handles. */
   teamSummary?(contactsOnly?: boolean): string | undefined;
   /** Live peers currently awaiting this minion's settlement via waitFor or org.wait, if any. */
   awaitedBy?(): string[] | undefined;

@@ -316,7 +316,7 @@ export class LlmRunner implements Runner {
       const capabilities = modelTools(context.capabilities);
       const scopeKey = minion.brief ?? capabilities.map(c => c.name).join(',');
       const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${scopeKey}`);
-      const hasDelivery = minion.contacts?.includes('user') && capabilities.some(c => c.name === 'send');
+      const requestCanSend = capabilities.some(c => c.name === 'send');
       const system = buildSystemPrompt({
         minion, capabilities, acceptanceGate: pinnedGate, workspace: context.workspace,
         managerName: context.managerName, managerIsContact: context.managerIsContact,
@@ -331,18 +331,19 @@ export class LlmRunner implements Runner {
       const draft = typeof recovery === 'object' ? recovery.content : undefined;
       const reminder = draft !== undefined ? privateTextReminder(capabilities) : undefined;
       // A projected status counts as delivered only after a successful business request.
-      const readStatus = () => {
+      const readStatus = (canSend = requestCanSend) => {
+        const userIsContact = canSend && (context.userIsContact ?? context.minion.contacts?.includes('user'));
         // The tail is never persisted: every request needs the difference from the pinned system gate.
-        const gateLine = hasDelivery ? formatAcceptanceGate(context.acceptanceGate) : pinnedGateLine;
+        const gateLine = userIsContact ? formatAcceptanceGate(context.acceptanceGate) : pinnedGateLine;
         const team = context.teamSummary?.();
         const teamKey = (isCoordinator
           ? team?.replace(/, \d+ queued/g, '')
           : team?.replace(/\((?:running|queued)(?=[,)])/g, '(active')) ?? '';
-        const contacts = team && teamKey === lastTeamKey && capabilities.some(c => c.name === 'send')
+        const contacts = team && teamKey === lastTeamKey && canSend
           ? context.teamSummary?.(true) : undefined;
         const capacity = context.capacityStatus?.();
         let text = buildStepContext({
-          capabilities,
+          capabilities, userIsContact,
           workspaceOverview: overviewSent ? undefined : context.workspaceOverview,
           gateUpdate: gateLine !== pinnedGateLine ? gateLine ?? 'Acceptance gate cleared.' : undefined,
           teamSummary: () => teamKey !== lastTeamKey ? team : undefined,
@@ -444,7 +445,8 @@ export class LlmRunner implements Runner {
           const offset = history.length;
           drainMail();
           for (let i = offset; i < history.length; i++) tail.push(history[i]!);
-          status = readStatus();
+          // A queued request can only advertise contacts for a tool it still has and actually offers.
+          status = readStatus(requestCanSend && context.capabilities.some(c => c.name === 'send'));
           renderTail();
         };
         if (hydrate) updateTail();

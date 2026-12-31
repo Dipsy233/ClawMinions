@@ -147,7 +147,8 @@ test('the default leader uses its tools, delegates a subset and keeps access whe
   assert.match(prompt, entryOnly);
   assert.ok(prompt.includes(`Delegable capabilities: ${allTools.filter(name => name !== 'sleep' && name !== 'send').join(', ')}`));
   assert.match(prompt, /Every member has send and sleep\./);
-  assert.match(prompt, /The user is the contact "user"\./);
+  assert.doesNotMatch(prompt, /The user is the contact|Contacts: user/);
+  assert.match(requests[0]!.messages.at(-1)!.content!, /^Contacts: user$/m);
   assert.doesNotMatch(prompt, /stepBack|routine reports|sleep:true|Use wait|Use shell|Never poll|Batch independent/);
   const send = requests[0]!.tools.find(t => t.function.name === 'send')!.function;
   assert.equal(send.description, 'Send text, attachments or both to contacts.');
@@ -162,7 +163,10 @@ test('the default leader uses its tools, delegates a subset and keeps access whe
   assert.deepEqual(requests[2]!.tools.map(t => t.function.name).sort(), ['read', 'send', 'sleep', 'wait']);
   const memberPrompt = requests[2]!.messages.find(m => m.role === 'system')!.content!;
   assert.doesNotMatch(memberPrompt, entryOnly);
-  assert.match(memberPrompt, /The user is the contact "user"\./);
+  assert.doesNotMatch(memberPrompt, /The user is the contact|Contacts: user/);
+  for (const request of requests.slice(2, 4)) {
+    assert.match(request.messages.at(-1)!.content!, /^Contacts: user(?:,|$)/m);
+  }
   assert.doesNotMatch(memberPrompt, /routine reports|Every member has/);
   const results = requests[3]!.messages.filter(m => m.role === 'tool');
   assert.match(results.find(m => m.tool_call_id === 'input')!.content!, /sample value/);
@@ -179,7 +183,7 @@ test('the default leader uses its tools, delegates a subset and keeps access whe
   assert.deepEqual(resumed.messages.map(m => [m.from, m.content]), [['minion-0', 'done']]);
   assert.deepEqual(requests[4]!.tools.map(t => t.function.name).sort(), allTools);
   assert.deepEqual(requests[5]!.tools.map(t => t.function.name).sort(), ['send', 'sleep']);
-  assert.doesNotMatch(requests[5]!.messages.find(m => m.role === 'system')!.content!, /The user is the contact/);
+  for (const message of requests[5]!.messages) assert.doesNotMatch(message.content ?? '', /The user is the contact|^Contacts: user/m);
   assert.match(requests[6]!.messages.find(m => m.tool_call_id === 'blocked')!.content!, /not connected to/);
   assert.match(JSON.stringify(requests[7]!.messages), /confirmed/);
   assert.match(requests[7]!.messages.find(m => m.tool_call_id === 'confirm-note')!.content!, /ready/);

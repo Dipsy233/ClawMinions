@@ -379,13 +379,22 @@ test('unknown window recovers once from overflow and never repeats unchanged inp
 test('runtime persists compact state across hydrate and clears it with history reset', async () => {
   let snapshot: JsonObject = {};
   const capabilities = [...createOrgCapabilities(), { name: 'restore', aliases: ['org.restore'], description: '', parameters: {}, execute: async () => ({}) }];
-  const runner = fixtureRunner({ contextWindowTokens: () => 32000, complete: async req => req.summaryTokens ? reply('saved summary') : {
-    message: { role: 'assistant', content: null, toolCalls: [{ id: 'ask', name: 'send', arguments: '{"to":"user","content":"continue?"}' }, { id: 'sleep', name: 'sleep', arguments: '{}' }] }, usage,
+  const requests: ModelRequest[] = [];
+  const runner = fixtureRunner({ contextWindowTokens: () => 32000, complete: async req => {
+    requests.push(req);
+    return req.summaryTokens ? reply('saved summary') : {
+      message: { role: 'assistant', content: null, toolCalls: [{ id: 'ask', name: 'send', arguments: '{"to":"user","content":"continue?"}' }, { id: 'sleep', name: 'sleep', arguments: '{}' }] }, usage,
+    };
   } });
   const runtime = new Runtime({ workspace: '.', capabilities, persistState: state => { snapshot = state; },
     runner: { run: ctx => runner.run({ ...ctx, history: history() }) } });
   await runtime.start({ name: 'one', instructions: 'work', model: 'm', capabilities: ['send', 'sleep', 'restore', 'members'].map(name => ({ name, delegable: true })) });
   assert.equal((await runtime.run()).status, 'completed');
+  assert.equal(runtime.getUserMessages()[0]?.content, 'continue?');
+  assert.equal(requests.length, 2);
+  assert.doesNotMatch(JSON.stringify(requests[0]!.messages), /Contacts: user/);
+  assert.match(requests[1]!.messages.at(-1)!.content!, /^Contacts: user$/m);
+  assert.doesNotMatch(JSON.stringify(snapshot), /Contacts: user/);
   let checked = false;
   const resumed = Runtime.hydrate(JSON.parse(JSON.stringify(snapshot)), { workspace: '.', capabilities, runner: { async run(ctx) {
     const id = ctx.minion.id;

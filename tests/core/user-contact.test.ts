@@ -147,6 +147,30 @@ test('user-as-contact: rejects naming a minion "user" and blocks unconnected act
   assert.equal(deniedShare, true);
 });
 
+test('contact replacement keeps the root return path; member group delivery is atomic across user and peers', async () => {
+  const capabilities = createOrgCapabilities();
+  const events: RuntimeEvent[] = [];
+  const rt = new Runtime({ workspace: '.', capabilities, runner: { async run() { return {}; } },
+    telemetry: { emit: event => { events.push(event); } } });
+  const root = await rt.start({ name: 'lead', model: 'm', instructions: 'lead',
+    capabilities: capabilities.map(c => ({ name: c.name, delegable: true })) });
+  const member = await rt.spawn(root.id, { name: 'member', model: 'm', instructions: 'work', start: 'standby',
+    capabilities: ['send', 'configure'].map(name => ({ name, delegable: false })) });
+  const lead = await rt.configure(root.id, root.id, { contacts: [] });
+  assert.deepEqual(new Set(lead.contacts), new Set([member.id, 'user']));
+  await assert.rejects(rt.configure(member.id, member.id, { contacts: ['user'] }), /cannot delegate/);
+  await rt.configure(root.id, member.id, { contacts: ['user'] });
+  const delivered = () => events.filter(e => e.type === 'mailbox.send' && e.minionId === member.id).map(e => e.data?.to);
+  assert.throws(() => rt.sendMany(member.id, ['user', 'missing'], 'bad'), /Unknown minion/);
+  assert.deepEqual(rt.getUserMessages(), []);
+  rt.sendMany(member.id, ['user', root.id, 'lead', 'user'], 'shared');
+  assert.deepEqual(delivered(), ['user', root.id]);
+  await rt.configure(root.id, member.id, { contacts: [] });
+  assert.throws(() => rt.sendMany(member.id, ['lead', 'user'], 'bad'), /not connected/);
+  assert.deepEqual(delivered(), ['user', root.id]);
+  assert.deepEqual(rt.getUserMessages().map(m => [m.from, m.content]), [[member.id, 'shared']]);
+});
+
 test('continueRun targets only the selected warm member, including root, in completed/stopped and hydrated runs', async () => {
   for (const phase of ['completed', 'stopped'] as const) {
     for (const hydrate of [false, true]) {

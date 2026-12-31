@@ -90,7 +90,7 @@ test('sleep and wait at maxTokens, and a successful stepBack, stop the batch bef
   }
 });
 
-test('real request queue includes user mail received after model.queued in the first dispatch, exactly once', async () => {
+test('the first dispatch after model.queued sees both direct user mail and the new return contact', async () => {
   let release!: () => void, queued!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const pending = new Promise<void>(resolve => { queued = resolve; });
@@ -107,20 +107,34 @@ test('real request queue includes user mail received after model.queued in the f
   } }, { maxConcurrent: 1 });
   const blocker = adapter.complete({ model: 'block', messages: [], capabilities: [] });
   const capabilities = createOrgCapabilities();
+  const workerRunner = new LlmRunner(adapter, { maxSteps: 1 });
   const runtime = new Runtime({
     workspace: '.', capabilities, limits: { maxTurns: 3 },
     telemetry: { emit: event => { if (event.type === 'model.queued') queued(); } },
-    runner: new LlmRunner(adapter, { maxSteps: 1 }),
+    runner: { async run(ctx) {
+      if (ctx.minion.parentId) return workerRunner.run(ctx);
+      await ctx.invoke('sleep', {});
+      return {};
+    } },
   });
-  const root = await runtime.start({ name: 'worker', instructions: 'work', model: 'm', initialMessage: 'begin',
+  const root = await runtime.start({ name: 'lead', instructions: 'lead', model: 'm', initialMessage: 'begin',
     capabilities: capabilities.map(c => ({ name: c.name, delegable: true })) });
+  const member = await runtime.spawn(root.id, { name: 'worker', instructions: 'work', model: 'm',
+    capabilities: [{ name: 'send', delegable: false }] });
   const completion = runtime.run();
   await pending;
-  try { runtime.sendFromUser('late-mail', root.id); } finally { release(); }
+  try {
+    assert.ok(!runtime.get(member.id).contacts?.includes('user'));
+    runtime.sendFromUser('late-mail', member.id);
+  } finally { release(); }
   await blocker;
   assert.equal((await completion).status, 'completed');
+  assert.deepEqual(runtime.getUserMessages().map(m => [m.from, m.content]), [[member.id, 'done']]);
   assert.equal(requests.length, 1);
-  for (const history of [requests[0]!, runtime.get(root.id).history]) {
+  assert.match(requests[0]!.at(-1)!.content!, /^Contacts: user$/m);
+  assert.doesNotMatch(JSON.stringify(requests[0]!.slice(0, -1)), /Contacts: user/);
+  assert.doesNotMatch(JSON.stringify(runtime.get(member.id).history), /Contacts: user/);
+  for (const history of [requests[0]!, runtime.get(member.id).history]) {
     assert.equal(history.filter(m => m.content?.includes('late-mail')).length, 1);
   }
 });
@@ -134,23 +148,48 @@ test('image hydration and queue wait both drain new mail in order; the wire stat
   context.drainMessages = () => incoming.splice(0).map(id => ({ id, content: id, timestamp: 'now', from: 'user', to: 'worker' }));
   let team = 'old';
   context.teamSummary = () => team;
+  context.capabilities.push({ name: 'send', description: 'Send', parameters: {} });
   let intermediate: ChatMessage[] = [], dispatched: ChatMessage[] = [];
   const result = await new LlmRunner({ async complete(request) {
     intermediate = request.messages.slice();
     incoming.push('queued');
     team = 'new';
+    context.minion = { ...context.minion, contacts: [] };
     request.beforeDispatch?.();
     dispatched = request.messages;
     return { usage, message: { role: 'assistant', content: null, toolCalls: [sleepCall] } };
   } }, { maxSteps: 1, attachments: {
     inspect: async () => undefined,
-    toDataUrl: async () => { incoming.push('hydrated'); return 'data:image/png;base64,AA=='; },
+    toDataUrl: async () => {
+      incoming.push('hydrated');
+      context.minion = { ...context.minion, contacts: ['user'] };
+      return 'data:image/png;base64,AA==';
+    },
   } }).run(context);
-  assert.match(intermediate.at(-1)?.content ?? '', /hydrated/);
+  assert.match(intermediate.at(-1)?.content ?? '', /hydrated[\s\S]*Contacts: user/);
   assert.deepEqual(dispatched.flatMap(m => m.source?.id ?? []), ['hydrated', 'queued']);
   assert.match(dispatched.at(-1)?.content ?? '', /Live teammates: new/);
-  assert.doesNotMatch(JSON.stringify(dispatched), /Live teammates: old/);
+  assert.doesNotMatch(JSON.stringify(dispatched), /Live teammates: old|Contacts: user/);
   assert.doesNotMatch(JSON.stringify(result.history), /Runtime status|data:image/);
+});
+
+test('a queued request advertises user only if send is both offered and still active', async () => {
+  const send = { name: 'send', description: 'Send', parameters: {} };
+  for (const initiallyGranted of [false, true]) {
+    const { context } = fixture();
+    context.minion = { ...context.minion, contacts: ['user'] };
+    const sleep = context.capabilities;
+    if (initiallyGranted) context.capabilities = [...sleep, send];
+    const result = await new LlmRunner({ async complete(request) {
+      assert.equal(JSON.stringify(request.messages).includes('Contacts: user'), initiallyGranted);
+      context.capabilities = initiallyGranted ? sleep : [...sleep, send];
+      request.beforeDispatch?.();
+      assert.doesNotMatch(JSON.stringify(request.messages), /Contacts: user/);
+      return { usage, message: { role: 'assistant', content: null, toolCalls: [sleepCall] } };
+    } }, { maxSteps: 1 }).run(context);
+    assert.equal(result.error, undefined);
+    assert.equal(result.sleepRequested, true);
+  }
 });
 
 test('budget reached in queue cancels dispatch without a failed step or token charge', async () => {

@@ -1,4 +1,4 @@
-import { errorText, type Actor } from './actor.js';
+import { USER_CONTACT_ID, errorText, type Actor } from './actor.js';
 import { bindCapabilityPort } from './capability-port.js';
 import { inBudget, isActorRetryable, pauseMinion } from './member-controls.js';
 import type { RuntimeContext } from './context.js';
@@ -94,6 +94,7 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
     const runtime = bindCapabilityPort(rt, id, assertActive);
     const context = {
       get minion() { return rt.view(actor); },
+      get userIsContact() { return rt.mail.connected(id, USER_CONTACT_ID); },
       get managerName() {
         return actor.minion.parentId ? rt.handleOf(rt.manager(actor.minion)) : undefined;
       },

@@ -246,6 +246,7 @@ export async function configureMember(
   let contactIds: string[] | undefined;
   if (expandedPatch.contacts) {
     const contacts = new Set<string>();
+    if (resolvedId === rt.root) contacts.add(USER_CONTACT_ID);
     const parent = target.minion.parentId;
     if (parent && rt.actors.get(parent)?.minion.status !== 'retired') contacts.add(parent);
     for (const id of waitActors?.map(peer => peer.minion.id) ?? target.waitingFor ?? []) {

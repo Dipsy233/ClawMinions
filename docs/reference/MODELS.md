@@ -44,12 +44,12 @@
 - 领队和其他成员都能使用当前授权且已激活的全部工具。[模型工具列表与调用分发](../../src/runners/llm-loop/tool-batch.ts) 使用同一套授权规则，调用时再次检查实时授权并经 `context.invoke` 执行。新运行不再记录 `metadata.toolView`，冷恢复时忽略旧档中的 `coordination` 标记。`configure` 只接受其 Schema 声明的字段。
 - [系统提示](../../src/runners/llm-loop/prompt.ts) 按权限列出可转授的活跃工具、延迟能力包和技能索引。`activate_tools` 可激活已持有的延迟能力。`RunnerContext.delegableBundles` 只列出所有注册工具均可转授的包，成员获授 `bundle:<name>` 后可直接使用。成员自带的 [`sleep` 和 `send`](ORG_CAPABILITIES.md) 从转授清单中省略。
 - 领队及可使用 `hire` 或 `configure` 的成员会看到可用模型别名和[选型信息](../../src/backend/resources/model-hints.ts)。`models.<alias>.description` 是用户对该模型特点的说明，供成员自主选择；别名不对应固定岗位，也不触发自动分工。
-- [内置入口指令](../../src/backend/orchestrator-instructions.ts) 只说明领队身份和组队目标。自定义 `promptFile` 提供自己的入口指令。通用系统提示说明显式投递、私有历史、休眠与共享工作区，按权限补充默认能力、转授限制及 `"user"` 联系信息，不规定团队分工、汇报频率、`stepBack` 或收尾方式。见[交流逻辑](../交流逻辑.md)。
+- [内置入口指令](../../src/backend/orchestrator-instructions.ts) 只说明领队身份和组队目标。自定义 `promptFile` 提供自己的入口指令。通用系统提示说明显式投递、私有历史、休眠与共享工作区，按权限补充默认能力与转授限制，不规定团队分工、汇报频率、`stepBack` 或收尾方式。见[交流逻辑](../交流逻辑.md)。
 
 1. **静态前缀 + Append-Only 尾态（KV 缓存保活）**：
    - `buildSystemPrompt` 按当前持有能力生成领域中性 `messages[0]`，**共享内容在前**（协议规则 → 工作区 → 能力/模型提示/技能索引 → `AGENTS.md` → `Team brief`），**个人身份/指令在后**，且不在 `messages[0]` 中写入易变运行时状态；`acceptanceGate` 由 `buildSystemPrompt` 格式化并附加在系统提示末尾（见 `src/runners/llm-loop/prompt.ts`）。
    - 用户与队友消息上的 `Message.attachments` 在入队历史时由 `formatMessageAttachments` 格式化为紧凑 `[Attachments]` 列表，每件只列一次短号（或旧路径）、名称、类型、尺寸、大小与说明，不主动加载附件内容。`source.attachments` 保存完整引用供跨轮转发，不序列化成提供方消息字段。仅当成员可调用 `read` 时，附件和压缩摘要才附带相应读取提示。
-   - 团队详情最多列 12 人，超出后仍列可联系成员的名称，长名改用可直接投递的 ID。详情未变时只列简短 `Contacts`，若仅有直属上级则省略。未连通的接管人标注 `not connected`。
+   - 团队详情最多列 12 人，超出后仍列可联系成员的名称，长名改用可直接投递的 ID。详情未变时只列简短 `Contacts`，若仅有直属上级则省略。未连通的接管人标注 `not connected`。`user` 联系权不写入系统前缀：仅当本次请求提供 `send` 且当前仍可向用户投递时，在临时尾消息的 `Contacts` 中列出 `user`。图片水合和请求排队后均重新检查。
    - `buildStepContext` / `attachStepContext` 仅在 `projectHistory()` 之后附加（或幂等替换末尾 `[Runtime status]` 段）到本次请求的临时 wire 尾消息，**严禁回写持久化 `history`**；仅在变化时追加门禁变更、一次性 `workspaceOverview`、按角色裁剪的团队状态（去瞬态 `queued` 噪声）、阈值化硬配额（`concurrencyScope === 'request'` 时不再向模型暴露底层并发队列细节）与低预算警告；纯文本续轮在请求末尾提供临时 user 边界，避免 Anthropic assistant 预填；无工具的空白 assistant 仅在序列化时略过。
    - `ModelRequest.replayFrom` 是 `messages`（含 system）中允许重放推理信息的首个下标，从 0 开始。Runner 以 wake 起点及压缩前缀确定该值：中途 `drainMessages()` 不截断本轮推理重放，上一 wake 的思考块、推理字段与 Gemini 工具签名不跨界。未传此字段的旧调用方仍按 user 与 tool 相邻关系推断。
 2. **折叠、媒体窗口与深度压缩**：wire 历史超过 `200,000` 字符（有 `contextWindowTokens` 时取 `max(16000, floor(window * 2.2))`）才按固定步长 `WIRE_FOLD_STRIDE = 16` 折叠旧工具输出与大参数（保留最近 6 条），避免滑动改写击穿云端缓存；活跃图片窗口上限 `WIRE_MAX_ACTIVE_IMAGES = 6`（激进溢出折叠时为 `2`），仅在超出窗口或文本折叠越过该步时将更早的 `image_ref` 降级为 `[Image folded: <附件句柄或路径> (WxH)]`（尺寸已知时显示，持有 `read` 权限时才提示 `force:true` 重读），不假定模型已看到像素。同 wake 重复只读大结果以原调用 ID 引用精简；`planCompact()` 支持对含 `image_ref` 的历史轮次生成摘要（在摘要输入中保留 URI/mime/尺寸描述并在 `compactPrefix` 剥离原始 `contentParts`）；`context_length` 报错先尝试激进折叠或 [Compact](../design/COMPACT.md) 重试一次。

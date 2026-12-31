@@ -26,7 +26,7 @@
 | :--- | :--- | :--- |
 | `members` | `member?` | `readOnly`；无参数返回紧凑名单（不含 `instructions`/`history`）；传成员唯一名或 ID 返回完整 spec（不含 `history`/`compact`） |
 | `hire` | `members[], brief?, sharedCapabilities?, seedFiles?, linkPeers?, stepBack?` | 原子招募一人或多人。`brief` 为共享简报；`sharedCapabilities` 授予共用工具，默认不可转授；`linkPeers` 默认 `true`，成员可前向互指。`stepBack:true` 建后让出，不计为正常 `sleep`，也不分享 `"user"` 联系权。返回 `members`、`peersLinked` 及可选 `briefShared`、`steppingBack`。 |
-| `configure` | `member, patch` | 仅限自己或后代；支持全量字段及增量 `addCapabilities`/`addWritablePaths`/`addContacts`（非空增量不可与对应全量字段混传）；保留原有能力与 `"user"` 联系无需重新转授，新增或修改仍须鉴权；`contacts` 保留直属上下级与活跃等待边；单独切换 `waitMode` 沿用原等待进度；切为 `any` 时如已有目标在本次等待中正常 `sleep` 则立即结算，不计入建边时的闲置快照或单纯来信 |
+| `configure` | `member, patch` | 仅限自己或后代；支持全量字段及增量 `addCapabilities`/`addWritablePaths`/`addContacts`（非空增量不可与对应全量字段混传）；保留原有能力与 `"user"` 联系无需重新转授，新增或修改仍须鉴权；`contacts` 全量替换时保留直属上下级、活跃等待边及领队与 `"user"` 的连接；单独切换 `waitMode` 沿用原等待进度；切为 `any` 时如已有目标在本次等待中正常 `sleep` 则立即结算，不计入建边时的闲置快照或单纯来信 |
 | `retire` | `member, recursive?` | 默认只裁撤指定下属，`recursive:true` 递归裁撤后代；返还排队/进行中消息（正文截 2000 字符）并记 `dead_letter` |
 | `send` | `to, content?, useDraft?, attachments?, sleep?` | `to` 支持 ID、唯一名、数组或 `"user"`；目标整批校验，同一成员的 ID 和名称仅投递一次。可发正文、附件或两者；`useDraft:true` 与 `content` 互斥。成功返回 `queued:true`、单人 `recipientStatus` 或多人 `recipients`，有附件时返回 `attachments` 句柄列表。`queued` 表示已投递，不保证已读。 |
 | `sleep` | — | 正常结束调用者当前 wake；不结束整个团队运行，后续 mailbox 消息可再次唤醒成员。失败、停止等异常 wake 结束不视为正常完成。 |

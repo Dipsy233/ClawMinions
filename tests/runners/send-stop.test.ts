@@ -82,7 +82,9 @@ test('a rejected sleep after delivery keeps the original receipt and permits a s
     return execute(args, ctx);
   };
   const result = await run([[send('sent', true)], [stop]], undefined, capabilities);
-  const receipt = JSON.parse(result.replies[0]!.content!);
+  const reply = result.replies[0]!;
+  const receipt = JSON.parse(reply.content!.slice(0, reply.bodyLength));
+  assert.match(reply.content!.slice(reply.bodyLength), /^\n\n\[Runtime status\]\nContacts: user$/);
   assert.equal(receipt.queued, true);
   assert.equal(receipt.sleeping, false);
   assert.match(receipt.sleepError, /stop denied/);

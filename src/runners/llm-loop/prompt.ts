@@ -43,9 +43,6 @@ export function buildSystemPrompt(
     const builtins = defaults ? `Every member has ${defaults}. ` : '';
     protocol.push(`${builtins}You can grant only capabilities you hold as delegable.`);
   }
-  if (has('send') && context.minion.contacts?.includes('user')) {
-    protocol.push('The user is the contact "user".');
-  }
 
   // Order shared sections FIRST (protocol -> workspace -> shared catalogs -> Team brief) and per-member
   // identity/instructions LAST so co-workers sharing a model & capability set hit each other's Step-1 KV prefix cache.
@@ -102,14 +99,17 @@ export function buildSystemPrompt(
 
 /** Build ephemeral per-step status lines attached only at the wire tail (never mutating system or persisted history). */
 export function buildStepContext(
-  context: Pick<RunnerContext, 'capabilities' | 'teamSummary' | 'capacityStatus' | 'budgetStatus' | 'workspaceOverview'> & { gateUpdate?: string; contacts?: string },
+  context: Pick<RunnerContext, 'capabilities' | 'userIsContact' | 'teamSummary' | 'capacityStatus' | 'budgetStatus' | 'workspaceOverview'> & { gateUpdate?: string; contacts?: string },
 ): string | undefined {
   const dynamic: string[] = [];
   if (context.workspaceOverview?.trim()) dynamic.push(context.workspaceOverview.trim());
   if (context.gateUpdate) dynamic.push(context.gateUpdate);
   const team = context.teamSummary?.();
   if (team) dynamic.push(`Live teammates: ${team}`);
-  else if (context.contacts) dynamic.push(`Contacts: ${context.contacts}`);
+  if (context.capabilities.some(c => c.name === 'send')) {
+    const contacts = [context.userIsContact && 'user', !team && context.contacts].filter(Boolean);
+    if (contacts.length) dynamic.push(`Contacts: ${contacts.join(', ')}`);
+  }
   const capacity = context.capacityStatus?.();
   if (capacity) dynamic.push(capacity);
   const budget = context.budgetStatus?.();

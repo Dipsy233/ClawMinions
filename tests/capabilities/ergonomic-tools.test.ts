@@ -8,7 +8,7 @@ import { Runtime } from '../../src/core/runtime/index.js';
 import { createWorkspaceCapabilities, WorkspaceTracker } from '../../src/capabilities/workspace/index.js';
 import { createDiscoveryCapability, createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import { createSkillCapability } from '../../src/capabilities/skills/index.js';
-import { LlmRunner, buildSystemPrompt } from '../../src/runners/llm-loop/index.js';
+import { LlmRunner, buildStepContext } from '../../src/runners/llm-loop/index.js';
 import type { CapabilityContext, ModelAdapter, ModelRequest, ModelResponse, Runner, RunnerContext, RunnerResult } from '../../src/core/types/index.js';
 
 async function fixture(t: { after(fn: () => Promise<void>): void }) {
@@ -154,7 +154,7 @@ test('hire gives members built-in sleep and merges sharedCapabilities; send acce
 
   const runner: Runner = {
     async run(context: RunnerContext): Promise<RunnerResult> {
-      seenPrompts[context.minion.name] = buildSystemPrompt(context);
+      seenPrompts[context.minion.name] = buildStepContext(context) ?? '';
       if (context.minion.name === 'orchestrator') {
         rootCalls++;
         if (rootCalls === 1) {
@@ -202,7 +202,7 @@ test('hire gives members built-in sleep and merges sharedCapabilities; send acce
   const result = await runtime.run();
   assert.equal(result.status, 'completed');
   assert.equal(result.output, 'All done via unified to!');
-  assert.match(seenPrompts.lead!, /The user is the contact "user"\./);
+  assert.match(seenPrompts.lead!, /^Contacts: user$/m);
 
   // Also test hire with NO sharedCapabilities and member omitting capabilities
   const runtime2: Runtime = new Runtime({ workspace: dir, runner: {

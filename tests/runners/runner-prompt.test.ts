@@ -51,7 +51,7 @@ test('prompt does not equate local messaging, skill or deferred tool access with
     deferredBundles: [{ bundle: 'remote', count: 1, tools: ['remote'] }],
     delegableBundles: delegable ? ['remote'] : [],
   });
-  assert.match(prompt(false), /The user is the contact "user"/);
+  assert.equal(prompt(false), prompt(false, []), 'changing contacts must not invalidate the system prefix');
   assert.match(prompt(false), /Available skills: local \(local skill\)/);
   assert.match(prompt(false), /Deferred capability bundles: remote \(1 tools\)/);
   assert.doesNotMatch(prompt(false), /Delegable capabilities:|Delegable bundles:|activate_tools/);
@@ -68,9 +68,14 @@ test('default actions and user contact facts are independent of send delegation'
       status: 'running', history: [], capabilities: grants, contacts },
     workspace: '.', capabilities: [capability('hire'), { ...capability('sleep'), builtinSleep: true }, { ...capability('send'), builtinSend: true }],
   });
-  assert.ok(prompt(['user']).includes('Every member has send and sleep. You can grant only capabilities you hold as delegable.\nThe user is the contact "user".'));
+  assert.ok(prompt(['user']).includes('Every member has send and sleep. You can grant only capabilities you hold as delegable.'));
   assert.doesNotMatch(prompt(['user']), /Delegable capabilities:.*send/);
-  assert.doesNotMatch(prompt([]), /The user is the contact/);
+  assert.equal(prompt(['user']), prompt([]));
+  const live = { capabilities: [capability('send')], userIsContact: true };
+  assert.equal(buildStepContext(live), 'Contacts: user');
+  assert.equal(buildStepContext({ ...live, contacts: 'peer' }), 'Contacts: user, peer');
+  assert.equal(buildStepContext({ ...live, userIsContact: false, contacts: 'peer' }), 'Contacts: peer');
+  assert.equal(buildStepContext({ ...live, capabilities: [] }), undefined);
 });
 
 test('sleep ends a wake after its tool result and skips later calls in the batch', async () => {

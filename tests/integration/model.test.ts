@@ -520,7 +520,7 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
       capabilities: [{ name: 'send', delegable: false }], contacts: ['user'], status: 'running', history: [] },
     workspace: '/repo', capabilities: [cap('send')],
   });
-  assert.match(deliverer, /The user is the contact "user"\./);
+  assert.doesNotMatch(deliverer, /The user is the contact|Contacts: user/);
   assert.doesNotMatch(deliverer, /\bsleep\b|routine reports|plain send/);
   assert.match(deliverer, /Other text stays in your own history/);
   assert.match(lead, /You can grant only capabilities you hold as delegable/);
@@ -543,11 +543,11 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
   assert.equal(buildStepContext({ capabilities: [cap('send')] }), undefined, 'step limits must not nag or bias model judgment');
   const stepCtx = buildStepContext(
     {
-      capabilities: [cap('hire'), cap('send')],
+      capabilities: [cap('hire'), cap('send')], userIsContact: true,
       teamSummary: () => 'root (minion-0): waiting; leaf (m2): running',
     },
   );
-  assert.match(stepCtx ?? '', /Live teammates:.*leaf/);
+  assert.match(stepCtx ?? '', /Live teammates:.*leaf.*\nContacts: user$/);
   assert.doesNotMatch(stepCtx ?? '', /Awaited by:|Final step|send\(yield:true\)/);
   const base = [{ role: 'system' as const, content: lead }, { role: 'user' as const, content: 'go' }];
   const wired = attachStepContext(base, stepCtx);
